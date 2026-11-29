@@ -286,6 +286,13 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 			m.hub = nil
 			return err
 		}
+		// Windows 默认丢弃未放行的入站 UDP：没有这条规则，对端的握手/打洞探测
+		// 全部进不来（两端都「识别到地址」却永远连不上）。放在建 TUN 之后：
+		// 走到这里说明已有管理员权限（CreateTunDevice 需要），注入 TUN 的
+		// 平台（Android / 测试）不会执行到。失败不阻断启动。
+		if ctxErr := ctx.Err(); ctxErr == nil {
+			ensureMeshInboundUDP(ctx, m.hub.LocalAddr().Port)
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		_ = m.hub.Close()

@@ -69,26 +69,42 @@ func ReachableListenAddr(listen string) string {
 	if port == "" {
 		port = "51820"
 	}
-	return inviteListenAddr(trimmed, port, reachableInterfaceIPs())
+	return inviteListenAddr(trimmed, port, reachableInterfaceAddrs())
 }
 
-func inviteListenAddr(fallback, port string, ips []net.IP) string {
+func inviteListenAddr(fallback, port string, addrs []inviteAddr) string {
+	var bestV6 *inviteAddr
 	var physicalV4 string
-	for _, ip := range ips {
-		if !reachableInterface(ip) {
+	for i := range addrs {
+		c := addrs[i]
+		if !reachableInterface(c.IP) {
 			continue
 		}
-		if ip.To4() == nil {
-			return net.JoinHostPort(ip.String(), port)
+		if c.IP.To4() == nil {
+			if bestV6 == nil || stableIPv6(c, *bestV6) {
+				bestV6 = &addrs[i]
+			}
+			continue
 		}
 		if physicalV4 == "" {
-			physicalV4 = ip.String()
+			physicalV4 = c.IP.String()
 		}
+	}
+	if bestV6 != nil {
+		return net.JoinHostPort(bestV6.IP.String(), port)
 	}
 	if physicalV4 != "" {
 		return net.JoinHostPort(physicalV4, port)
 	}
 	return fallback
+}
+
+// stableIPv6 判断 a 是否比 b 更值得写进邀请链接：
+// 非 /128 前缀（SLAAC 的 /64）优先于 /128（DHCPv6 IA_NA 租约）。
+func stableIPv6(a, b inviteAddr) bool {
+	aLease := a.Prefix >= 128 || a.Prefix <= 0
+	bLease := b.Prefix >= 128 || b.Prefix <= 0
+	return bLease && !aLease
 }
 
 func isWildcardHost(host string) bool {
@@ -125,13 +141,24 @@ func reachableInterfaceName(name string) bool {
 	return true
 }
 
-// reachableInterfaceIPs 按接口逐个收集可用地址，供邀请生成时排除虚拟 NIC。
-func reachableInterfaceIPs() []net.IP {
+// inviteAddr 是邀请链接的一个候选地址。
+//
+// Prefix 是网卡上的前缀长度（/64 的 SLAAC 地址 vs /128 的 DHCPv6 IA_NA 租约）：
+// Windows 上 DHCPv6 常发 /128 且租约只有几小时，重启/续租就换地址 ——
+// 写进邀请链接等于给对端一个会过期的地址。SLAAC 的 /64 由 RA 前缀 +
+// 稳定接口标识派生，跨重启不变，因此优先。
+type inviteAddr struct {
+	IP     net.IP
+	Prefix int
+}
+
+// reachableInterfaceAddrs 按接口逐个收集可用地址（含前缀长度），排除虚拟 NIC。
+func reachableInterfaceAddrs() []inviteAddr {
 	ifs, err := net.Interfaces()
 	if err != nil {
 		return nil
 	}
-	out := make([]net.IP, 0, len(ifs))
+	out := make([]inviteAddr, 0, len(ifs))
 	for _, iface := range ifs {
 		if iface.Flags&net.FlagUp == 0 || !reachableInterfaceName(iface.Name) {
 			continue
@@ -145,8 +172,19 @@ func reachableInterfaceIPs() []net.IP {
 			if !ok || !reachableInterface(ipnet.IP) {
 				continue
 			}
-			out = append(out, ipnet.IP)
+			bits, _ := ipnet.Mask.Size()
+			out = append(out, inviteAddr{IP: ipnet.IP, Prefix: bits})
 		}
+	}
+	return out
+}
+
+// reachableInterfaceIPs 只取地址部分（打洞候选 / 冒烟用途）。
+func reachableInterfaceIPs() []net.IP {
+	addrs := reachableInterfaceAddrs()
+	out := make([]net.IP, 0, len(addrs))
+	for _, a := range addrs {
+		out = append(out, a.IP)
 	}
 	return out
 }

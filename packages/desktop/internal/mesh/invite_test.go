@@ -133,11 +133,28 @@ func TestInviteAddressPrefersGlobalIPv6AndFallsBackToLAN(t *testing.T) {
 	ula := net.ParseIP("fd12::7")
 	lan := net.ParseIP("192.168.1.7")
 	global := net.ParseIP("2001:db8::7")
-	if got := inviteListenAddr("0.0.0.0:51820", "51820", []net.IP{ula, lan, global}); got != "[2001:db8::7]:51820" {
+	if got := inviteListenAddr("0.0.0.0:51820", "51820", []inviteAddr{
+		{IP: ula, Prefix: 64}, {IP: lan, Prefix: 24}, {IP: global, Prefix: 64},
+	}); got != "[2001:db8::7]:51820" {
 		t.Fatalf("全球 IPv6 候选应优先，实际 %q", got)
 	}
-	if got := inviteListenAddr("0.0.0.0:51820", "51820", []net.IP{ula, lan}); got != "192.168.1.7:51820" {
+	if got := inviteListenAddr("0.0.0.0:51820", "51820", []inviteAddr{
+		{IP: ula, Prefix: 64}, {IP: lan, Prefix: 24},
+	}); got != "192.168.1.7:51820" {
 		t.Fatalf("无全球 IPv6 时应选择局域网 IPv4，实际 %q", got)
+	}
+}
+
+func TestInviteAddressPrefersStablePrefixOverLease(t *testing.T) {
+	// 实测：Windows 上 DHCPv6 的 IA_NA 地址（/128、租约 6 小时）会排在 SLAAC 之前，
+	// 而 SLAAC 的 /64 由 RA 前缀 + 稳定接口标识派生，跨重启不变。
+	lease := net.ParseIP("240e:379:1c37:9f01::758")
+	slaac := net.ParseIP("240e:379:1c37:9f01:96bc:113b:6455:bcd0")
+	got := inviteListenAddr("0.0.0.0:51820", "51820", []inviteAddr{
+		{IP: lease, Prefix: 128}, {IP: slaac, Prefix: 64},
+	})
+	if want := "[240e:379:1c37:9f01:96bc:113b:6455:bcd0]:51820"; got != want {
+		t.Fatalf("应优先 /64 的 SLAAC 地址，实际 %q", got)
 	}
 }
 

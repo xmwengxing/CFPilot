@@ -165,6 +165,37 @@ async function setupMonitorPasswordWithRetry(
   throw new Error(`设置监测台密码在 ${MONITOR_SETUP_TIMEOUT_MS / 1000} 秒内未完成（已尝试 ${attempts} 次）：${lastError}`)
 }
 
+/**
+ * 确认这个域名**真的指向本 Worker**（而不是只解析到某个地址）。
+ *
+ * 为什么单靠 DNS 不够：部署前同名主机名上常留着占位记录 / 旧的 A 记录，
+ * 或者 zone 有通配记录 —— LookupHost 一样「解析成功」，
+ * 于是「域名解析正常」这句日志会在 Worker 还没挂上去时就打出来。
+ * 判据看 Worker 自己的响应：/auth/status 是带 setupRequired 的 JSON。
+ *
+ * 只探一次（5 秒超时）且不阻断：真正的重试在 /auth/setup 那 90 秒里，
+ * 这里只负责在明显还没生效时先告警，避免用户把后续失败归因到「密码写错了」。
+ */
+async function probeWorkerReachable(workerUrl: string, report: (message: string) => void): Promise<boolean> {
+  try {
+    const resp = await fetch(`${workerUrl}/auth/status`, {
+      signal: AbortSignal.timeout(5_000),
+      headers: { 'cache-control': 'no-cache' },
+    })
+    const text = await resp.text().catch(() => '')
+    if (resp.ok && text.includes('setupRequired')) {
+      return true
+    }
+    report(
+      `提示：${workerUrl}/auth/status 返回 HTTP ${resp.status}（${text.slice(0, 120)}），` +
+        '域名可能还没指向本 Worker；继续写入密码，失败时会给出具体响应'
+    )
+  } catch (err) {
+    report(`提示：暂时连不上 ${workerUrl}/auth/status（${errorMessage(err)}）；继续写入密码`)
+  }
+  return false
+}
+
 async function queryD1WithRetry(
   client: CloudflareClient,
   accountId: string,
@@ -290,6 +321,12 @@ export async function deployEdgeRelay(
     report('域名绑定已受理（需再校验真实可达）')
   } else {
     report('步骤 3/5：跳过域名绑定（请在 Cloudflare 控制台手动绑定，或提供 --zone-id）')
+  }
+
+  // ---- 3b. 确认域名已经真的指向本 Worker（DNS 解析成功不算数） ----
+  report('步骤 3/5：确认域名已指向本 Worker')
+  if (await probeWorkerReachable(workerUrl, report)) {
+    report('域名已指向本 Worker（/auth/status 正常）')
   }
 
   // ---- 4. 设置监测台初始密码 ----

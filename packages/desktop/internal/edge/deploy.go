@@ -443,7 +443,12 @@ func Deploy(ctx context.Context, client *cfapi.Client, raw Options) (*Result, er
 		opt.Progress("提示：部署进程暂时无法解析 " + opt.Domain + "（" + err.Error() +
 			"），继续执行；若后续设置密码失败，请检查本机 DNS 或 hosts 配置")
 	} else {
-		opt.Progress("域名解析正常")
+		// 解析成功不等于域名已经指向本 Worker（占位记录 / 通配记录都会「解析正常」），
+		// 真正的判据见下一步的 /auth/status 探测。
+		opt.Progress("域名解析正常（仅 DNS；是否已指向本 Worker 由下一步校验）")
+	}
+	if probeWorkerReachable(ctx, workerURL, opt.Progress) {
+		opt.Progress("域名已指向本 Worker（/auth/status 正常）")
 	}
 
 	// 4. /auth/setup
@@ -505,6 +510,41 @@ func replaceDefaultAPI(html, workerURL string) string {
 	return defaultAPIRe.ReplaceAllString(html, "const DEFAULT_API = '"+workerURL+"'")
 }
 
+// probeWorkerReachable 确认域名**真的指向本 Worker**（只解析到某个地址不算）。
+//
+// 对照 CLI packages/cli/src/edge/deploy.ts 的 probeWorkerReachable。
+// 单靠 net.LookupHost 不够：同名主机名上残留的占位记录、或 zone 的通配记录，
+// 都会让「域名解析正常」在 Worker 还没挂上去时就打出来。
+// 只探一次（5 秒超时）且不阻断：真正的重试在 setupMonitorPassword 的 90 秒里，
+// 这里只负责在明显还没生效时先告警。
+func probeWorkerReachable(ctx context.Context, workerURL string, report func(string)) bool {
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, workerURL+"/auth/status", nil)
+	if err != nil {
+		return false
+	}
+	req.Header.Set("Cache-Control", "no-cache")
+	client := &http.Client{Timeout: 5 * time.Second}
+	resp, err := client.Do(req)
+	if err != nil {
+		if report != nil {
+			report("提示：暂时连不上 " + workerURL + "/auth/status（" + err.Error() + "）；继续写入密码")
+		}
+		return false
+	}
+	snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+	_ = resp.Body.Close()
+	text := string(snippet)
+	if resp.StatusCode < 400 && strings.Contains(text, "setupRequired") {
+		return true
+	}
+	if report != nil {
+		report(fmt.Sprintf("提示：%s/auth/status 返回 HTTP %d（%s），域名可能还没指向本 Worker；继续写入密码，失败时会给出具体响应",
+			workerURL, resp.StatusCode, firstN(strings.TrimSpace(text), 120)))
+	}
+	return false
+}
 func setupMonitorPassword(ctx context.Context, workerURL, password string, report func(string)) (bool, error) {
 	body, _ := json.Marshal(map[string]string{"password": password})
 	client := &http.Client{Timeout: 15 * time.Second}
@@ -526,8 +566,11 @@ func setupMonitorPassword(ctx context.Context, workerURL, password string, repor
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := client.Do(req)
 		if err == nil {
-			_, _ = io.Copy(io.Discard, resp.Body)
+			// 保留响应体：失败时它就是唯一能指认原因的东西
+			//（D1 未绑定 / 表没建好都是 500 + 具体报错；Cloudflare 边缘错误页是 HTML）。
+			snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
 			_ = resp.Body.Close()
+			bodyText := strings.TrimSpace(string(snippet))
 			if resp.StatusCode < 400 {
 				cancel()
 				return false, nil
@@ -536,7 +579,14 @@ func setupMonitorPassword(ctx context.Context, workerURL, password string, repor
 				cancel()
 				return true, nil
 			}
-			lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+			if strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/html") {
+				bodyText = "边缘返回 HTML 错误页（Worker 尚未在该域名上生效）：" + bodyText
+			}
+			if bodyText != "" {
+				lastErr = fmt.Errorf("HTTP %d：%s", resp.StatusCode, firstN(bodyText, 300))
+			} else {
+				lastErr = fmt.Errorf("HTTP %d", resp.StatusCode)
+			}
 			if resp.StatusCode != http.StatusRequestTimeout && resp.StatusCode != http.StatusTooEarly &&
 				resp.StatusCode != http.StatusTooManyRequests && resp.StatusCode < http.StatusInternalServerError {
 				cancel()

@@ -186,7 +186,8 @@ describe('deployEdgeRelay 编排', () => {
     })
     vi.stubGlobal('fetch', fetchMock)
     await expect(deployEdgeRelay(client, { ...baseOpts, withDashboard: false })).rejects.toThrow('HTTP 400')
-    expect(fetchMock).toHaveBeenCalledOnce()
+    // 只探一次 /auth/status + 一次 /auth/setup：永久 4xx 不重试
+    expect(fetchMock.mock.calls.filter((c) => String(c[0]).includes('/auth/setup'))).toHaveLength(1)
   })
 
   it('--no-dashboard 跳过面板部署', async () => {

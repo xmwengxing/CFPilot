@@ -96,11 +96,18 @@ export const DEFAULT_CONFIG: UserConfig = {
   pinnedHosts: '',
   useBuiltinRelay: true,
   enableTrojan: true,
-  enableXhttp: true,
+  // XHTTP 出厂关闭（2026-11-29 真机）：XHTTP 入站没有「假活 → 换反代入口」兜底
+  // （那套只在 protocols/websocket-self.ts 里有）。YouTube / Google 443 在部分
+  // 边缘 colo 上 `connect()` 成功却零下行，XHTTP 节点接上就静默挂着 ——
+  // 真机表现为「页面能出、评论区一直转圈」。WS 形态有兜底可以自愈。
+  // 需要 XHTTP 的用户仍可在面板显式打开（或 ENABLE_XHTTP=true）。
+  enableXhttp: false,
   subDomain: '',
   subProtocol: 'vless',
   subTransport: 'ws',
-  subVariants: 'vless-ws,vless-xhttp',
+  // 出厂只下发 VLESS-WS（上面对 XHTTP 的说明同样适用于订阅）。
+  // 用户显式勾选且 enableXhttp=true 时才会出现 xhttp 节点（见 resolveSubVariants）。
+  subVariants: 'vless-ws',
   subName: 'CFPilot',
   subPorts: '443',
   clientFingerprint: 'chrome',

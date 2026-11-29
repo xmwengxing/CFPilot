@@ -509,13 +509,63 @@ export function selectRelayDomains(
  */
 export function stableRelayIndex(target: string, count: number): number {
   if (count <= 0) return 0
-  const s = (target || '').toLowerCase()
+  return fnv1a32(String(target ?? '').toLowerCase()) % count
+}
+
+/**
+ * 按「目标名的稳定哈希环」排序反代候选（纯函数，便于测试）。
+ *
+ * ## 为什么必须是**环**，而不是 `hash % count`
+ *
+ * 反代入口的出口 IP 就是入口自身的 IP。Google / X 这类站点会把出口 IP
+ * 绑进会话：同一会话的请求一会儿从这个 IP 出去、一会儿从那个 IP 出去，
+ * 会被判成机器人（真机表现：页面能打开，但 YouTube 评论区的
+ * `POST /youtubei/v1/next` 恒定 403「automated queries」、评论区永远转圈）。
+ *
+ * 而动态反代清单由 CI **每天重排重选**（头部 IP 每天变），
+ * 若用「表内下标哈希」，**清单任何一次增删都会让同一域名的出口整体漂移**。
+ * 哈希环把候选按「自身的哈希」排成环、取环上第一个 ≥ 目标哈希的候选：
+ * 增删一条只会影响「本来选中它」的那一小部分域名，其余完全不动 ——
+ * 出口跨清单版本保持稳定。
+ *
+ * ## 顺序约定
+ *
+ * 1. 该域名**上次真正成功的入口**排第一（`relaySuccessFor` 的记忆）——
+ *    它已经证明过能通，且复用同一个出口才谈得上会话稳定；
+ * 2. 其余按哈希环从目标哈希起顺时针排列（确定性，与清单顺序无关）。
+ *
+ * @param candidates 候选入口（顺序无所谓，函数自己排序）
+ * @param hostname 目标域名（大小写不敏感）
+ * @param remembered 该域名上次成功的入口（可选）
+ */
+export function orderRelayCandidatesFor<T extends { ip: string; port: number }>(
+  candidates: readonly T[],
+  hostname: string,
+  remembered?: { ip: string; port: number }
+): T[] {
+  if (candidates.length <= 1) return [...candidates]
+  const keyOf = (e: { ip: string; port: number }): string => `${e.ip}:${e.port}`
+  const target = fnv1a32(String(hostname ?? '').toLowerCase())
+  // 环上位置：以「候选自身哈希」为键，按 (h - target) 的环形距离升序。
+  const ring = candidates
+    .map((entry) => ({ entry, delta: (fnv1a32(keyOf(entry)) - target) >>> 0 }))
+    .sort((a, b) => a.delta - b.delta)
+    .map((x) => x.entry)
+  if (!remembered) return ring
+  const rememberedKey = `${remembered.ip}:${remembered.port}`
+  const idx = ring.findIndex((e) => keyOf(e) === rememberedKey)
+  if (idx <= 0) return ring
+  return [ring[idx]!, ...ring.slice(0, idx), ...ring.slice(idx + 1)]
+}
+
+/** FNV-1a 32 位（无符号）。与 `stableRelayIndex` 同一算法，便于对照。 */
+function fnv1a32(text: string): number {
   let h = 2166136261
-  for (let i = 0; i < s.length; i++) {
-    h ^= s.charCodeAt(i)
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
     h = Math.imul(h, 16777619)
   }
-  return (h >>> 0) % count
+  return h >>> 0
 }
 
 /**

@@ -33,6 +33,7 @@ import {
   confirmRelaySuccess,
   endpointKey,
   penalizeRelayEndpoint,
+  relaySuccessFor,
   sortByEndpointHealth,
 } from '../outbound/endpoint-health'
 import { buildDialOptions } from '../outbound/dial-options'
@@ -45,7 +46,7 @@ import {
   isPublicDnsIpv4,
   type DialFailure,
 } from '../outbound/route'
-import { collectRelayEndpoints, type RelayEndpoint } from '../outbound/relay'
+import { collectRelayEndpoints, orderRelayCandidatesFor, type RelayEndpoint } from '../outbound/relay'
 import { hostPolicyFor, type HostPolicy } from '../outbound/pinned'
 
 export type WsMode = 'vless' | 'trojan'
@@ -56,7 +57,7 @@ export type WsMode = 'vless' | 'trojan'
  * 与这里的使用点统一读取。模块级只保留「重拨单入口的拨号上限」这一个
  * 与配置无关的安全帽：重拨不能比常规拨号更久。
  */
-const REDIAL_DIAL_TIMEOUT_MS = 3000
+const REDIAL_DIAL_TIMEOUT_MS = 6000
 
 /**
  * 下行静默检测窗口与假活换入口上限（P1 #11 起从配置层读取）。
@@ -1416,9 +1417,24 @@ export async function handleWebSocket(
     }
     // 当前这条假活连接若本身就是反代入口，先记入已试集合，避免重拨时原地重试。
     if (dialed?.endpoint) triedRelays.add(dialed.endpoint)
-    // 过滤已试过的，再按健康记忆排序（把已被冷却的坏反代压到末尾）
+    // 候选顺序分三层，缺一层就会出真机故障：
+    //
+    //   1. **本次会话不重试同一条入口**（`triedRelays`）；
+    //   2. **按目标名走哈希环**（`orderRelayCandidatesFor`）——
+    //      反代的出口 IP 就是入口 IP，Google / X 会把出口 IP 绑进会话。
+    //      早前这里直接用动态清单的原顺序，而清理由 CI 每天重排重选，
+    //      于是同一域名的出口每天换一个 IP、同一次页面加载里的多条连接
+    //      还会因健康降权换到不同 IP —— 真机表现就是「YouTube 页面正常、
+    //      评论区 POST /youtubei/v1/next 恒定 403、评论区永远转圈」。
+    //      该域名**上次成功的入口**排第一（`confirmRelaySuccess` 写的记忆，
+    //      此前只写不读，等于白记）。
+    //   3. **健康记忆做稳定排序**（把已被冷却的坏反代压到末尾，不删候选）。
     const fresh = sortByEndpointHealth(
-      endpoints.filter((e) => !triedRelays.has(`${e.ip}:${e.port}`)),
+      orderRelayCandidatesFor(
+        endpoints.filter((e) => !triedRelays.has(`${e.ip}:${e.port}`)),
+        targetInfo.hostname,
+        relaySuccessFor(targetInfo.hostname)
+      ),
       (e) => endpointKey('relay', e.ip, e.port),
       Date.now()
     )
@@ -1541,7 +1557,15 @@ export async function handleWebSocket(
         // 若这个入口也假活，1.2s 后的 stall 会再次进入本函数
         // （redialStarted 已由 finally 复位），由 triedRelays 挑下一个未试入口，
         // 形成「假活 → 换入口」的链式推进，最多 config.relayRedialMax 个入口。
-        ctx?.waitUntil(pumpDown(effectiveStallMs(true)))
+        // ⚠️ 确认窗口不能只取静默窗口的一半：反代要「第三方中转 → 目标站」
+        // 才回第一个字节，实测常在 1.2~2.5s。窗口过窄会把**健康**入口判成假活，
+        // 触发 `penalizeRelayEndpoint` 熔断 —— 同一会话的后续连接就被迫换出口 IP，
+        // 正是「评论 403」的成因。这里给一个不依赖配置的 2s 下限。
+        // ⚠️ 确认窗口不能只取静默窗口的一半：反代要「第三方中转 → 目标站」
+        // 才回第一个字节，实测常在 1.2~2.5s。窗口过窄会把**健康**入口判成假活，
+        // 触发 `penalizeRelayEndpoint` 熔断 —— 同一会话的后续连接就被迫换出口 IP，
+        // 正是「评论 403」的成因。这里给一个不依赖配置的 2s 下限。
+        ctx?.waitUntil(pumpDown(Math.max(2000, effectiveStallMs(true))))
         return
       } catch (err) {
         recordDiagnostics(

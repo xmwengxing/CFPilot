@@ -15,8 +15,13 @@ import { createHash } from 'node:crypto'
 const dialMock = vi.hoisted(() => vi.fn())
 const relayMock = vi.hoisted(() => vi.fn())
 vi.mock('../src/outbound/dial', () => ({ dial: dialMock }))
-vi.mock('../src/outbound/relay', () => ({ collectRelayEndpoints: relayMock }))
+vi.mock('../src/outbound/relay', async (importOriginal) => {
+  // 只替换「候选收集」，选路排序用真实实现（回归测试要看真实顺序）
+  const actual = await importOriginal<typeof import('../src/outbound/relay')>()
+  return { ...actual, collectRelayEndpoints: relayMock }
+})
 
+const { orderRelayCandidatesFor } = await import('../src/outbound/relay')
 const { handleWebSocket, recentCloses, recentSessions, diagnosticCounters } = await import('../src/protocols/websocket-self')
 const { uuidToBytes } = await import('../src/protocols/vless')
 
@@ -327,11 +332,21 @@ describe('假活反代的链式换入口（2026-11-15 状态机修复）', () =>
       { ip: '198.51.100.1', port: 443, label: 'r1' },
       { ip: '198.51.100.2', port: 443, label: 'r2' },
     ])
+    // 反代候选按**哈希环**排序（同一域名的出口必须稳定），先后不能写死。
+    const order = orderRelayCandidatesFor(
+      [
+        { ip: '198.51.100.1', port: 443 },
+        { ip: '198.51.100.2', port: 443 },
+      ],
+      'example.com'
+    )
+    const firstPick = `${order[0]!.ip}:443`
+    const secondPick = `${order[1]!.ip}:443`
     dialMock
       // 初始直连：TCP 通、零下行
       .mockResolvedValueOnce(stallDialResult('203.0.113.1:443', 'direct'))
       // 第一次重拨到的入口：也是假活
-      .mockResolvedValueOnce(stallDialResult('198.51.100.1:443'))
+      .mockResolvedValueOnce(stallDialResult(firstPick))
       // 第二个入口：正常回数据
       .mockResolvedValueOnce(dataThenEofDialResult().result)
 
@@ -344,15 +359,16 @@ describe('假活反代的链式换入口（2026-11-15 状态机修复）', () =>
     await vi.advanceTimersByTimeAsync(2600)
     await flush()
     expect(dialMock).toHaveBeenCalledTimes(2)
-    expect(dialMock.mock.calls[1]![0].hostname).toBe('198.51.100.1')
+    expect(dialMock.mock.calls[1]![0].hostname).toBe(order[0]!.ip)
 
-    // 该入口也假活：重拨后的短确认窗口（1.2s）到点 → 第二次重拨。
+    // 该入口也假活：重拨后的确认窗口到点 → 第二次重拨。
     // 旧实现 redialStarted 永不复位，这一步会被入口 return，
     // 会话挂在没有定时器的旧泵上（真机一直转圈）。
-    await vi.advanceTimersByTimeAsync(1300)
+    // 重拨后的确认窗口有 2s 下限（反代首字节常要 1.2~2.5s），留足余量。
+    await vi.advanceTimersByTimeAsync(2100)
     await flush()
     expect(dialMock).toHaveBeenCalledTimes(3)
-    expect(dialMock.mock.calls[2]![0].hostname).toBe('198.51.100.2')
+    expect(dialMock.mock.calls[2]![0].hostname).toBe(order[1]!.ip)
 
     // 第二个入口有下行 → 正常结束，不是 1011 也不是挂起
     await vi.advanceTimersByTimeAsync(50)

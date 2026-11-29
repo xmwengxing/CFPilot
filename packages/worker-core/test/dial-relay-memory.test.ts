@@ -17,7 +17,7 @@
  * 用 `stableRelayIndex` 反查一个「哈希正好指向坏入口」的域名，使测试确定。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { stableRelayIndex } from '../src/outbound/relay'
+import { orderRelayCandidatesFor } from '../src/outbound/relay'
 
 const BAD = '9.9.9.9'
 const GOOD = '198.51.100.20'
@@ -59,11 +59,17 @@ afterEach(() => {
 
 const { dial } = await import('../src/outbound/dial')
 
-/** 找一个哈希正好落在第 0 个入口（BAD）的域名，让 sticky 选择可预测。 */
-function hostWithStickyZero(count: number): string {
-  for (let i = 0; i < 500; i += 1) {
+/**
+ * 找一个「哈希环首选正好是 `head`」的域名，让粘性选路可预测。
+ *
+ * 选路已从「表内下标哈希」改为**哈希环**（见 `orderRelayCandidatesFor`），
+ * 因此这里直接调用真实实现反查，而不是复用旧的 `stableRelayIndex`。
+ */
+function hostWithStickyHead(head: string): string {
+  const entries = [BAD, GOOD].map((ip) => ({ ip, port: 443 }))
+  for (let i = 0; i < 2000; i += 1) {
     const h = `app${i}.example-nocf.test`
-    if (stableRelayIndex(h, count) === 0) return h
+    if (orderRelayCandidatesFor(entries, h)[0]!.ip === head) return h
   }
   throw new Error('找不到合适的测试域名')
 }
@@ -80,7 +86,7 @@ function opts(hostname: string): Parameters<typeof dial>[0] {
 
 describe('反代入口成功记忆', () => {
   it('第一次踩过坏入口后，第二次直接命中上次成功的入口', async () => {
-    const host = hostWithStickyZero(2)
+    const host = hostWithStickyHead(BAD)
     failHosts = new Set([host, BAD])
 
     // 第 1 次：粘性哈希指向 BAD → 失败 → 滑动窗口到 GOOD
@@ -97,7 +103,7 @@ describe('反代入口成功记忆', () => {
   })
 
   it('记忆的入口失效时回落到其它入口，并重新学习', async () => {
-    const host = hostWithStickyZero(2)
+    const host = hostWithStickyHead(BAD)
     failHosts = new Set([host, BAD])
     await dial(opts(host)) // 学到 GOOD
 
@@ -112,7 +118,7 @@ describe('反代入口成功记忆', () => {
   })
 
   it('不同域名各记各的，互不干扰', async () => {
-    const hostA = hostWithStickyZero(2)
+    const hostA = hostWithStickyHead(BAD)
     failHosts = new Set([hostA, BAD])
     await dial(opts(hostA))
     // 直连候选（域名本身）也会被 connect 一次，只看反代入口的尝试顺序
@@ -131,7 +137,7 @@ describe('反代入口成功记忆', () => {
 
   it('假活 / TLS 告警惩罚会立即清掉成功记忆并熔断坏入口', async () => {
     const { penalizeRelayEndpoint, confirmRelaySuccess } = await import('../src/outbound/dial')
-    const host = hostWithStickyZero(2)
+    const host = hostWithStickyHead(BAD)
     failHosts = new Set([host])
 
     // 首次建连：哈希指向 BAD 且 TCP 通（模拟“假活/返回 TLS Alert”的反代）

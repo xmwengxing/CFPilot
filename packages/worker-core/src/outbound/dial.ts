@@ -36,7 +36,12 @@ import {
 } from './proxy-health'
 import { isIpv4 } from '../protocols/address'
 import { resolveEndpointIps } from './doh'
-import { collectRelayEndpoints, RELAY_BATCH_SIZE, stableRelayIndex, type RelayPoolOptions } from './relay'
+import {
+  collectRelayEndpoints,
+  orderRelayCandidatesFor,
+  RELAY_BATCH_SIZE,
+  type RelayPoolOptions,
+} from './relay'
 import {
   clearRelaySuccessMemory,
   confirmRelaySuccess,
@@ -1321,8 +1326,11 @@ export async function dial(options: DialOptions): Promise<DialResult> {
     // 粘性首选：同一目标在全球任意 isolate 都落到同一个反代入口，
     // 避免「竞速挑最快」让同一会话的请求从不同出口 IP 出去被目标站风控。
     // 先单拨这一个；它失效才回退到全表滑动窗口（不丢冗余）。
-    const stickyIndex = stableRelayIndex(options.hostname, restRelay.length)
-    let sticky = restRelay[stickyIndex]!
+    //
+    // ⚠️ 用**哈希环**而不是「表内下标哈希」：动态清单由 CI 每天重排重选，
+    // 下标哈希会让清单每一次增删都让同一域名的出口整体漂移（见
+    // `orderRelayCandidatesFor` 的注释）。
+    let sticky = orderRelayCandidatesFor(restRelay, options.hostname)[0]!
     const now = Date.now()
     // P2 #14： sticky 若在本 isolate 已连续失败并处于冷却，顺延到第一个
     // 未冷却的入口。冷却是 isolate 级内存，**只有确认失败过才偏置** ——

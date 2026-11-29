@@ -22,8 +22,13 @@ import { createHash } from 'node:crypto'
 const dialMock = vi.hoisted(() => vi.fn())
 const relayMock = vi.hoisted(() => vi.fn())
 vi.mock('../src/outbound/dial', () => ({ dial: dialMock }))
-vi.mock('../src/outbound/relay', () => ({ collectRelayEndpoints: relayMock }))
+vi.mock('../src/outbound/relay', async (importOriginal) => {
+  // 只替换「候选收集」，选路排序用真实实现（回归测试要看真实顺序）
+  const actual = await importOriginal<typeof import('../src/outbound/relay')>()
+  return { ...actual, collectRelayEndpoints: relayMock }
+})
 
+const { orderRelayCandidatesFor } = await import('../src/outbound/relay')
 const { handleWebSocket, recentCloses, pendingBudgetBytes } = await import(
   '../src/protocols/websocket-self'
 )
@@ -332,8 +337,17 @@ describe('重拨期间 writer 的开放时机', () => {
     vi.useFakeTimers()
     try {
       // 直连假活 → 反代 #1（拨号与写入都手动放行）→ 反代 #2（记录重放内容）
-      const controlled = controlledResult('198.51.100.1:443')
-      const recorded = recordingResult('198.51.100.2:443')
+      // 反代候选用**哈希环**排序（同一域名的出口必须稳定），所以两条入口
+      // 的先后要看真实实现，不能写死成清单顺序。
+      const relayOrder = orderRelayCandidatesFor(
+        [
+          { ip: '198.51.100.1', port: 443 },
+          { ip: '198.51.100.2', port: 443 },
+        ],
+        'example.com'
+      )
+      const controlled = controlledResult(`${relayOrder[0]!.ip}:443`)
+      const recorded = recordingResult(`${relayOrder[1]!.ip}:443`)
       let resolveRelayDial: ((value: unknown) => void) | null = null
       dialMock
         .mockResolvedValueOnce(stallResult('203.0.113.10:443'))

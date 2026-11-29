@@ -9,8 +9,16 @@
  * 按总握手耗时排序，按 /16 网段去重分散，输出前 N 条写入 `data/relay-ips.txt`。
  * 若本轮可用条数少于最小值，则保留原清单（fail-closed，避免空清单覆盖线上）。
  *
+ * ## 为什么要给「已在清单里的老条目」重试与排序加权
+ *
+ * 单次探测会抖：4~4.5s 超时、X 侧瞬时 403 / "just a moment" 都能让一条**仍然健康**
+ * 的入口判死。而入口一旦从清单里消失，内核的哈希环就会把这个域名重映射到别的入口
+ * —— 出口 IP 跟着变，Google / X 会因此把会话判成可疑（见 relay.ts 的稳定性说明）。
+ * 所以老条目失败时重试 2 次（新候选只探一次，省运行时长），通过时排序乘 0.9。
+ *
  * 用法：
- *   node scripts/update-relay-feed.mjs [--max 24] [--limit 120] [--out data/relay-ips.txt]
+ *   node scripts/update-relay-feed.mjs [--max 28] [--limit 120] [--out data/relay-ips.txt]
+ *                                     [--retained-retries 2]
  */
 import { readFileSync, writeFileSync } from 'node:fs'
 import * as tls from 'node:tls'
@@ -147,6 +155,36 @@ function isXBlocked(res) {
   return false
 }
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// --verbose：打印重试细节，排查「某条入口为什么被剔除」时用
+const VERBOSE = process.argv.includes('--verbose')
+
+/**
+ * 带重试的单次探测。
+ *
+ * @param run     执行一次探测
+ * @param verdict 判定这次探测是否通过
+ * @param attempts 最多尝试几次（老条目 3 次，新候选 1 次）
+ */
+async function probeWithRetry(run, verdict, attempts, label = '') {
+  let last
+  for (let i = 0; i < attempts; i++) {
+    last = await run()
+    if (verdict(last)) return last
+    // 只给失败留一点间隔，避免同一 IP 连发三次握手
+    if (i < attempts - 1) {
+      if (VERBOSE) {
+        process.stderr.write(
+          `[relay-feed] 重试 ${label}（第 ${i + 2}/${attempts} 次，${last.error || `HTTP ${last.code}`}）${NL}`
+        )
+      }
+      await sleep(400)
+    }
+  }
+  return last
+}
+
 function flagNum(name, fallback) {
   const i = process.argv.indexOf(name)
   if (i >= 0 && process.argv[i + 1]) {
@@ -163,9 +201,12 @@ function flagStr(name, fallback) {
 
 async function main() {
   const outPath = flagStr('--out', 'data/relay-ips.txt')
-  const maxKeep = flagNum('--max', 24)
+  const maxKeep = flagNum('--max', 28)
   const candLimit = flagNum('--limit', 160)
   const concurrency = flagNum('--concurrency', 16)
+  // 老条目失败时的重试次数（0 = 与新增候选一视同仁，只探一次）
+  const rawRetries = Number(flagStr('--retained-retries', '2'))
+  const retainedRetries = Number.isFinite(rawRetries) ? Math.max(0, Math.min(5, rawRetries)) : 2
 
   const seen = new Set()
   const candidates = []
@@ -176,8 +217,12 @@ async function main() {
   }
 
   // 1. 保留现有清单优先复测（健康的老入口放前面，保持出口稳定）
+  const retained = new Set()
   try {
-    for (const ip of parseIps(readFileSync(outPath, 'utf8'))) addIp(ip)
+    for (const ip of parseIps(readFileSync(outPath, 'utf8'))) {
+      retained.add(ip)
+      addIp(ip)
+    }
   } catch {}
 
   // 2. 拉取公开源并按 /16 网段打散采样，避免 160 个候选全落在同一个机房
@@ -207,16 +252,38 @@ async function main() {
   async function worker() {
     while (queue.length > 0) {
       const ip = queue.shift()
-      const cf = await probeSni(ip, 'cloudflare.com', '/cdn-cgi/trace', 4000)
+      const keep = retained.has(ip)
+      const attempts = keep ? retainedRetries + 1 : 1
+      const cf = await probeWithRetry(
+        () => probeSni(ip, 'cloudflare.com', '/cdn-cgi/trace', 4000),
+        (res) => res.ok && res.code === 200,
+        attempts,
+        `${ip} → cloudflare.com`
+      )
       if (!cf.ok || cf.code !== 200) continue
       const [apiX, xHome] = await Promise.all([
-        probeSni(ip, 'api.x.com', '/1.1/guest/activate.json', 4500),
-        probeSni(ip, 'x.com', '/', 4500),
+        probeWithRetry(
+          () => probeSni(ip, 'api.x.com', '/1.1/guest/activate.json', 4500),
+          (res) => !isXBlocked(res),
+          attempts,
+          `${ip} → api.x.com`
+        ),
+        probeWithRetry(
+          () => probeSni(ip, 'x.com', '/', 4500),
+          (res) => !isXBlocked(res),
+          attempts,
+          `${ip} → x.com`
+        ),
       ])
       if (isXBlocked(apiX) || isXBlocked(xHome)) continue
+      const scoreMs = cf.tlsMs + apiX.tlsMs + xHome.tlsMs
       passed.push({
         ip,
-        scoreMs: cf.tlsMs + apiX.tlsMs + xHome.tlsMs,
+        keep,
+        scoreMs,
+        // 老条目打进 0.9 是为了让清单成员更稳：顺序对内核选路已无影响
+        // （见 relay.ts 的哈希环），但成员稳定能让 diff 更小、缓存更友好。
+        rankMs: keep ? Math.round(scoreMs * 0.9) : scoreMs,
         cfMs: cf.tlsMs,
         apiXMs: apiX.tlsMs,
         xMs: xHome.tlsMs,
@@ -225,7 +292,7 @@ async function main() {
   }
   await Promise.all(Array.from({ length: concurrency }, worker))
 
-  passed.sort((a, b) => a.scoreMs - b.scoreMs)
+  passed.sort((a, b) => a.rankMs - b.rankMs || a.scoreMs - b.scoreMs)
 
   // 输出按 /16 最多留 2 条，避免单机房故障一锅端
   const finalList = []
@@ -239,7 +306,10 @@ async function main() {
     if (finalList.length >= maxKeep) break
   }
 
-  process.stderr.write(`[relay-feed] 双通通过 ${passed.length} 条，去重精选 ${finalList.length} 条${NL}`)
+  const keptPassed = passed.filter((x) => x.keep).length
+  process.stderr.write(
+    `[relay-feed] 双通通过 ${passed.length} 条（老条目 ${keptPassed}/${retained.size}），去重精选 ${finalList.length} 条${NL}`
+  )
   if (finalList.length < 4) {
     process.stderr.write(`[relay-feed] 可用条目不足 4 条，保留原 ${outPath} 不覆盖${NL}`)
     process.exit(0)
@@ -248,7 +318,7 @@ async function main() {
   const now = new Date().toISOString()
   const content = [
     '# CFPilot 动态反代入口清单（CF 通用 + X 双通实测）',
-    `# 更新时间：${now}，共 ${finalList.length} 条（按握手耗时排序）`,
+    `# 更新时间：${now}，共 ${finalList.length} 条（按握手耗时排序，老条目有稳定性加权）`,
     ...finalList.map((x) => x.ip),
     '',
   ].join(NL)

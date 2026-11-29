@@ -20,7 +20,9 @@ jobs:
           node-version: 22
 
       - name: 双通体检更新 data/relay-ips.txt
-        run: node scripts/update-relay-feed.mjs --max 24 --limit 180 --concurrency 16 --out data/relay-ips.txt
+        # 老条目失败重试 2 次（--retained-retries）：单次探测抖动不该把健康入口踢出清单，
+        # 入口从清单消失会让哈希环把域名重映射到别的出口。
+        run: node scripts/update-relay-feed.mjs --max 28 --limit 180 --concurrency 16 --retained-retries 2 --out data/relay-ips.txt
 
       - name: 变更时自动提交
         run: |

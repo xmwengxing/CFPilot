@@ -1358,10 +1358,19 @@ export async function handleWebSocket(
       closeWith(1011, '出站无数据：该域名已禁止自动切换反代入口')
       return
     }
-    // 当前这条失败连接若是反代入口，立刻从成功记忆清除并拉入熔断冷却，
-    // 防止下一条并发连接继续命中同一个坏反代（即便已到本次重拨上限也要记账）。
+    // 当前这条失败连接若是反代入口，按失败类型分级记账。
+    //
+    // ⚠️ **静默（stall）只记一次普通失败，不立刻进冷却**：公共反代的首字节
+    // 实测常在 1.2~8.8s，确认窗口内没等到字节**不能证明入口坏了**。旧实现
+    // 在这里直接 immediateCool（等于 2 次失败 → 立刻冷却），于是一条只是慢一点的
+    // 健康入口被踢进冷却 → 健康排序把它压到末尾 → 同一页面里的下一条连接换了
+    // 出口 IP → Google 把 /youtubei/v1/next 判成会话不一致（403 automated queries）
+    // → 评论区永远转圈。真机表现：偶发一次成功、刷新后必定失败（冷却 30s 起、翻倍到 5min）。
+    //
+    // 「零下行 EOF」「TLS 致命告警」才是真坏，仍然立即冷却（见 pumpDown 的 alert 分支
+    // 与重拨循环里的拨号失败分支）。
     if (dialed?.isRelay && dialed.endpoint) {
-      penalizeRelayEndpoint(targetInfo.hostname, dialed.endpoint, true)
+      penalizeRelayEndpoint(targetInfo.hostname, dialed.endpoint, trigger !== "stall")
     }
     if (relayEndpointsTried >= config.relayRedialMax) {
       // 反代入口也试够了，仍然假活 —— 明确告知客户端，不要静默挂起
@@ -1429,15 +1438,25 @@ export async function handleWebSocket(
     //      该域名**上次成功的入口**排第一（`confirmRelaySuccess` 写的记忆，
     //      此前只写不读，等于白记）。
     //   3. **健康记忆做稳定排序**（把已被冷却的坏反代压到末尾，不删候选）。
-    const fresh = sortByEndpointHealth(
-      orderRelayCandidatesFor(
-        endpoints.filter((e) => !triedRelays.has(`${e.ip}:${e.port}`)),
-        targetInfo.hostname,
-        relaySuccessFor(targetInfo.hostname)
-      ),
-      (e) => endpointKey('relay', e.ip, e.port),
-      Date.now()
+    //
+    // 4. **首选入口固定在最前，健康排序只排尾巴** —— 健康排序若把首选压到末尾，
+    //    等于「一次慢首字节换一次出口 IP」。出口 IP 变了 Google 的会话就对不上，
+    //    所以首选必须稳定；它真坏了由本次会话的 `triedRelays` 推进到下一个，
+    //    而不是让跨会话的冷却打乱首选顺序。
+    const ordered = orderRelayCandidatesFor(
+      endpoints.filter((e) => !triedRelays.has(`${e.ip}:${e.port}`)),
+      targetInfo.hostname,
+      relaySuccessFor(targetInfo.hostname)
     )
+    const pinned = ordered.length > 0 ? ordered[0] : undefined
+    const fresh = [
+      ...(pinned ? [pinned] : []),
+      ...sortByEndpointHealth(
+        pinned ? ordered.slice(1) : ordered,
+        (e) => endpointKey('relay', e.ip, e.port),
+        Date.now()
+      ),
+    ]
     if (fresh.length === 0) {
       closeWith(1011, '出站无数据：无反代入口可用')
       return
@@ -1573,6 +1592,9 @@ export async function handleWebSocket(
           [],
           `反代入口 ${endpoint.ip}:${endpoint.port} 失败：${String(err)}`
         )
+        // 拨号失败（连不上 / 超时）是真坏 —— 立即冷却，避免下一条并发连接再撞一次。
+        // 与「静默只记一次普通失败」的区别见函数开头对 trigger 的说明。
+        penalizeRelayEndpoint(targetInfo.hostname, `${endpoint.ip}:${endpoint.port}`, true)
         // 继续试下一个入口
       }
     }

@@ -334,6 +334,15 @@
     .app { padding: 0 12px 28px; }
     .topbar { margin: 0 -12px 14px; padding: 0 12px; min-height: 58px; }
     .topbar .clock { display: none; }
+    /* 触控目标 ≥ 40px：顶栏图标按钮、时间范围分段器、筛选下拉 */
+    .icon-btn { width: 40px; height: 40px; }
+    .segmented { padding: 4px; }
+    .segmented button { padding: 0 10px; min-height: 40px; }
+    .table-toolbar select { min-height: 40px; }
+    .table-toolbar .btn { min-height: 40px; }
+    .pagination button { min-width: 40px; min-height: 40px; }
+    .btn { min-height: 40px; }
+    .close-btn { min-width: 40px; min-height: 40px; }
     .hero-main { padding: 18px; gap: 16px; flex-direction: column; align-items: flex-start; }
     .health-ring { width: 122px; height: 122px; align-self: center; }
     .kpis { gap: 8px; }
@@ -346,6 +355,18 @@
     .sidebar-stats { grid-template-columns: 1fr; gap: 9px; padding: 16px 18px; }
     .stat-line span { white-space: nowrap; }
     .stat-line b { white-space: nowrap; }
+    /* 表格窄屏转卡片：不再依赖横向滚动 */
+    .table-scroll { overflow: visible; }
+    table { min-width: 0; }
+    thead { display: none; }
+    tbody tr { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+    tbody td { display: block; padding: 0; border: 0; white-space: normal; }
+    tbody td[data-label]::before {
+      content: attr(data-label) " ";
+      color: var(--faint); font: 11px var(--mono);
+    }
+    tbody td:first-child { grid-column: 1 / -1; }
+    tbody td:last-child { grid-column: 1 / -1; }
   }
   @media (prefers-reduced-motion: reduce) {
     * { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
@@ -1035,28 +1056,34 @@
       tr.appendChild(nameCell);
 
       const pathCell = document.createElement("td");
+      pathCell.dataset.label = "路径";
       pathCell.appendChild(pathBadge(device.pathTier));
       tr.appendChild(pathCell);
 
       const peersCell = document.createElement("td");
+      peersCell.dataset.label = "对端";
       const peers = el("span", "num", String(device.totalPeers || 0));
       peers.title = "直连 " + device.directPeers + " / 中继 " + device.relayPeers;
       peersCell.appendChild(peers);
       tr.appendChild(peersCell);
 
       const rttCell = document.createElement("td");
+      rttCell.dataset.label = "RTT";
       rttCell.appendChild(el("span", "num", device.avgRttMs == null ? "--" : Math.round(device.avgRttMs) + " ms"));
       tr.appendChild(rttCell);
 
       const versionCell = document.createElement("td");
+      versionCell.dataset.label = "版本";
       versionCell.appendChild(el("span", "muted", device.version || "—"));
       tr.appendChild(versionCell);
 
       const seenCell = document.createElement("td");
+      seenCell.dataset.label = "最后心跳";
       seenCell.appendChild(el("span", "muted", formatRelative(device.lastSeenMs)));
       tr.appendChild(seenCell);
 
       const actionCell = document.createElement("td");
+      actionCell.dataset.label = "操作";
       const detail = el("button", "btn btn-ghost", "详情");
       detail.type = "button";
       detail.dataset.deviceId = device.nodeId;

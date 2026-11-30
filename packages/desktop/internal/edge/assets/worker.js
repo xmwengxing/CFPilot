@@ -335,6 +335,15 @@ var dashboard_default = `<!doctype html>
     .app { padding: 0 12px 28px; }
     .topbar { margin: 0 -12px 14px; padding: 0 12px; min-height: 58px; }
     .topbar .clock { display: none; }
+    /* \u89E6\u63A7\u76EE\u6807 \u2265 40px\uFF1A\u9876\u680F\u56FE\u6807\u6309\u94AE\u3001\u65F6\u95F4\u8303\u56F4\u5206\u6BB5\u5668\u3001\u7B5B\u9009\u4E0B\u62C9 */
+    .icon-btn { width: 40px; height: 40px; }
+    .segmented { padding: 4px; }
+    .segmented button { padding: 0 10px; min-height: 40px; }
+    .table-toolbar select { min-height: 40px; }
+    .table-toolbar .btn { min-height: 40px; }
+    .pagination button { min-width: 40px; min-height: 40px; }
+    .btn { min-height: 40px; }
+    .close-btn { min-width: 40px; min-height: 40px; }
     .hero-main { padding: 18px; gap: 16px; flex-direction: column; align-items: flex-start; }
     .health-ring { width: 122px; height: 122px; align-self: center; }
     .kpis { gap: 8px; }
@@ -347,6 +356,18 @@ var dashboard_default = `<!doctype html>
     .sidebar-stats { grid-template-columns: 1fr; gap: 9px; padding: 16px 18px; }
     .stat-line span { white-space: nowrap; }
     .stat-line b { white-space: nowrap; }
+    /* \u8868\u683C\u7A84\u5C4F\u8F6C\u5361\u7247\uFF1A\u4E0D\u518D\u4F9D\u8D56\u6A2A\u5411\u6EDA\u52A8 */
+    .table-scroll { overflow: visible; }
+    table { min-width: 0; }
+    thead { display: none; }
+    tbody tr { display: grid; grid-template-columns: 1fr auto; gap: 6px 10px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
+    tbody td { display: block; padding: 0; border: 0; white-space: normal; }
+    tbody td[data-label]::before {
+      content: attr(data-label) " ";
+      color: var(--faint); font: 11px var(--mono);
+    }
+    tbody td:first-child { grid-column: 1 / -1; }
+    tbody td:last-child { grid-column: 1 / -1; }
   }
   @media (prefers-reduced-motion: reduce) {
     * { scroll-behavior: auto !important; transition: none !important; animation: none !important; }
@@ -1036,28 +1057,34 @@ var dashboard_default = `<!doctype html>
       tr.appendChild(nameCell);
 
       const pathCell = document.createElement("td");
+      pathCell.dataset.label = "\u8DEF\u5F84";
       pathCell.appendChild(pathBadge(device.pathTier));
       tr.appendChild(pathCell);
 
       const peersCell = document.createElement("td");
+      peersCell.dataset.label = "\u5BF9\u7AEF";
       const peers = el("span", "num", String(device.totalPeers || 0));
       peers.title = "\u76F4\u8FDE " + device.directPeers + " / \u4E2D\u7EE7 " + device.relayPeers;
       peersCell.appendChild(peers);
       tr.appendChild(peersCell);
 
       const rttCell = document.createElement("td");
+      rttCell.dataset.label = "RTT";
       rttCell.appendChild(el("span", "num", device.avgRttMs == null ? "--" : Math.round(device.avgRttMs) + " ms"));
       tr.appendChild(rttCell);
 
       const versionCell = document.createElement("td");
+      versionCell.dataset.label = "\u7248\u672C";
       versionCell.appendChild(el("span", "muted", device.version || "\u2014"));
       tr.appendChild(versionCell);
 
       const seenCell = document.createElement("td");
+      seenCell.dataset.label = "\u6700\u540E\u5FC3\u8DF3";
       seenCell.appendChild(el("span", "muted", formatRelative(device.lastSeenMs)));
       tr.appendChild(seenCell);
 
       const actionCell = document.createElement("td");
+      actionCell.dataset.label = "\u64CD\u4F5C";
       const detail = el("button", "btn btn-ghost", "\u8BE6\u60C5");
       detail.type = "button";
       detail.dataset.deviceId = device.nodeId;
@@ -1425,6 +1452,8 @@ var SlidingWindow = class {
   buckets;
   totalBytes = 0;
   totalPackets = 0;
+  current = null;
+  nextExpireAt = 0;
   constructor(limits) {
     if (limits.windowMs <= 0 || limits.maxBytes <= 0 || limits.maxPackets <= 0) {
       throw new Error("invalid rate limits");
@@ -1435,11 +1464,14 @@ var SlidingWindow = class {
     this.buckets = Array.from({ length: this.bucketCount }, () => ({ start: 0, bytes: 0, packets: 0 }));
   }
   expire(nowMs) {
+    if (nowMs < this.nextExpireAt) return;
+    this.nextExpireAt = nowMs + this.bucketMs;
     const cutoff = nowMs - this.limits.windowMs;
     for (const bucket of this.buckets) {
       if (bucket.packets !== 0 && bucket.start <= cutoff) {
         this.totalBytes -= bucket.bytes;
         this.totalPackets -= bucket.packets;
+        if (this.current === bucket) this.current = null;
         bucket.start = 0;
         bucket.bytes = 0;
         bucket.packets = 0;
@@ -1448,12 +1480,17 @@ var SlidingWindow = class {
   }
   bucketFor(nowMs) {
     const start = Math.floor(nowMs / this.bucketMs) * this.bucketMs;
+    if (this.current && this.current.start === start) return this.current;
     for (const bucket of this.buckets) {
-      if (bucket.start === start) return bucket;
+      if (bucket.start === start) {
+        this.current = bucket;
+        return bucket;
+      }
     }
     for (const bucket of this.buckets) {
       if (bucket.packets === 0) {
         bucket.start = start;
+        this.current = bucket;
         return bucket;
       }
     }
@@ -1466,6 +1503,7 @@ var SlidingWindow = class {
     oldest.start = start;
     oldest.bytes = 0;
     oldest.packets = 0;
+    this.current = oldest;
     return oldest;
   }
   allow(nowMs, bytes) {
@@ -1473,12 +1511,11 @@ var SlidingWindow = class {
       return { allowed: false, reason: "bytes", retryAfterMs: this.limits.windowMs };
     }
     this.expire(nowMs);
-    const retryAfterMs = this.retryAfter(nowMs);
     if (this.totalBytes + bytes > this.limits.maxBytes) {
-      return { allowed: false, reason: "bytes", retryAfterMs };
+      return { allowed: false, reason: "bytes", retryAfterMs: this.retryAfter(nowMs) };
     }
     if (this.totalPackets + 1 > this.limits.maxPackets) {
-      return { allowed: false, reason: "packets", retryAfterMs };
+      return { allowed: false, reason: "packets", retryAfterMs: this.retryAfter(nowMs) };
     }
     const bucket = this.bucketFor(nowMs);
     bucket.bytes += bytes;
@@ -1527,7 +1564,7 @@ var DEFAULT_LIMITS = {
 };
 var DEFAULT_MAX_PEERS = 512;
 var MAX_PEERS_HARD_CAP = 4096;
-var EDGE_VERSION = "2026.12.1";
+var EDGE_VERSION = "2026.12.2";
 var SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1e3;
 var SESSION_COOKIE = "__Host-mh_session";
 var CSRF_COOKIE = "mh_csrf";
@@ -1535,6 +1572,9 @@ var MAX_JSON_BYTES = 16 * 1024;
 var STALE_MS = 9e4;
 var SLOW_PEER_BUFFERED_BYTES = 512 * 1024;
 var MAX_SAMPLE_ROWS = 288;
+var SAMPLE_RETENTION_DAYS = 7;
+var OFFLINE_DEVICE_RETENTION_DAYS = 90;
+var SESSION_RETENTION_MS = 8 * 24 * 60 * 60 * 1e3;
 function envInt(raw, fallback, min, max) {
   const value = Number(raw);
   if (!Number.isFinite(value) || value < min) {
@@ -2305,13 +2345,49 @@ function handleHealth(env) {
     version: env.EDGE_VERSION || EDGE_VERSION,
     apiVersion: 1,
     timeMs: Date.now(),
-    features: { dashboard: true, cookieAuth: true, csrf: true, deviceSamples: true },
+    features: { dashboard: true, cookieAuth: true, csrf: true, deviceSamples: true, retention: true },
     limits: {
       maxPeers: envInt(env.MAX_PEERS_PER_ROOM, DEFAULT_MAX_PEERS, 1, MAX_PEERS_HARD_CAP),
       ...limitsFromEnv(env),
       staleAfterMs: STALE_MS
+    },
+    retention: {
+      sampleDays: SAMPLE_RETENTION_DAYS,
+      offlineDeviceDays: OFFLINE_DEVICE_RETENTION_DAYS,
+      sessionMs: SESSION_RETENTION_MS
     }
   });
+}
+async function runRetention(env, now = Date.now()) {
+  const deleted = { sessions: 0, samples: 0, devices: 0, authAttempts: 0 };
+  const sessionCutoff = now - SESSION_RETENTION_MS;
+  try {
+    const res = await env.DB.prepare("DELETE FROM sessions WHERE expires_at_ms < ?1").bind(sessionCutoff).run();
+    deleted.sessions = Number(res?.meta?.changes ?? 0);
+  } catch {
+  }
+  const sampleCutoff = now - SAMPLE_RETENTION_DAYS * 24 * 60 * 60 * 1e3;
+  try {
+    const res = await env.DB.prepare("DELETE FROM device_samples WHERE bucket_ms < ?1").bind(sampleCutoff).run();
+    deleted.samples = Number(res?.meta?.changes ?? 0);
+  } catch {
+  }
+  if (OFFLINE_DEVICE_RETENTION_DAYS > 0) {
+    const deviceCutoff = now - OFFLINE_DEVICE_RETENTION_DAYS * 24 * 60 * 60 * 1e3;
+    try {
+      const res = await env.DB.prepare(
+        "DELETE FROM devices WHERE last_seen_ms < ?1 AND online=0"
+      ).bind(deviceCutoff).run();
+      deleted.devices = Number(res?.meta?.changes ?? 0);
+    } catch {
+    }
+  }
+  try {
+    const res = await env.DB.prepare("DELETE FROM auth_attempts WHERE window_start_ms < ?1").bind(now - 36e5).run();
+    deleted.authAttempts = Number(res?.meta?.changes ?? 0);
+  } catch {
+  }
+  return deleted;
 }
 var index_default = {
   async fetch(request, env) {
@@ -2374,6 +2450,28 @@ var index_default = {
       );
       return json({ code: "internal", message: "internal server error", requestId }, 500);
     }
+  },
+  /**
+   * Cron 定时触发：执行保留策略清理。
+   *
+   * 由 wrangler.toml 的 `[triggers] crons = ["17 3 * * *"]` 驱动（UTC 每日 03:17）。
+   * 清理失败只记日志，绝不影响 Worker 其他请求。
+   */
+  async scheduled(_event, env, ctx) {
+    ctx.waitUntil(
+      (async () => {
+        try {
+          const deleted = await runRetention(env);
+          console.log(
+            `[mh-edge] retention sessions=${deleted.sessions} samples=${deleted.samples} devices=${deleted.devices} auth_attempts=${deleted.authAttempts}`
+          );
+        } catch (error) {
+          console.error(
+            `[mh-edge] retention_failed type=${error instanceof Error ? error.name : "unknown"}`
+          );
+        }
+      })()
+    );
   }
 };
 var MeshRoom = class {
@@ -2626,5 +2724,6 @@ export {
   MeshRoom,
   WIRE_FRAME_LIMIT,
   index_default as default,
-  resetRateLimits
+  resetRateLimits,
+  runRetention
 };

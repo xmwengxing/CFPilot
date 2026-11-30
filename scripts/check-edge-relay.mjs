@@ -32,7 +32,11 @@ const authorityDir = hasUpstream ? mobihopEdgeDir : packageDir
 const listPath = join(packageDir, 'FILELIST.json')
 
 function sha256(file) {
-  return createHash('sha256').update(readFileSync(file)).digest('hex').toUpperCase()
+  // Git 会按 core.autocrlf 把同一份文本检出成 CRLF 或 LF（本仓库 .gitattributes
+  // 要求 eol=lf，但旧工作区可能仍是 CRLF）。先归一为 LF 再算哈希，
+  // 否则清单在 Windows 上生成后，Linux CI 必然报“漂移”。
+  const text = readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
+  return createHash('sha256').update(text, 'utf8').digest('hex').toUpperCase()
 }
 
 function hashDir(base, files) {

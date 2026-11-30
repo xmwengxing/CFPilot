@@ -279,6 +279,20 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
      * 不回填的话，一个 Workers 实例被顺手更新一次就会被悄悄改成 Pages。
      */
     dataPlaneMode?: 'pages' | 'workers'
+    dataHost?: string
+    /** 节点域名解析结果（以平台真实绑定为准，含未生效状态） */
+    nodeHost?: string
+    nodeHostSource?: string
+    nodeHostWarning?: string
+    nodeHostState?: 'active' | 'initializing' | 'unbound' | 'unknown'
+    /** 控制面当前生效的域名（自定义域名优先，未绑定才回落 pages.dev） */
+    controlHost?: string
+    controlHostSource?: string
+    controlHostWarning?: string
+    controlCustomDomain?: string
+    panelCustomUrl?: string
+    /** 部署阶段：ready / domain-pending（域名等待确认） */
+    phase?: 'ready' | 'domain-pending'
     deployedAt?: string
     at?: string
   }
@@ -1364,8 +1378,14 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
    */
   function syncDataPlaneUI(): void {
     const mode = readDataPlane()
-    const field = document.getElementById('dataHostField')
-    if (field) field.style.display = mode === 'workers' ? 'block' : 'none'
+    const label = document.getElementById('dataHostLabel')
+    if (label) {
+      label.textContent = mode === 'workers' ? '节点域名（Workers 模式必填）' : '节点域名（Pages 模式可选）'
+    }
+    const input = document.getElementById('dataHost') as HTMLInputElement | null
+    if (input) {
+      input.placeholder = mode === 'workers' ? '必填，如 w1.example.com' : '可留空，如 w1.example.com'
+    }
   }
 
   /**
@@ -1530,6 +1550,21 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
         log('请先点击「检查部署状态」按钮判断部署操作选择', 'warn')
         return
       }
+
+      // Workers 模式必须填节点域名：workers.dev 生产域名会被 Cloudflare 阻断。
+      // ⚠️ 必须在建 KV / setBusy 之前拦下 —— 否则会留下一个没有清单的空实例。
+      const plane = readDataPlane()
+      const hostValue = $('dataHost').value.trim()
+      if (plane === 'workers' && !hostValue) {
+        log('Workers 模式必须填写自定义节点域名（workers.dev 生产域名会被 Cloudflare 阻断）', 'err')
+        const input = document.getElementById('dataHost') as HTMLInputElement | null
+        if (input) {
+          input.focus()
+          input.style.outline = '2px solid var(--danger, #e5484d)'
+          setTimeout(() => { input.style.outline = '' }, 2000)
+        }
+        return
+      }
       let kvId = select.value
       if (mode === 'fresh') {
         // 全新部署 = 再开一套实例：**忽略**「Cloudflare 凭据」页选中的 KV，
@@ -1602,9 +1637,10 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
             wsPath: $('wsPath').value.trim(),
             // 数据面形态：始终发送当前选中值。
             // 后端只有在「与清单不一致」时才当成形态切换（并自动清理旧数据面）。
-            dataPlaneMode: readDataPlane(),
-            // 节点域名：只写进控制面 DATA_HOST，工具不绑定（要去 Worker 的「域」标签页自己加）
-            dataHost: $('dataHost').value.trim(),
+            dataPlaneMode: plane,
+            // 节点域名：两种模式都发送；Pages 可留空，Workers 必填。
+            // 后端会真实绑定并多轮确认，不再是「只写 DATA_HOST」。
+            dataHost: hostValue,
             // 本次部署要设的面板密码（留空 = 随机 / 沿用清单）
             panelPassword: deployPw,
           },
@@ -7862,9 +7898,9 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       // 现在这个值来自后端对**当前账号**的实时查询（Worker 绑定 / workers.dev 兜底），
       // 每次「检查部署状态」都会覆盖一次，用户看到的就是当前账号真实的节点域名。
       const hostInput = document.getElementById('dataHost') as HTMLInputElement | null
-      const nodeHost = (status as { nodeHost?: string; nodeHostSource?: string; nodeHostWarning?: string }).nodeHost ?? ''
-      const nodeHostSource = (status as { nodeHostSource?: string }).nodeHostSource ?? ''
-      const nodeHostWarning = (status as { nodeHostWarning?: string }).nodeHostWarning ?? ''
+      const nodeHost = status.nodeHost ?? ''
+      const nodeHostSource = status.nodeHostSource ?? ''
+      const nodeHostWarning = status.nodeHostWarning ?? ''
       if (hostInput && nodeHost) {
         hostInput.value = nodeHost
         const hostTip = document.getElementById('dataHostHint')
@@ -7940,8 +7976,25 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       // 部署实例：项目名（检查时才知道的更准）+ 部署时间
       const instanceText =
         (status.controlProject || '?') + ' / ' + (status.dataProject || '?') +
-        (status.at ? '（' + status.at + '）' : '')
+        (status.at ? '（' + status.at + '）' : '') +
+        (status.panelCustomUrl
+          ? ' · 面板 ' + status.panelCustomUrl
+          : status.controlHost
+            ? ' · 面板 https://' + status.controlHost
+            : '')
       renderDeployInstance(instanceText, true)
+
+      // 控制面自定义域名：已生效才显示为「面板地址」；
+      // initializing / 读取失败只给警告，绝不冒充「未绑定」。
+      if (status.controlCustomDomain) {
+        log('控制面自定义域名已生效：https://' + status.controlCustomDomain, 'ok')
+      }
+      if (status.controlHostWarning) {
+        log('⚠ ' + status.controlHostWarning.replace(/\n/g, ' '), 'warn')
+      }
+      if (status.phase === 'domain-pending') {
+        log('⚠ 数据面域名还未确认生效：重跑同一 KV 会从确认阶段继续，不会重复上传。', 'warn')
+      }
 
       if (status.state === 'latest') {
         setBtn('重新部署', false)

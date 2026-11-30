@@ -74,9 +74,12 @@ type Options struct {
 	// ---- 模式 ----
 	// Mode: "auto"（有清单就更新）/ "fresh"（强制首次）
 	Mode string
-	// DataHost 是 Workers 数据面的**节点域名**（写进控制面 DATA_HOST）。
+	// DataHost 是数据面节点域名（两种形态都支持）。
 	//
-	// ⚠️ 工具不会绑定它，只提示用户到 Worker 的「域」标签页添加。
+	//   - workers：首次必填；工具会真实绑定并轮询确认。
+	//   - pages：可选；留空沿用项目已有自定义域名 / pages.dev。
+	//
+	// 绑定成功后写进控制面 DATA_HOST。
 	DataHost string
 	// DataPlaneMode 是数据面部署形态："pages"（默认）/ "workers"。
 	//
@@ -166,6 +169,14 @@ type Result struct {
 
 	// DataPlaneMode 是本次生效的数据面形态（pages / workers）
 	DataPlaneMode string `json:"dataPlaneMode"`
+	// Phase 是部署阶段：ready / domain-pending。
+	Phase string `json:"phase,omitempty"`
+	// DataHost 是本次生效的节点域名（未使用自定义域名时为空）。
+	DataHost string `json:"dataHost,omitempty"`
+	// ControlCustomDomain 是控制面当前生效的自定义域名（只读展示）。
+	ControlCustomDomain string `json:"controlCustomDomain,omitempty"`
+	// Success=false 表示部署未完成（例如域名 180 秒内未确认）。
+	Success bool `json:"success"`
 }
 
 // Slot 是一个项目的部署状态。
@@ -184,6 +195,13 @@ type Manifest struct {
 	ControlSubdomain string `json:"controlSubdomain"`
 	DataSubdomain    string `json:"dataSubdomain"`
 	DataCustomDomain string `json:"dataCustomDomain"`
+	// Phase 是部署阶段："ready" / "domain-pending"。
+	//
+	// domain-pending 表示数据面已发布、域名还没确认；重跑时只做只读确认，
+	// 不重复上传脚本或部署，避免把 KV 留成没有清单的空实例。
+	Phase string `json:"phase,omitempty"`
+	// ControlCustomDomain 是控制面自定义域名（只读展示，便于状态检查）。
+	ControlCustomDomain string `json:"controlCustomDomain,omitempty"`
 	// DataPlaneMode 是数据面部署形态；旧清单没有这个字段 = "pages"。
 	//
 	// 记它是为了更新时识别「用户是否改过形态」—— 改过就要在新数据面上线后
@@ -281,6 +299,14 @@ func (d *Deployer) Run(ctx context.Context) (*Result, error) {
 		return nil, err
 	}
 
+	// 域名先归一化：后续的同版本跳过、绑定、状态回显都用同一个值。
+	host, herr := NormalizeDataHost(d.opt.DataHost)
+	if herr != nil {
+		return nil, herr
+	}
+	d.opt.DataHost = host
+	d.result.Success = true
+
 	// ---------------- 0. 读清单，判断首次还是更新 ----------------
 	manifest, err := d.readManifest(ctx)
 	if err != nil {
@@ -336,7 +362,11 @@ func (d *Deployer) Run(ctx context.Context) (*Result, error) {
 		if modeSwitchRequested && d.opt.SkipSameVersion && manifest.Build == d.opt.LocalBuild {
 			d.log("· 本次要求切换数据面形态，忽略「同版本跳过」")
 		}
+		// phase=domain-pending 或用户改了节点域名时绝不能跳过：
+		// 前者还没确认域名，后者需要重新绑定 / 轮询。
+		hostMatches := d.opt.DataHost == "" || strings.EqualFold(manifest.DataCustomDomain, d.opt.DataHost)
 		if d.opt.SkipSameVersion && !modeSwitchRequested &&
+			manifest.Phase != "domain-pending" && hostMatches &&
 			d.opt.LocalBuild != "" && manifest.Build == d.opt.LocalBuild {
 			d.log("✅ 线上已是最新版本（" + d.opt.LocalBuild + "），跳过部署")
 			d.result.PanelPath = eff.panelPath
@@ -435,18 +465,36 @@ func (d *Deployer) Run(ctx context.Context) (*Result, error) {
 			from, to = "Workers", "Pages"
 		}
 		d.log(fmt.Sprintf("⚠ 数据面部署形态变更：%s → %s", from, to))
-		d.log("  → 新数据面部署成功后，会自动删除旧的数据面")
-		d.log("  → 自定义域名不由工具托管：切换后需要你到控制台重新绑一次")
+		d.log("  → 新数据面确认可用后，会自动清理旧的数据面")
+		d.log("  → 自定义域名会尽量迁移；同域名切换需要先解绑旧服务")
 	}
 	d.result.DataPlaneMode = dataMode
 
 	// Workers 模式的权限预检必须发生在**创建任何资源之前**。
-	//
-	// 只需要 Workers 脚本权限：数据面只部署到 *.workers.dev，
-	// 自定义域名由用户自己在控制台绑（见 workers.go 顶部的取舍说明）。
+	// 只读检查脚本、自定义域名、workers.dev 子域。
 	if dataMode == "workers" {
+		if d.opt.DataHost == "" {
+			d.result.Success = false
+			return nil, fmt.Errorf("Workers 模式必须填写数据面自定义域名：workers.dev 生产域名会被 Cloudflare 阻断")
+		}
 		if perr := d.preflightWorkersDataPlane(ctx); perr != nil {
+			d.result.Success = false
 			return nil, perr
+		}
+	}
+
+	// 域名归属 / Zone 预检也在创建任何资源之前。
+	dataZoneID := ""
+	if d.opt.DataHost != "" {
+		zone, zerr := ResolveDataHostZone(ctx, d.client, d.opt.DataHost)
+		if zerr != nil {
+			d.result.Success = false
+			return nil, zerr
+		}
+		dataZoneID = zone.ID
+		if oerr := d.checkNodeHostOwnership(ctx, dataName, d.opt.DataHost); oerr != nil {
+			d.result.Success = false
+			return nil, oerr
 		}
 	}
 
@@ -481,9 +529,9 @@ func (d *Deployer) Run(ctx context.Context) (*Result, error) {
 		d.log("· 数据面部署形态：Workers（不创建 Pages 数据面项目）")
 	}
 	// ---------------- 2. 配置环境变量与 KV（必须在部署前） ----------------
-	if d.result.Control.Subdomain != "" {
-		d.configureProject(ctx, controlName, "控制面", eff)
-	}
+	//
+	// ⚠️ 控制面必须等数据面域名**确认之后**再配置：
+	// DATA_HOST 就是在这一步写进去的，提前写只会写进一个未生效的域名。
 	if dataMode == "pages" && d.result.Data.Subdomain != "" {
 		d.configureProject(ctx, dataName, "数据面", eff)
 	}
@@ -497,62 +545,70 @@ func (d *Deployer) Run(ctx context.Context) (*Result, error) {
 	}
 
 	// ---------------- 3. 部署：先数据面 ----------------
-	// 读取旧数据面的自定义域名（用于换名后迁移）
-	dataCustomDomain := ""
-	if dataMode == "pages" && previousDataProject != "" {
+	// 优先使用用户本次填写的域名；留空才沿用旧数据面的自定义域名。
+	dataCustomDomain := strings.TrimSpace(d.opt.DataHost)
+	if dataCustomDomain == "" && dataMode == "pages" && previousDataProject != "" {
 		dataCustomDomain = d.findCustomDomain(ctx, previousDataProject)
 		if dataCustomDomain != "" {
 			d.log(fmt.Sprintf("· 旧数据面项目 %s 绑定了自定义域名 %s，将自动迁移",
 				previousDataProject, dataCustomDomain))
 		}
 	}
-	// 从 Workers 换回 Pages 时，工具不再记录域名（自定义域名由用户自行管理）
-	if dataMode == "pages" && prevDataMode == "workers" && dataCustomDomain == "" && manifest != nil {
+	// 从 Workers 换回 Pages 时沿用清单里记录的域名。
+	if dataCustomDomain == "" && dataMode == "pages" && prevDataMode == "workers" && manifest != nil {
 		dataCustomDomain = strings.TrimSpace(manifest.DataCustomDomain)
 	}
 
 	if dataMode == "workers" {
-		/* ---------- 数据面：Workers（**不托管自定义域名**） ---------- */
+		/* ---------- 数据面：Workers（真实绑定 + 多轮确认） ---------- */
 
-		host, werr := d.deployWorkersDataPlane(ctx, dataName, eff)
+		// 同域名从 Pages 切到 Workers：Pages 的域名绑定必须先释放，
+		// 否则 Worker 绑定会因域名已被占用而失败。
+		if modeSwitched && prevDataMode == "pages" && previousDataProject != "" && dataCustomDomain != "" {
+			if err := d.client.RemovePagesDomain(ctx, d.opt.AccountID, previousDataProject, dataCustomDomain); err != nil {
+				d.warn(fmt.Sprintf("释放旧 Pages 域名绑定失败（%s）：%v；若 Worker 绑定报域名占用，请到控制台先解绑", dataCustomDomain, err))
+			} else {
+				d.log("· 已释放旧 Pages 数据面的域名绑定：" + dataCustomDomain)
+			}
+		}
+
+		resume := manifest != nil && manifest.Phase == "domain-pending"
+		host, readiness, werr := d.deployWorkersDataPlane(ctx, dataName, eff, resume)
 		if werr != nil {
+			d.result.Success = false
 			return nil, fmt.Errorf("Workers 数据面部署失败：%w", werr)
 		}
 		d.result.Data.Name = dataName
 		d.result.Data.Subdomain = host
-		// 清单里记录用户填的节点域名（下次更新时回填到输入框）
-		dataCustomDomain = strings.TrimSpace(d.opt.DataHost)
+		d.result.DataHost = host
+		dataCustomDomain = host
 
-		// 换形态：删掉旧 Pages 数据面。
-		//
-		// ⚠️ 删项目会**连带释放**它绑的自定义域名（那条 DNS 记录也随之消失，
-		// 真机验证过：删项目后再把同一主机名绑到 Worker 会直接成功）。
-		// 所以先把域名记下来，明确告诉用户重新绑到哪。
-		if modeSwitched && prevDataMode == "pages" && previousDataProject != "" {
-			// ⚠️ 顺序不能省：**先解绑它绑的自定义域名，再删项目**。
-			// 直接删会报 8000028「To delete your project, you must first delete all
-			// custom domains associated with your project.」
-			removedHosts := d.detachAllPagesDomains(ctx, previousDataProject)
-			oldHost := d.findCustomDomain(ctx, previousDataProject)
-			if oldHost == "" && len(removedHosts) > 0 {
-				oldHost = removedHosts[0]
+		if readiness == nil || !readiness.OK {
+			// 域名尚未确认：保留脚本与绑定，写 pending 清单后停止。
+			// 重跑同一 KV 只做只读确认，不重复上传脚本。
+			d.result.Phase = "domain-pending"
+			d.result.Success = false
+			d.log("⏳ 数据面已发布，但自定义域名还未确认生效")
+			d.warn(fmt.Sprintf(
+				"数据面域名 %s 在等待期内未确认（%s）。\n"+
+					"  → 已保留已上传的脚本与域名绑定；稍后重跑同一 KV 会从确认阶段继续，不会重复上传。",
+				host, readiness.Detail))
+			if err := d.writeManifest(ctx, manifest, eff, dataCustomDomain, "domain-pending"); err != nil {
+				d.warn("写入 pending 清单失败：" + err.Error())
 			}
+			return &d.result, nil
+		}
+
+		// 换形态：域名确认后再删旧 Pages 数据面。
+		if modeSwitched && prevDataMode == "pages" && previousDataProject != "" {
+			removedHosts := d.detachAllPagesDomains(ctx, previousDataProject)
 			if err := d.client.DeletePagesProject(ctx, d.opt.AccountID, previousDataProject); err != nil {
 				d.warn(fmt.Sprintf("删除旧 Pages 数据面失败（%s）：%v\n"+
 					"  → 它已经不再接收流量，可到控制台手动删除。", previousDataProject, err))
 			} else {
 				d.log("✅ 已删除旧 Pages 数据面项目：" + previousDataProject)
-				target := strings.TrimSpace(d.opt.DataHost)
-				if target == "" {
-					target = oldHost
-				}
-				if target != "" {
-					d.warn(fmt.Sprintf(
-						"请到 Cloudflare 控制台 → Workers 和 Pages → %s → 「域」标签页 → 添加自定义域名，填 %s\n"+
-							"  → 工具不会替你绑定，只把它写进了控制面的 DATA_HOST；没绑之前这个域名的流量到不了 Worker。",
-						dataName, target))
-				}
 			}
+			_ = removedHosts
 		}
 	} else {
 		/* ---------- 数据面：Pages ---------- */
@@ -585,32 +641,65 @@ func (d *Deployer) Run(ctx context.Context) (*Result, error) {
 		d.result.Data.Name = dataAttempt.project
 		d.result.Data.Subdomain = dataAttempt.subdomain
 
-		// 从 Workers 换回 Pages：删掉旧 Worker。
-		// 脚本一删，它上面绑的自定义域名也随之释放 —— 需要用户重新绑到 Pages 项目。
+		if dataCustomDomain != "" {
+			// 同域名从 Workers 切回 Pages：先释放旧 Worker 的绑定。
+			if modeSwitched && prevDataMode == "workers" && previousDataProject != "" {
+				if err := d.releaseWorkerDomain(ctx, previousDataProject, dataCustomDomain); err != nil {
+					d.warn(fmt.Sprintf("释放旧 Worker 域名绑定失败（%s）：%v", dataCustomDomain, err))
+				} else {
+					d.log("· 已释放旧 Worker 数据面的域名绑定：" + dataCustomDomain)
+				}
+			}
+
+			if _, berr := EnsurePagesDomainBinding(ctx, d.client, d.opt.AccountID,
+				dataAttempt.project, dataCustomDomain, dataZoneID); berr != nil {
+				d.result.Success = false
+				return nil, berr
+			}
+			readiness := PollDataDomainReady(ctx, PollDomainOptions{
+				Client:        d.client,
+				AccountID:     d.opt.AccountID,
+				Host:          dataCustomDomain,
+				ZoneID:        dataZoneID,
+				Mode:          "pages",
+				Project:       dataAttempt.project,
+				ExpectedBuild: strings.TrimSpace(d.opt.LocalBuild),
+				Timeout:       d.opt.WaitTimeout + 120*time.Second,
+				Log:           d.log,
+				Warn:          d.warn,
+			})
+			if readiness == nil || !readiness.OK {
+				d.result.Phase = "domain-pending"
+				d.result.Success = false
+				d.result.DataHost = dataCustomDomain
+				d.log("⏳ 数据面已发布，但自定义域名还未确认生效")
+				d.warn(fmt.Sprintf("数据面域名 %s 在等待期内未确认。稍后重跑同一 KV 会从确认阶段继续。", dataCustomDomain))
+				if err := d.writeManifest(ctx, manifest, eff, dataCustomDomain, "domain-pending"); err != nil {
+					d.warn("写入 pending 清单失败：" + err.Error())
+				}
+				return &d.result, nil
+			}
+			d.result.DataHost = dataCustomDomain
+		}
+
+		// 域名确认后再清理旧 Worker（避免两个入口同时消失）。
 		if modeSwitched && prevDataMode == "workers" && previousDataProject != "" {
 			if err := d.deleteWorkersDataPlane(ctx, previousDataProject); err != nil {
 				d.warn(fmt.Sprintf("删除旧 Workers 数据面失败（%s）：%v\n"+
 					"  → 它已经不再接收流量，可到控制台手动删除。", previousDataProject, err))
 			} else {
-				d.warn(fmt.Sprintf(
-					"旧 Worker %s 已删除，它上面的自定义域名绑定也随之释放。\n"+
-						"  → 如需继续用原来的域名，请到控制台把它绑到 Pages 项目 %s，\n"+
-						"  → 再到面板「设置 → 数据面域名」填上它。",
-					previousDataProject, d.result.Data.Name))
+				d.log("✅ 已删除旧 Workers 数据面：" + previousDataProject)
 			}
 		}
 	}
 
-	// ⚠️ 数据面换名后必须重配控制面。
+	// ---------------- 3b. 配置并部署控制面 ----------------
 	//
-	// 控制面的环境变量是**部署前**配好的，那时 DATA_HOST 还是旧域名。
-	// 数据面因 8000119 换名重建后域名变了 → 控制面 DATA_HOST 仍指向
-	// **已删除的旧域名** → 订阅里 sni/host 全部指向不存在的域名 → 所有节点失效。
-	if d.result.Data.Subdomain != "" && d.result.Control.Name != "" {
-		d.syncControlDataHost(ctx, eff)
+	// 数据面域名确认之后才写 DATA_HOST：
+	// 提前写只会写进一个尚未生效的域名，订阅节点会全部指向不可达入口。
+	if d.result.Control.Subdomain != "" {
+		d.configureProject(ctx, controlName, "控制面", eff)
 	}
-
-	// ---------------- 3b. 部署控制面 ----------------
 	controlAttempt := d.deployOnce(ctx, deployAttemptParams{
 		preferredName: controlName,
 		code:          d.opt.ControlScript,
@@ -621,10 +710,12 @@ func (d *Deployer) Run(ctx context.Context) (*Result, error) {
 		d.result.Control.Name = controlAttempt.project
 		d.result.Control.Subdomain = controlAttempt.subdomain
 	}
+	d.result.ControlCustomDomain = d.findCustomDomain(ctx, controlName)
+	d.result.Phase = "ready"
 
 	// ---------------- 4. 写回部署清单 ----------------
 	if d.result.Control.Subdomain != "" && d.result.Data.Subdomain != "" {
-		if err := d.writeManifest(ctx, manifest, eff, dataCustomDomain); err != nil {
+		if err := d.writeManifest(ctx, manifest, eff, dataCustomDomain, "ready"); err != nil {
 			d.warn("写入部署清单失败：" + err.Error())
 		} else {
 			d.log("· 已记录部署清单，下次更新会自动识别同源项目")
@@ -889,7 +980,7 @@ func (d *Deployer) readManifest(ctx context.Context) (*Manifest, error) {
 	return &m, nil
 }
 
-func (d *Deployer) writeManifest(ctx context.Context, old *Manifest, eff effective, customDomain string) error {
+func (d *Deployer) writeManifest(ctx context.Context, old *Manifest, eff effective, customDomain, phase string) error {
 	// ⚠️ 读不到版本号就写空串，绝不写 "unknown"。
 	// 假值会让「检查状态」显示「线上内核 unknown ≠ 本地 xxx」，用户看不懂。
 	build := strings.TrimSpace(d.opt.LocalBuild)
@@ -901,15 +992,20 @@ func (d *Deployer) writeManifest(ctx context.Context, old *Manifest, eff effecti
 	if customDomain == "" && old != nil {
 		customDomain = old.DataCustomDomain
 	}
+	if phase == "" {
+		phase = "ready"
+	}
 
 	m := Manifest{
-		V:                1,
-		KVNamespaceID:    d.opt.KVNamespaceID,
-		ControlProject:   d.result.Control.Name,
-		DataProject:      d.result.Data.Name,
-		ControlSubdomain: d.result.Control.Subdomain,
-		DataSubdomain:    d.result.Data.Subdomain,
-		DataCustomDomain: customDomain,
+		V:                   1,
+		KVNamespaceID:       d.opt.KVNamespaceID,
+		ControlProject:      d.result.Control.Name,
+		DataProject:         d.result.Data.Name,
+		ControlSubdomain:    d.result.Control.Subdomain,
+		DataSubdomain:       d.result.Data.Subdomain,
+		DataCustomDomain:    customDomain,
+		Phase:               phase,
+		ControlCustomDomain: d.result.ControlCustomDomain,
 		// 部署形态：更新时靠它识别「用户是否改过数据面形态」
 		DataPlaneMode: d.result.DataPlaneMode,
 		Build:         build,

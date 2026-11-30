@@ -6,10 +6,14 @@
  *
  * 因此部署向导必须在绑定后主动 GET 一次真实地址：
  *   - 2xx          → 域名真的通了；
- *   - 522/523/530  → Cloudflare 边缘连不到 Worker，通常是自定义域名未生效；
+ *   - 522/523/530  → Cloudflare 边缘连不到源站，通常是自定义域名未生效；
  *   - 超时/网络错误 → 可能被本地网络阻断，也可能域名未生效。
- * 失败时由调用方自动降级到 Route + CNAME，再失败则降级 workers.dev。
+ *
+ * 数据面不再「降级到 workers.dev」：Workers 的生产域名会被平台阻断，
+ * 降级只会让节点全部连不上。数据面必须校验 `/__cfp_version` 返回 200 且
+ * `build` 与本次产物一致（见 domain.ts 的 probeDataPlaneVersion）。
  */
+import { probeDataPlaneVersion } from './domain'
 
 export interface AccessCheckOptions {
   /** 单次请求超时（毫秒），默认 10000 */
@@ -139,11 +143,35 @@ export async function checkPanelAccess(
   return await checkUrlAccess(panelAccessUrl(hostname, panelPath), options)
 }
 
-/** 校验 workers.dev 地址（同样用面板路径，用户之后会直接打开它） */
+/** 校验 workers.dev 地址（仅诊断用；生产节点不允许走它） */
 export async function checkWorkersDevAccess(
   workersDevHost: string,
   panelPath: string,
   options: AccessCheckOptions = {}
 ): Promise<AccessCheckResult> {
   return await checkPanelAccess(workersDevHost, panelPath, { attempts: 2, intervalMs: 3000, ...options })
+}
+
+/**
+ * 校验数据面真实可用：`/__cfp_version` 必须 200 且是 CFPilot 产物。
+ *
+ * 只看「能打开一个 200 页面」不够 —— Cloudflare 的欢迎页 / 中性页也是 200。
+ */
+export async function checkDataPlaneAccess(
+  host: string,
+  expectedBuild = '',
+  options: AccessCheckOptions = {}
+): Promise<AccessCheckResult> {
+  const probe = await probeDataPlaneVersion(host, {
+    timeoutMs: options.timeoutMs ?? 10000,
+    expectedBuild,
+    fetchImpl: options.fetchImpl,
+  })
+  return {
+    ok: probe.ok,
+    status: probe.ok ? 200 : 0,
+    detail: probe.detail,
+    attempts: 1,
+    url: `https://${host}/__cfp_version`,
+  }
 }

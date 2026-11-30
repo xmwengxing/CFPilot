@@ -344,7 +344,7 @@ export async function checkTokenPermissions(
     '域名列表（Zone）',
     expectCustomDomain,
     expectCustomDomain
-      ? '无法选择域名、无法绑定自定义域名，只能使用 workers.dev 地址'
+      ? '无法确认节点域名的 Zone 归属，自定义域名绑定会失败（Workers 模式会直接阻断）'
       : '无法托管自定义域名（Pages 默认的 *.pages.dev 域名不受影响）',
     'Token 中添加 Zone / Zone / Read',
     zoneProbe
@@ -405,7 +405,7 @@ export async function checkTokenPermissions(
       'Workers 自定义域名',
       expectWorkers && expectCustomDomain,
       expectWorkers && expectCustomDomain
-        ? 'Workers 数据面绑不上域名 → 只能退到 *.workers.dev（直连不可访问，节点全部连不上）'
+        ? 'Workers 数据面无法绑定节点域名 → 部署会被阻断（不会回落到 workers.dev）'
         : '不影响 Pages 部署（Pages 用 Pages 自己的域名绑定接口）',
       'Token 中添加 Account / Workers Routes / Edit（仅 Workers 数据面 + 自定义域名需要）',
       workerDomainsProbe
@@ -421,8 +421,8 @@ export async function checkTokenPermissions(
     makeRow(
       'workers.dev 子域读取',
       false,
-      '不影响 Pages 部署（Pages 项目用自己的 *.pages.dev 域名）',
-      'Workers 模式没配自定义域名（回落到 *.workers.dev）时才需要',
+      '不影响 Pages 部署；Workers 模式只影响首次脚本地址分配',
+      'Workers 模式上传脚本时需要（生产路由会在自定义域名确认后关闭）',
       subdomainProbe
     )
   )
@@ -454,8 +454,8 @@ export async function checkTokenPermissions(
     makeRow(
       'workers.dev 路由开关',
       false,
-      '不影响 Pages 部署（Pages 项目用自己的 *.pages.dev 域名）',
-      'Workers 模式没配自定义域名（回落到 *.workers.dev）时才需要',
+      '不影响 Pages 部署；Workers 模式无法关闭 workers.dev 路由时会告警',
+      'Workers 模式上传脚本 / 关闭生产路由时需要',
       subdomainRouteProbe
     )
   )

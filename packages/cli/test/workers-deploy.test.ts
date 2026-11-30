@@ -4,17 +4,17 @@
  * 只测**纯逻辑**与权限判定：真正上传要打真实 API，放在真机验证里做，
  * 否则单测会变成「网络抖动即失败」的噪声源。
  *
- * 2026-10-31 重构：工具不再托管自定义域名（不绑 domain、不清 DNS），
- * 因此这里不再有 zone / DNS 相关用例 —— 那些代码已经删掉了。
+ * 2026-11 起工具**托管**自定义域名：真实绑定 + 多轮确认。
+ * 绑定/轮询本身的网络行为由 domain.ts 的单测覆盖；这里测纯逻辑与冲突判定。
  */
 import { describe, expect, it } from 'vitest'
 import { CloudflareError, type CloudflareClient } from '../src/deploy/cf-api'
 import { detachAllPagesDomains } from '../src/deploy/pages-deploy'
 import {
   describeWorkersPermissionError,
+  findNodeHostClash,
   isPermissionError,
   preflightWorkersDataPlane,
-  resolveNodeHost,
   workersDevHost,
   WORKERS_COMPAT_DATE,
 } from '../src/deploy/workers-deploy'
@@ -30,15 +30,38 @@ describe('workersDevHost', () => {
   })
 })
 
-describe('resolveNodeHost', () => {
-  it('填了节点域名就用它（工具只写 DATA_HOST，不绑定）', () => {
-    expect(resolveNodeHost('w1.example.com', 'abc.wxgo8609.workers.dev')).toBe('w1.example.com')
+describe('findNodeHostClash', () => {
+  it('节点域名是控制面自定义域名 → 阻断', async () => {
+    const client = {
+      listPagesDomainRecords: async () => [{ name: 'cp.example.com', status: 'active' }],
+      getPagesProject: async () => ({ domains: [] }),
+      listWorkerDomains: async () => [],
+    } as unknown as CloudflareClient
+    const reason = await findNodeHostClash(client, 'acct', 'control', 'data', 'cp.example.com')
+    expect(reason).toContain('控制面')
   })
 
-  it('留空 / 全空格 → 退回 workers.dev', () => {
-    expect(resolveNodeHost('', 'abc.wxgo8609.workers.dev')).toBe('abc.wxgo8609.workers.dev')
-    expect(resolveNodeHost('   ', 'abc.wxgo8609.workers.dev')).toBe('abc.wxgo8609.workers.dev')
-    expect(resolveNodeHost(undefined, 'abc.workers.dev')).toBe('abc.workers.dev')
+  it('域名已绑在别的 Worker → 阻断', async () => {
+    const client = {
+      listPagesDomainRecords: async () => [],
+      getPagesProject: async () => ({ domains: [] }),
+      listWorkerDomains: async () => [
+        { id: 'd1', hostname: 'w.example.com', service: 'other', zone_id: 'z' },
+      ],
+    } as unknown as CloudflareClient
+    const reason = await findNodeHostClash(client, 'acct', 'control', 'data', 'w.example.com')
+    expect(reason).toContain('另一个 Worker')
+  })
+
+  it('绑在目标 Worker 自己身上 → 不阻断（交给幂等绑定复用）', async () => {
+    const client = {
+      listPagesDomainRecords: async () => [],
+      getPagesProject: async () => ({ domains: [] }),
+      listWorkerDomains: async () => [
+        { id: 'd1', hostname: 'w.example.com', service: 'data', zone_id: 'z' },
+      ],
+    } as unknown as CloudflareClient
+    expect(await findNodeHostClash(client, 'acct', 'control', 'data', 'w.example.com')).toBe('')
   })
 })
 
@@ -74,6 +97,7 @@ describe('preflightWorkersDataPlane', () => {
       listScripts: async () => {
         throw new CloudflareError('Authentication error', 403)
       },
+      listWorkerDomains: async () => [],
       getWorkersSubdomain: async () => 'wxgo8609',
     } as unknown as CloudflareClient
 
@@ -85,6 +109,7 @@ describe('preflightWorkersDataPlane', () => {
   it('没有 workers.dev 子域 → 只告警（还能部署，但节点域名不可用）', async () => {
     const client = {
       listScripts: async () => [],
+      listWorkerDomains: async () => [],
       getWorkersSubdomain: async () => '',
     } as unknown as CloudflareClient
 
@@ -96,6 +121,7 @@ describe('preflightWorkersDataPlane', () => {
   it('权限与子域都正常 → 不告警', async () => {
     const client = {
       listScripts: async () => [{ id: 'a' }, { id: 'b' }],
+      listWorkerDomains: async () => [],
       getWorkersSubdomain: async () => 'wxgo8609',
     } as unknown as CloudflareClient
 

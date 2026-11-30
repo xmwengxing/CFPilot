@@ -420,8 +420,13 @@ func TestDeployCredentialsPanelUrls(t *testing.T) {
 			if ok, _ := body["ok"].(bool); !ok {
 				t.Fatalf("应返回 ok=true，实际 %v", body)
 			}
-			if got := body["panelUrl"]; got != "https://cpmanager.pages.dev/panel-cpmanager" {
-				t.Errorf("生产链接不对，实际 %v", got)
+			wantPanel := "https://cpmanager.pages.dev/panel-cpmanager"
+			if c.wantCustom != "" {
+				// 自定义域名已生效时，「面板地址」优先给可用的自定义域名。
+				wantPanel = c.wantCustom
+			}
+			if got := body["panelUrl"]; got != wantPanel {
+				t.Errorf("面板链接：期望 %q，实际 %v", wantPanel, got)
 			}
 			if got, _ := body["panelCustomUrl"].(string); got != c.wantCustom {
 				t.Errorf("自定义域名链接：期望 %q，实际 %q", c.wantCustom, got)

@@ -2191,19 +2191,17 @@
               -->
               <div class="radios">
                 <label class="chk" title="深度集成 Git (GitHub/GitLab)，自动构建便利，开放流量，适合静态网站和无自有域名部署；*.pages.dev 域名直连可访问，无需配置自定义域名！"><input type="radio" name="dataPlane" value="pages" checked /> Pages 模式（默认）</label>
-                <label class="chk" title="极致的动态与边缘控制，适合 API、代理、鉴权、重定向、SSR 渲染以及结合 D1、R2、KV 等全栈后端部署；*.workers.dev 域名直连无法访问，请登录 cloudflare 控制台配置自定义域名！"><input type="radio" name="dataPlane" value="workers" /> Workers 模式</label>
+                <label class="chk" title="极致的动态与边缘控制，适合 API、代理、鉴权、重定向、SSR 渲染以及结合 D1、R2、KV 等全栈后端部署；*.workers.dev 生产域名会被 Cloudflare 阻断，必须填写自定义域名，工具会真实绑定并轮询确认。"><input type="radio" name="dataPlane" value="workers" /> Workers 模式</label>
               </div>
-              <div id="dataHostField" style="display:none;margin-top:10px">
-                <label>节点域名（Workers 模式）</label>
+              <div id="dataHostField" style="margin-top:10px">
+                <label id="dataHostLabel">节点域名</label>
                 <input type="text" id="dataHost" placeholder="如 w1.example.com" />
                 <p class="tip" id="dataHostHint">
-                  域名会写进控制面的 <code>DATA_HOST</code>变量（订阅里的节点地址），
-                  <b>该部署不自动绑定域名</b>。部署成功后请到
-                  Cloudflare 控制台 → Workers 和 Pages → 该 Worker →「域」标签页 → 添加自定义域名（与上方填写值一致）。<br>
-                  点「检查部署状态」会按平台上的**真实绑定**自动刷新。
-                </p>
-                <p class="tip">
-                  留空则节点用 <code>*.workers.dev</code> —— 多数网络直连不可访问，节点无法连接。
+                  域名会写进控制面的 <code>DATA_HOST</code> 变量（订阅里的节点地址），
+                  并在部署时<b>真实绑定</b>到数据面，然后多轮确认 DNS / 证书 / 版本端点都已生效。<br>
+                  Pages 模式可留空（节点走 <code>*.pages.dev</code>）；
+                  Workers 模式<b>必须填写</b>（<code>*.workers.dev</code> 生产域名会被 Cloudflare 阻断）。
+                  点「检查部署状态」会按平台上的真实绑定自动刷新。
                 </p>
               </div>
               <p class="tip">

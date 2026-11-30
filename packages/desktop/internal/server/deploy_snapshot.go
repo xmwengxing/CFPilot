@@ -56,6 +56,12 @@ type DeploySnapshot struct {
 	AccountName string `json:"accountName,omitempty"`
 	// DataPlaneMode 记录数据面形态（pages / workers）。
 	DataPlaneMode string `json:"dataPlaneMode,omitempty"`
+	// DataHost 是已确认生效的数据面自定义域名（没有则为空）。
+	DataHost string `json:"dataHost,omitempty"`
+	// ControlCustomDomain 是控制面当前生效的自定义域名。
+	ControlCustomDomain string `json:"controlCustomDomain,omitempty"`
+	// Phase 是部署阶段：ready / domain-pending。
+	Phase string `json:"phase,omitempty"`
 	// Instances 是本机已知的 CFPilot 实例（KV 命名空间 ID → 实例信息）。
 	//
 	// 为什么需要它：老用户升级后没有「最近一次部署」的快照，

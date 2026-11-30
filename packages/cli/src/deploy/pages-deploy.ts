@@ -29,13 +29,29 @@
  * Pages 的绑定与变量只对**之后的**部署生效，先部署再配置等于白配。
  */
 import { randomBytes, randomUUID } from 'node:crypto'
-import { CloudflareClient, CloudflareError, type PagesDeployment, type ScriptBinding } from './cf-api'
+import {
+  CloudflareClient,
+  CloudflareError,
+  type CloudflareZone,
+  type PagesDeployment,
+  type ScriptBinding,
+} from './cf-api'
 import {
   deleteWorkersDataPlane,
   deployWorkersDataPlane,
+  findNodeHostClash,
   preflightWorkersDataPlane,
   type DataPlaneMode,
 } from './workers-deploy'
+import {
+  DataHostError,
+  describeDomainReadiness,
+  ensurePagesDomainBinding,
+  normalizeDataHost,
+  pollDataDomainReady,
+  resolveDataHostZone,
+  type DomainReadiness,
+} from './domain'
 import { randomPanelPath, randomPassword, randomWorkerName, randomWsPath } from './utils'
 import { extractBuildVersion, loadBuiltinBundle, loadKernelBundle } from './kernel-remote'
 import { compareSemver } from '../shared/version-util'
@@ -67,24 +83,30 @@ export interface PagesSplitDeployOptions {
   /**
    * 数据面部署形态。
    *
-   * - `pages`（默认）：数据面也是一个 Pages 项目，`*.pages.dev` 直连可访问。
-   * - `workers`：数据面是一个 Worker，部署到 `*.workers.dev`；
-   *   **自定义域名不由工具托管**，需要用户自己到控制台绑，再在面板里填一次。
+   * - `pages`（默认）：数据面也是一个 Pages 项目，可选用自定义域名。
+   * - `workers`：数据面是一个 Worker，**必须**绑定自定义域名；
+   *   workers.dev 生产域名会被平台阻断，不作为节点域名。
    *
    * 不传 = 沿用部署清单里记录的形态（没有清单则 `pages`）。
    */
   dataPlaneMode?: DataPlaneMode
   /**
-   * Workers 数据面的**节点域名**（用户自定义域名，如 `w1.example.com`）。
+   * 数据面节点域名（两种形态都支持）。
    *
-   * ⚠️ 工具**不会**去绑定它，只做两件事：
-   *   1. 写进控制面的 `DATA_HOST`（订阅里的节点 sni/host 用它）；
-   *   2. 部署完成后提示用户到 Worker 的「域」标签页把它加上。
+   * - Workers 模式：**必填**（首次部署）。工具会真实绑定并轮询确认，
+   *   绝不会静默回落到 workers.dev。
+   * - Pages 模式：可选。留空时沿用项目已有自定义域名，没有就用 `<project>.pages.dev`。
    *
-   * 留空时 `DATA_HOST` 用 `*.workers.dev` —— 多数网络下直连不可访问，
-   * 节点会连不上，所以会显著告警。
+   * 绑定成功后写进控制面 `DATA_HOST`，订阅里的节点 sni/host 用它。
    */
   dataHost?: string
+  /**
+   * 域名生效确认的轮询预算（可选）。
+   *
+   * 默认按计划文档的退避表轮询到 180 秒；每轮只做只读检查，
+   * 超时会写 `domain-pending` 清单，重跑同一 KV 从确认阶段继续。
+   */
+  domainWait?: { timeoutMs?: number; scheduleMs?: number[] }
   /** 扫描令牌（可选） */
   scannerToken?: string
   /**
@@ -158,6 +180,10 @@ export interface PagesSplitDeployResult {
   warnings: string[]
   /** 部署是否完整成功；旧调用方未提供时按兼容语义视为成功。 */
   success?: boolean
+  /** 部署阶段：ready = 完整成功；domain-pending = 数据面已发布、域名待生效 */
+  phase?: 'ready' | 'domain-pending'
+  /** 本次数据面节点域名（已绑定或待生效） */
+  dataHost?: string
 }
 
 /**
@@ -193,6 +219,16 @@ export interface DeployManifest {
    * 自动把它迁到新项目（否则用户订阅里的地址全部失效）。
    */
   dataCustomDomain?: string
+  /**
+   * 部署阶段；旧清单没有这个字段 = `ready`（旧版本没有 pending 概念）。
+   *
+   * `domain-pending` 表示数据面脚本/项目已经发布、自定义域名已绑定，
+   * 但 DNS / 证书 / HTTPS 还没确认通过，控制面**尚未发布**。
+   * 重跑时直接进入只读确认，不重复上传脚本。
+   */
+  phase?: 'ready' | 'domain-pending'
+  /** 控制面自定义域名（仅记录，便于状态检查展示；绑定由控制面项目自己维护） */
+  controlCustomDomain?: string
   /**
    * 数据面部署形态；旧清单没有这个字段 = `pages`。
    *
@@ -834,6 +870,16 @@ function validateOptions(options: PagesSplitDeployOptions): string[] {
     }
   }
 
+  // 域名语法在**任何写操作之前**校验（KV 创建由 command.ts 更早拦住）。
+  try {
+    const host = normalizeDataHost(options.dataHost)
+    if (options.dataPlaneMode === 'workers' && !host) {
+      problems.push('Workers 模式必须填写数据面自定义域名（workers.dev 不能作为节点域名）')
+    }
+  } catch (err) {
+    problems.push(err instanceof Error ? err.message : String(err))
+  }
+
   return problems
 }
 
@@ -963,6 +1009,39 @@ export async function detachAllPagesDomains(
     }
   }
   return removed
+}
+
+/**
+ * 清理旧 Pages 自定义域名留下的 CNAME（只删指向 *.pages.dev 的记录）。
+ *
+ * Worker 自定义域名要求主机名没有现存 DNS 记录；Pages 解绑后记录可能还在。
+ * 只处理**同一实例、同一域名**的迁移，绝不碰用户自己的记录。
+ */
+async function removeStalePagesDns(
+  client: CloudflareClient,
+  zone: CloudflareZone,
+  host: string,
+  oldProject: string,
+  log: (m: string) => void,
+  warnings: string[]
+): Promise<void> {
+  try {
+    const records = await client.getDnsRecords(zone.id, host)
+    const expected = `${oldProject}.pages.dev`.toLowerCase()
+    for (const record of records) {
+      const content = (record.content ?? '').trim().toLowerCase().replace(/\.$/, '')
+      const isPagesRecord =
+        record.type === 'CNAME' && (content === expected || content.endsWith('.pages.dev'))
+      if (!isPagesRecord) continue
+      await client.deleteDnsRecord(zone.id, record.id)
+      log(`· 已清理旧 Pages 的 DNS 记录 ${host} → ${record.content}`)
+    }
+  } catch (err) {
+    warnings.push(
+      `清理旧 Pages 的 DNS 记录失败（${host}）：${err instanceof Error ? err.message : String(err)}\n` +
+        '  → Worker 自定义域名要求主机名没有现存记录；绑定若失败，请到控制台删除该 CNAME 后重试。'
+    )
+  }
 }
 
 /**
@@ -1121,7 +1200,45 @@ export async function deployPagesSplit(
       log('· 本次要求切换数据面形态，忽略「同版本跳过」')
     }
 
-    if (skipSameVersion && !modeSwitchRequested && (sameBuild || wouldDowngrade)) {
+    // 域名变了、或上次停在 domain-pending，都不算「同版本」：
+    // 前者必须把新域名绑上并写进控制面，后者还没发布过控制面。
+    let requestedHostForSkip = ''
+    try {
+      requestedHostForSkip = normalizeDataHost(options.dataHost)
+    } catch {
+      /* 语法错误由 validateOptions 更早拦住 */
+    }
+    const manifestHost = (manifest.dataCustomDomain ?? '').trim().toLowerCase()
+    const hostChanged = !!requestedHostForSkip && requestedHostForSkip !== manifestHost
+    const pendingPhase = manifest.phase === 'domain-pending'
+
+    let domainStillReady = true
+    if (!hostChanged && !pendingPhase && manifestHost) {
+      const quick = await pollDataDomainReady({
+        client,
+        accountId: options.accountId,
+        kind: manifest.dataPlaneMode === 'workers' ? 'workers' : 'pages',
+        host: manifestHost,
+        resource: manifest.dataProject,
+        expectedBuild: effectiveBuild,
+        scheduleMs: [0],
+        timeoutMs: 12000,
+        log,
+      })
+      domainStillReady = quick.ok
+      if (!quick.ok) {
+        log('· 同版本但域名确认未通过，继续执行部署以修复链路')
+      }
+    }
+
+    if (
+      skipSameVersion &&
+      !modeSwitchRequested &&
+      (sameBuild || wouldDowngrade) &&
+      !hostChanged &&
+      !pendingPhase &&
+      domainStillReady
+    ) {
       if (wouldDowngrade && !sameBuild) {
         log(
           `✅ 线上内核 ${onlineVersion} 比本次可用内核 ${kernel.version} 更新，跳过部署（避免降级）`
@@ -1133,6 +1250,8 @@ export async function deployPagesSplit(
       result.uuid = effective.uuid
       result.wsPath = effective.wsPath
       result.panelPassword = effective.panelPassword
+      result.phase = 'ready'
+      result.dataHost = manifestHost
       return result
     }
     if (onlineBuild && effectiveBuild && onlineBuild !== effectiveBuild) {
@@ -1201,14 +1320,85 @@ export async function deployPagesSplit(
       `⚠ 数据面部署形态变更：${prevDataMode === 'pages' ? 'Pages' : 'Workers'} → ` +
         `${dataMode === 'pages' ? 'Pages' : 'Workers'}`
     )
-    log('  → 新数据面部署成功后，会自动删除旧的数据面')
-    log('  → 自定义域名不由工具托管：切换后需要你到控制台重新绑一次')
+    log('  → 新数据面确认可用后，才会删除旧的数据面')
+  }
+
+  /* ---------------- 0d. 节点域名：规范化 + 复用 + Zone ---------------- */
+
+  // 更新时用户没填 → 优先沿用数据面**真实绑定**的域名，其次沿用清单记录。
+  // 这一步必须在同版本跳过之前完成：域名变了就不能当作「同版本」跳过。
+  let dataHost = normalizeDataHost(options.dataHost)
+  if (!dataHost && dataMode === 'workers') {
+    try {
+      const domains = await client.listWorkerDomains(options.accountId)
+      dataHost = (domains.find((d) => d.service === dataName && (d.hostname ?? '').trim())?.hostname ?? '')
+        .trim()
+        .toLowerCase()
+    } catch {
+      /* 下面还有清单兜底 */
+    }
+    if (!dataHost && manifest?.dataCustomDomain) {
+      try {
+        dataHost = normalizeDataHost(manifest.dataCustomDomain)
+      } catch {
+        /* 旧清单域名非法则忽略 */
+      }
+    }
+  }
+  if (!dataHost && dataMode === 'pages') {
+    // Pages 的自定义域名可能是在控制台手工绑的，清单不一定有记录。
+    try {
+      if (previousDataProject) {
+        dataHost = await readPagesCustomDomain(client, options.accountId, previousDataProject)
+      }
+    } catch {
+      /* 读不到就按无自定义域名处理 */
+    }
+    if (!dataHost && manifest?.dataCustomDomain) {
+      try {
+        dataHost = normalizeDataHost(manifest.dataCustomDomain)
+      } catch {
+        /* 旧清单域名非法则忽略 */
+      }
+    }
+  }
+  if (dataMode === 'workers' && !dataHost) {
+    throw new DataHostError(
+      'Workers 模式必须填写数据面自定义域名。\n' +
+        '  → 该实例没有可复用的域名绑定；workers.dev 生产域名会被 Cloudflare 阻断，工具不会静默回落到它。\n' +
+        '  → 请在部署参数里填写一个属于账号内 Zone 的域名（例如 w.example.com）。'
+    )
+  }
+  result.dataHost = dataHost
+  if (modeSwitched && dataHost) {
+    log(`  → 节点域名保持为 ${dataHost}，会在新旧资源之间迁移绑定`)
+  }
+
+  // 上次停在域名阶段、版本与形态都没变、域名也没改 → 只做只读确认，不重复发布。
+  const sameBuildForResume = !!effectiveBuild && manifest?.build === effectiveBuild
+  let resumePending =
+    !!manifest &&
+    manifest.phase === 'domain-pending' &&
+    mode !== 'fresh' &&
+    dataMode === prevDataMode &&
+    sameBuildForResume &&
+    !!dataHost &&
+    (manifest.dataCustomDomain ?? '').trim().toLowerCase() === dataHost
+
+  let zone: CloudflareZone | null = null
+  if (dataHost) {
+    try {
+      zone = (await resolveDataHostZone(client, dataHost, log)).zone
+    } catch (err) {
+      // pending 恢复且绑定已存在时，Zone 读不到不应阻断恢复；后续复用绑定即可。
+      if (!resumePending) throw err
+      warnings.push(
+        `无法重新读取域名所属 Zone：${err instanceof Error ? err.message : String(err)}（继续复用已有绑定）`
+      )
+    }
   }
 
   // Workers 模式的权限预检必须在**创建任何资源之前**。
-  //
-  // 只需要 Workers 脚本权限：数据面只部署到 *.workers.dev，
-  // 自定义域名由用户自己在控制台绑（见 workers-deploy.ts 顶部的取舍说明）。
   if (dataMode === 'workers') {
     await preflightWorkersDataPlane(client, options.accountId, log, warnings)
   }
@@ -1255,13 +1445,36 @@ export async function deployPagesSplit(
     log('· 数据面部署形态：Workers（不创建 Pages 数据面项目）')
   }
 
-  /* ---------------- 2. 配置环境变量与 KV（必须在部署前） ---------------- */
-
-  if (result.control.subdomain) {
-    await configureProject(client, options.accountId, controlName, '控制面', result, options, log, warnings, effective)
+  // pending 恢复的前提是「上次发布的数据面资源还在」。资源被删过就必须完整重发。
+  if (resumePending) {
+    if (dataMode === 'workers') {
+      try {
+        const scripts = await client.listScripts(options.accountId)
+        if (!scripts.includes(dataName)) {
+          log(`· 上次的 Worker ${dataName} 已不存在，改为完整部署`)
+          resumePending = false
+        }
+      } catch {
+        /* 读不到脚本列表时按资源仍存在处理，绑定确认会给出真实结果 */
+      }
+    } else {
+      try {
+        await client.getPagesProject(options.accountId, dataName)
+      } catch {
+        log(`· 上次的 Pages 数据面 ${dataName} 已不存在，改为完整部署`)
+        resumePending = false
+      }
+    }
+    if (resumePending) log('· 上次停在域名阶段：只做只读确认，不重复发布数据面')
   }
 
-  if (dataMode === 'pages' && result.data.subdomain) {
+  /* ---------------- 2. 配置环境变量与 KV（必须在部署前） ---------------- */
+
+  // ⚠️ 控制面的配置**不在这里做**：DATA_HOST 要等数据面域名最终确认后才知道。
+  // 提前 PATCH 会触发一次隐式部署，之后还要再 PATCH 一次 —— 发布事件翻倍。
+  // 现在统一在数据面确认可用后 PATCH 一次，然后再显式部署。
+
+  if (dataMode === 'pages' && result.data.subdomain && !resumePending) {
     await configureProject(client, options.accountId, dataName, '数据面', result, options, log, warnings, effective)
   }
 
@@ -1274,15 +1487,17 @@ export async function deployPagesSplit(
   // ⚠️ 写的是大写 `CONFIG` 键（UserConfig schema），不是 旧版的小写 `config` 键：
   // CFPilot 的数据面读的是 `CONFIG`；小写 `config` 只被 旧版原版读取，
   // 往那里写不仅无效，还会整体覆盖共存项目的配置。
-  await writeEffectiveConfig(
-    client,
-    options.accountId,
-    options.kvNamespaceId,
-    effective,
-    { enableTrojan: options.enableTrojan, enableXhttp: options.enableXhttp },
-    warnings,
-    log
-  )
+  if (!resumePending) {
+    await writeEffectiveConfig(
+      client,
+      options.accountId,
+      options.kvNamespaceId,
+      effective,
+      { enableTrojan: options.enableTrojan, enableXhttp: options.enableXhttp },
+      warnings,
+      log
+    )
+  }
 
   /* ---------------- 3. 部署（先数据面，控制面的 DATA_HOST 才有效） ---------------- */
   // 内核产物已在第 0 步解析好（远程优先，内置兜底）。
@@ -1290,6 +1505,48 @@ export async function deployPagesSplit(
   // ⚠️ `options.bundles` 优先级最高：调用方显式指定的产物不会被覆盖。
   const dataCode = kernel.data
   const controlCode = kernel.control
+
+  // 停在域名阶段时写可恢复清单：数据面已经发布，重跑只做只读确认。
+  const persistManifest = async (
+    phase: 'ready' | 'domain-pending',
+    dataSubdomain: string,
+    controlCustomDomain = ''
+  ): Promise<void> => {
+    await writeManifest(client, options.accountId, options.kvNamespaceId, {
+      v: 1,
+      kvNamespaceId: options.kvNamespaceId,
+      controlProject: result.control.name || controlName,
+      dataProject: result.data.name || dataName,
+      controlSubdomain: result.control.subdomain,
+      dataSubdomain,
+      dataCustomDomain: dataHost || dataCustomDomain || manifest?.dataCustomDomain || '',
+      phase,
+      controlCustomDomain: controlCustomDomain || manifest?.controlCustomDomain || '',
+      dataPlaneMode: dataMode,
+      build: effectiveBuild,
+      kernelVersion: kernel.version.trim(),
+      at: new Date().toISOString(),
+      credentials: {
+        panelPath: effective.panelPath,
+        panelPassword: effective.panelPassword,
+        uuid: effective.uuid,
+        trojanPassword: effective.trojanPassword,
+        wsPath: effective.wsPath,
+      },
+    })
+  }
+
+  // 域名未生效：写 pending、停止控制面发布。绝不回落到 workers.dev / 旧域名。
+  const stopAtDomainPending = async (readiness: DomainReadiness): Promise<PagesSplitDeployResult> => {
+    warnings.push(describeDomainReadiness(readiness))
+    await persistManifest('domain-pending', dataHost)
+    result.success = false
+    result.phase = 'domain-pending'
+    result.dataHost = dataHost
+    result.data.subdomain = dataHost
+    log('⏸ 已停在域名确认阶段：数据面已发布，控制面未发布；重跑同一 KV 会从确认阶段继续')
+    return result
+  }
 
   /* ---------------- 3. 部署（先数据面，控制面的 DATA_HOST 才有效） ---------------- */
 
@@ -1323,7 +1580,7 @@ export async function deployPagesSplit(
   }
 
   if (dataMode === 'workers') {
-    /* ---------- 数据面：Workers（**不托管自定义域名**） ---------- */
+    /* ---------- 数据面：Workers（绑定并确认自定义域名） ---------- */
 
     // 绑定随脚本一起提交（Workers 没有 Pages 那种「先配变量再部署」的两段式）
     const workersBindings: ScriptBinding[] = [
@@ -1345,46 +1602,72 @@ export async function deployPagesSplit(
           ]),
     ]
 
-    // 部署到 *.workers.dev；若用户填了节点域名，只写进 DATA_HOST，不做任何绑定。
-    const deployed = await deployWorkersDataPlane({
-      client,
-      accountId: options.accountId,
-      name: dataName,
-      code: dataCode,
-      dataHost: options.dataHost,
-      // 控制面项目名：用于校验节点域名没有串到控制面 / 别的 Worker 上。
-      controlProject: result.control.name,
-      bindings: workersBindings,
-      log,
-      warnings,
-    })
-    result.data.name = deployed.name
-    result.data.subdomain = deployed.host
+    if (resumePending) {
+      // 上次已经上传并绑过：只做只读确认，绝不重新上传。
+      const readiness = await pollDataDomainReady({
+        client,
+        accountId: options.accountId,
+        kind: 'workers',
+        host: dataHost,
+        resource: dataName,
+        expectedBuild: effectiveBuild,
+        timeoutMs: options.domainWait?.timeoutMs,
+        scheduleMs: options.domainWait?.scheduleMs,
+        log,
+      })
+      if (!readiness.ok) return stopAtDomainPending(readiness)
+      result.data.name = dataName
+      result.data.subdomain = dataHost
+      log(`✅ 数据面自定义域名已生效：https://${dataHost}`)
+    } else {
+      // Pages → Workers：目标域名若还挂在旧 Pages 项目上，Worker 无法绑定。
+      // 只解绑**同一实例**的旧数据面，并清理指向 *.pages.dev 的 CNAME。
+      if (modeSwitched && prevDataMode === 'pages' && oldDataName && dataHost) {
+        const oldHosts = await listPagesCustomDomains(client, options.accountId, oldDataName)
+        if (oldHosts.includes(dataHost)) {
+          try {
+            await client.removePagesDomain(options.accountId, oldDataName, dataHost)
+            log(`· 已从旧 Pages 数据面 ${oldDataName} 解绑域名 ${dataHost}`)
+          } catch (err) {
+            warnings.push(`从旧 Pages 项目解绑域名失败：${err instanceof Error ? err.message : String(err)}`)
+          }
+          if (zone) {
+            await removeStalePagesDns(client, zone, dataHost, oldDataName, log, warnings)
+          }
+        }
+      }
+
+      const deployed = await deployWorkersDataPlane({
+        client,
+        accountId: options.accountId,
+        name: dataName,
+        code: dataCode,
+        dataHost,
+        zoneId: zone?.id ?? '',
+        controlProject: result.control.name,
+        bindings: workersBindings,
+        expectedBuild: effectiveBuild,
+        domainTimeoutMs: options.domainWait?.timeoutMs,
+        domainScheduleMs: options.domainWait?.scheduleMs,
+        log,
+        warnings,
+      })
+      result.data.name = deployed.name
+      result.data.subdomain = deployed.host
+      if (!deployed.readiness.ok) return stopAtDomainPending(deployed.readiness)
+      log(`✅ 数据面 Worker 已发布并绑定自定义域名：https://${deployed.host}`)
+    }
 
     // 换形态：删掉旧 Pages 数据面。
     //
     // ⚠️ 顺序不能省：**先解绑它绑的自定义域名，再删项目**。
     // 直接删会报 8000028「To delete your project, you must first delete all
     // custom domains associated with your project.」
-    // 原来的 8000119 换名流程里本来就有这一步，换形态时漏了。
     if (modeSwitched && prevDataMode === 'pages' && oldDataName) {
-      const removedHosts = await detachAllPagesDomains(
-        client,
-        options.accountId,
-        oldDataName,
-        log,
-        warnings
-      )
+      await detachAllPagesDomains(client, options.accountId, oldDataName, log, warnings)
       try {
         await client.deletePagesProject(options.accountId, oldDataName)
         log(`✅ 已删除旧 Pages 数据面项目：${oldDataName}`)
-        const target = options.dataHost?.trim() || removedHosts[0] || ''
-        if (target) {
-          warnings.push(
-            `请到 Cloudflare 控制台 → Workers 和 Pages → ${deployed.name} → 「域」标签页 → 添加自定义域名，填 ${target}\n` +
-              '  → 工具不会替你绑定，只把它写进了控制面的 DATA_HOST；没绑之前这个域名的流量到不了 Worker。'
-          )
-        }
       } catch (err) {
         warnings.push(
           `删除旧 Pages 数据面失败（${oldDataName}）：${err instanceof Error ? err.message : String(err)}\n` +
@@ -1395,53 +1678,113 @@ export async function deployPagesSplit(
   } else {
     /* ---------- 数据面：Pages ---------- */
 
-    // 从 Workers 换回 Pages：Pages 的变量必须在部署前配好
-    if (modeSwitched && prevDataMode === 'workers') {
-      await ensurePagesProject('数据面', dataName)
-      if (result.data.subdomain) {
-        await configureProject(client, options.accountId, dataName, '数据面', result, options, log, warnings, effective)
+    if (resumePending) {
+      // 上次已发布：只确认绑定，不重新部署。
+      try {
+        await ensurePagesDomainBinding(client, options.accountId, {
+          host: dataHost,
+          project: dataName,
+          log,
+        })
+      } catch (err) {
+        warnings.push(err instanceof Error ? err.message : String(err))
       }
-    }
-
-    const dataAttempt = await deployOnce({
-      client,
-      accountId: options.accountId,
-      preferredName: dataName,
-      code: dataCode,
-      label: '数据面',
-      result,
-      options,
-      effective,
-      wait,
-      log,
-      warnings,
-      oldProject: previousDataProject,
-      customDomain: dataCustomDomain,
-    })
-    if (!dataAttempt) {
-      // ⚠️ 数据面部署失败 → **整个部署中止**。
-      //
-      // 每一次部署请求都是一次「发布事件」，账号级风控画像按它累积。
-      // 数据面都没部署成功，继续部署控制面只会再多一次事件；
-      // 而且没有可用数据面的控制面本来也没有意义。
-      warnings.push('数据面部署失败，已中止本次部署（控制面不再部署）。')
-      result.success = false
-      return result
-    }
-    {
-      result.data.name = dataAttempt.project ?? options.dataProject
+      const readiness = await pollDataDomainReady({
+        client,
+        accountId: options.accountId,
+        kind: 'pages',
+        host: dataHost,
+        resource: dataName,
+        expectedBuild: effectiveBuild,
+        timeoutMs: options.domainWait?.timeoutMs,
+        scheduleMs: options.domainWait?.scheduleMs,
+        log,
+      })
+      if (!readiness.ok) return stopAtDomainPending(readiness)
+      result.data.name = dataName
+      result.data.subdomain = dataHost
+      log(`✅ 数据面自定义域名已生效：https://${dataHost}`)
+    } else {
+      const dataAttempt = await deployOnce({
+        client,
+        accountId: options.accountId,
+        preferredName: dataName,
+        code: dataCode,
+        label: '数据面',
+        result,
+        options,
+        effective,
+        wait,
+        log,
+        warnings,
+      })
+      if (!dataAttempt) {
+        // ⚠️ 数据面部署失败 → **整个部署中止**。
+        //
+        // 每一次部署请求都是一次「发布事件」，账号级风控画像按它累积。
+        // 数据面都没部署成功，继续部署控制面只会再多一次事件；
+        // 而且没有可用数据面的控制面本来也没有意义。
+        warnings.push('数据面部署失败，已中止本次部署（控制面不再部署）。')
+        result.success = false
+        return result
+      }
+      result.data.name = dataAttempt.project ?? dataName
       result.data.subdomain = dataAttempt.subdomain
 
-      // 从 Workers 换回 Pages：删掉旧 Worker。
-      // 脚本一删，它上面绑的自定义域名也随之释放 —— 需要用户重新绑到 Pages 项目。
+      if (dataHost) {
+        // Workers → Pages：目标域名还绑在旧 Worker 上时先释放（只动同一实例）。
+        if (modeSwitched && prevDataMode === 'workers' && oldDataName) {
+          try {
+            const domains = await client.listWorkerDomains(options.accountId)
+            const hit = domains.find(
+              (d) =>
+                d.service === oldDataName && (d.hostname ?? '').trim().toLowerCase() === dataHost
+            )
+            if (hit) {
+              await client.deleteWorkerDomain(options.accountId, hit.id)
+              log(`· 已从旧 Worker ${oldDataName} 释放域名 ${dataHost}`)
+            }
+          } catch (err) {
+            warnings.push(`释放旧 Worker 域名失败：${err instanceof Error ? err.message : String(err)}`)
+          }
+        }
+        try {
+          await ensurePagesDomainBinding(client, options.accountId, {
+            host: dataHost,
+            project: result.data.name,
+            log,
+          })
+        } catch (err) {
+          warnings.push(
+            `${err instanceof Error ? err.message : String(err)}\n` +
+              '  → 数据面已发布但域名未绑定；控制面未发布。修复冲突后重跑同一 KV 会从确认阶段继续。'
+          )
+          await persistManifest('domain-pending', dataHost)
+          result.success = false
+          result.phase = 'domain-pending'
+          result.data.subdomain = dataHost
+          return result
+        }
+        const readiness = await pollDataDomainReady({
+          client,
+          accountId: options.accountId,
+          kind: 'pages',
+          host: dataHost,
+          resource: result.data.name,
+          expectedBuild: effectiveBuild,
+          timeoutMs: options.domainWait?.timeoutMs,
+          scheduleMs: options.domainWait?.scheduleMs,
+          log,
+        })
+        if (!readiness.ok) return stopAtDomainPending(readiness)
+        result.data.subdomain = dataHost
+        log(`✅ 数据面 Pages 已发布并绑定自定义域名：https://${dataHost}`)
+      }
+
+      // 新数据面（含域名）确认可用后，才删除旧 Worker。
       if (modeSwitched && prevDataMode === 'workers' && oldDataName) {
         try {
           await deleteWorkersDataPlane(client, options.accountId, oldDataName, log)
-          warnings.push(
-            `旧 Worker ${oldDataName} 已删除，它上面的自定义域名绑定也随之释放。\n` +
-              `  → 如需继续用原来的域名，请到控制台把它绑到 Pages 项目 ${result.data.name}，\n` +
-              '  → 再到面板「设置 → 数据面域名」填上它。'
-          )
         } catch (err) {
           warnings.push(
             `删除旧 Workers 数据面失败（${oldDataName}）：${err instanceof Error ? err.message : String(err)}\n` +
@@ -1451,31 +1794,32 @@ export async function deployPagesSplit(
       }
     }
   }
-
-  // ⚠️ **数据面换名后必须重配控制面**
+  // 数据面域名最终确认后，控制面只在这里 PATCH 一次配置。
   //
-  // 流程上控制面的环境变量是**部署前**配好的（Pages 要求先配变量再部署），
-  // 那时 `result.data.subdomain` 还是**旧值**（来自部署清单或空）。
-  //
-  // 而数据面部署可能因 8000119 **换名重建** → 域名变了 →
-  // 控制面的 `DATA_HOST` 仍指向**已删除的旧域名** →
-  // 订阅里的 sni / host 全部指向不存在的域名 → **所有节点失效**。
-  //
-  // 真机实测：数据面 `ck12akov-tw5u-r993-vmsg`，控制面 `DATA_HOST` 却是
-  // `ck12akov-tw5u-r993`（已删除）→ 订阅 90 个节点全部连不上。
-  //
-  // 因此这里比对一次，域名变了就重配控制面（环境变量可以随时改，无需重新部署）。
+  // PATCH 会触发一次隐式部署，所以值没变就不 PATCH —— 避免更新时多一次发布事件。
+  // 首次部署时 DATA_HOST 必须等域名确认后才写（提前写会指到 pages.dev / 旧域名）。
   if (result.data.subdomain && result.control.name) {
     const expected = result.data.subdomain
+    let needsConfigure = true
     try {
       const controlProject = await client.getPagesProject(options.accountId, result.control.name)
-      const currentHost = controlProject.deployment_configs?.production?.env_vars?.DATA_HOST?.value ?? ''
-      // ⚠️ 这里**不能用 `currentHost &&`** 兜底：
-      // 首次部署 Workers 数据面时，控制面的 DATA_HOST 在部署前是**空串**
-      // （那一步还不知道数据面域名），用「非空才比对」会直接跳过同步
-      // → 订阅里的节点域名是空的，用户拿到一堆连不上的节点。
-      if (currentHost !== expected) {
-        log(`⚠ 控制面 DATA_HOST 仍指向旧域名 ${currentHost}，正在同步为 ${expected}`)
+      const env = controlProject.deployment_configs?.production?.env_vars ?? {}
+      const kv = controlProject.deployment_configs?.production?.kv_namespaces ?? {}
+      needsConfigure = !(
+        env.DATA_HOST?.value === expected &&
+        env.PANEL_PATH?.value === effective.panelPath &&
+        env.PANEL_PASSWORD?.value === effective.panelPassword &&
+        (!options.scannerToken || env.SCANNER_TOKEN?.value === options.scannerToken) &&
+        kv.KV?.namespace_id === options.kvNamespaceId &&
+        kv.K?.namespace_id === options.kvNamespaceId
+      )
+      if (!needsConfigure) log('· 控制面配置已是最新，跳过 PATCH')
+    } catch {
+      needsConfigure = true
+    }
+    if (needsConfigure) {
+      try {
+        log(`· 正在写入控制面配置（DATA_HOST=${expected}）…`)
         await configureProject(
           client,
           options.accountId,
@@ -1487,11 +1831,20 @@ export async function deployPagesSplit(
           warnings,
           effective
         )
-        log(`✅ 控制面 DATA_HOST 已同步为 ${expected}`)
+        log(`✅ 控制面配置已写入（DATA_HOST=${expected}）`)
+      } catch (err) {
+        warnings.push(
+          `写入控制面配置失败：${err instanceof Error ? err.message : String(err)}\n` +
+            '  → 已中止：DATA_HOST 没写对时发布控制面会让订阅节点全部指向错误地址。'
+        )
+        result.success = false
+        return result
       }
-    } catch (err) {
-      warnings.push(`同步控制面 DATA_HOST 失败：${err instanceof Error ? err.message : String(err)}`)
     }
+  } else {
+    warnings.push('控制面缺少数据面域名：订阅里的节点地址可能为空，已中止控制面发布')
+    result.success = false
+    return result
   }
 
   const controlAttempt = await deployOnce({
@@ -1518,56 +1871,20 @@ export async function deployPagesSplit(
   /* ---------------- 4. 写回部署清单（下次更新靠它识别同源项目） ---------------- */
 
   if (result.success !== false && result.control.subdomain && result.data.subdomain) {
-    // ⚠️ 不要写 `'unknown'` 这种假版本号。
-    //
-    // 早年这里写 `options.localBuild ?? 'unknown'`，于是清单里留下真正的字符串
-    // `"build": "unknown"`。而读清单的一方（GUI 的「检查状态」）无法区分
-    // 「真的叫 unknown」和「当时没读到」—— 只能显示「线上内核 unknown ≠ 本地 xxx」，
-    // 用户完全看不懂。
-    //
-    // 正确做法：**读不到就写空串**（语义 = 未知），由读取方按「无版本号」处理。
-    //
-    // ⚠️ 记的是**实际部署的产物**的指纹（可能是远程更新的内核），
-    // 不是本地内置产物的指纹 —— 否则清单会谎报线上跑的是哪份代码。
-    const build = effectiveBuild
-
-    // 内核的语义化版本（semver）：远程的填远程版本，内置的填应用版本。
-    //
-    // 与 build 的分工：
-    //   - build        → 判断「是不是同一份产物」（精确，但比不出新旧）
-    //   - kernelVersion → 判断「谁更新」（有大小顺序）
-    //
-    // 同样读不到就写空串，绝不写 "unknown"。
-    const kernelVersion = kernel.version.trim()
-
-    await writeManifest(client, options.accountId, options.kvNamespaceId, {
-      v: 1,
-      kvNamespaceId: options.kvNamespaceId,
-      controlProject: result.control.name,
-      dataProject: result.data.name,
-      controlSubdomain: result.control.subdomain,
-      dataSubdomain: result.data.subdomain,
-      // 自定义域名：本次迁过来的，或旧项目上原有的（下次更新还要靠它迁移）
-      // 自定义域名：Pages 形态下由工具托管（换名时自动迁移）；
-      // Workers 形态下只记录用户填的**节点域名**（写进 DATA_HOST 用），不绑定。
-      dataCustomDomain:
-        dataMode === 'workers'
-          ? (options.dataHost?.trim() ?? '')
-          : dataCustomDomain || manifest?.dataCustomDomain || '',
-      // 部署形态：更新时靠它识别「用户是否改过数据面形态」
-      dataPlaneMode: dataMode,
-      build,
-      kernelVersion,
-      at: new Date().toISOString(),
-      credentials: {
-        panelPath: effective.panelPath,
-        panelPassword: effective.panelPassword,
-        uuid: effective.uuid,
-        trojanPassword: effective.trojanPassword,
-        wsPath: effective.wsPath,
-      },
-    })
-    log('· 已记录部署清单，下次更新会自动识别同源项目')
+    // 记录控制面自定义域名（只读展示用；绑定由控制面项目自己维护）。
+    let controlCustomDomain = ''
+    try {
+      controlCustomDomain = await readPagesCustomDomain(
+        client,
+        options.accountId,
+        result.control.name
+      )
+    } catch {
+      /* 读不到不阻断部署 */
+    }
+    await persistManifest('ready', result.data.subdomain, controlCustomDomain)
+    result.phase = 'ready'
+    log('· 已记录部署清单（phase=ready），下次更新会自动识别同源项目')
   }
 
   return result

@@ -1,21 +1,21 @@
-// Workers 数据面部署原语（Go 版，**不含自定义域名托管**）。
+// Workers 数据面部署原语（Go 版，**托管自定义域名**）。
 //
 // 对应 packages/cli/src/deploy/workers-deploy.ts —— 语义必须与 CLI 完全一致。
 //
-// ## 设计取舍（2026-10-31 重构）
+// ## 为什么必须真绑定
 //
-// 早期版本试图替用户绑定 Worker 自定义域名，结果踩了一串平台限制：
+// Cloudflare 会阻断 workers.dev 的生产域名：节点只走自定义域名。
+// 早前「工具只上传脚本、让用户自己去控制台绑域名」的做法会让部署
+// 在控制面 DATA_HOST 已写好的情况下留下一个不可达的节点入口。
 //
-//   - Pages 绑过自定义域名后，解绑**不会**删掉那条 CNAME；
-//   - Worker 自定义域名要求主机名**没有任何现存记录**，否则 409 / 100117；
-//   - 删记录要 Zone / DNS 写权限，而账号级 Token（`cfat_`）在很多账号下
-//     根本拿不到这一项 —— 真机两个令牌读 DNS 都是 403。
+// 现在的顺序：
+//  1. 上传脚本（resume 时跳过）；
+//  2. 幂等绑定自定义域名（同服务换域名不自动解绑）；
+//  3. 多轮确认 DNS / 后台绑定 / HTTPS 版本端点；
+//  4. 确认通过后才关闭 workers.dev 路由。
 //
-// 于是「工具替用户绑域名」这条路对相当一部分用户走不通。
-//
-// 现在：**工具只把 Worker 部署到它的生产域名**（`*.workers.dev`），
-// 自定义域名由用户在控制台自行绑定，然后到面板「设置 → 数据面域名」填一次
-// （`CONFIG.subDomain` 优先级高于 `DATA_HOST` 环境变量）。
+// 失败时**绝不回落到 workers.dev**：调用方停在 `domain-pending`，
+// 保留已上传的脚本与绑定，重跑同一 KV 只做只读确认。
 package deploy
 
 import (
@@ -23,6 +23,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/xmwengxing/cfpilot/packages/desktop/internal/cfapi"
 )
@@ -32,13 +33,15 @@ import (
 // 固定值而不是取当天：产物必须可复现，同一份代码在任意机器上行为一致。
 const workersCompatDate = "2026-10-01"
 
-// workersPermHint 是 Workers 模式唯一额外需要的权限。
-//
-// 不再需要 Workers Routes / DNS —— 工具不碰自定义域名。
+// workersPermHint 是 Workers 模式额外需要的权限。
 var workersPermHint = struct {
 	scripts string
+	domains string
+	zone    string
 }{
 	scripts: "Token 中添加 Account / Workers Scripts / Edit",
+	domains: "Token 中添加 Account / Workers Routes / Edit（自定义域名）",
+	zone:    "Token 中添加 Zone / Zone / Read（确认域名归属 Zone）",
 }
 
 // isPermissionErr 判断是否是 401/403 类权限错误。
@@ -50,16 +53,6 @@ func isPermissionErr(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return strings.Contains(msg, "403") || strings.Contains(msg, "401") ||
 		strings.Contains(msg, "authentication error") || strings.Contains(msg, "permission")
-}
-
-// resolveNodeHost 决定订阅里的**节点域名**。
-//
-// 用户填了就用它（工具只把它写进 DATA_HOST，不绑定），否则退回 workers.dev。
-func resolveNodeHost(dataHost, devHost string) string {
-	if host := strings.TrimSpace(dataHost); host != "" {
-		return host
-	}
-	return devHost
 }
 
 // workersDevHost 计算 Worker 的生产域名。
@@ -106,7 +99,8 @@ func (d *Deployer) workersBindings(eff effective) []cfapi.WorkerBinding {
 
 // preflightWorkersDataPlane 部署前权限预检（只读，不创建任何资源）。
 //
-// 只检查 Workers 脚本权限 —— 不再绑自定义域名，Routes / DNS 都不需要。
+// 除了 Workers 脚本，还要能读写账号级自定义域名绑定（Workers Routes）。
+// 预检发生在建 KV / 上传脚本之前。
 func (d *Deployer) preflightWorkersDataPlane(ctx context.Context) error {
 	d.log("· 预检 Workers 数据面所需权限…")
 
@@ -122,113 +116,100 @@ func (d *Deployer) preflightWorkersDataPlane(ctx context.Context) error {
 		d.log("  · Workers 脚本权限正常")
 	}
 
-	sub, err := d.client.GetWorkersSubdomain(ctx, d.opt.AccountID)
-	switch {
-	case err != nil:
-		// 读不到不影响部署，后面按 <name>.workers.dev 兜底
-	case sub == "":
-		d.warn("该账号还没有 workers.dev 子域。\n" +
-			"  → 请到 Cloudflare 控制台 → Workers 和 Pages → 设置一次子域，否则节点域名不可用。")
-	default:
-		d.log("  · workers.dev 子域：" + sub)
+	if _, err := d.client.ListWorkerDomains(ctx, d.opt.AccountID); err != nil {
+		if isPermissionErr(err) {
+			return fmt.Errorf("Token 缺少「Workers 自定义域名」权限（%v）。\n"+
+				"  → %s\n"+
+				"  → Workers 模式必须绑定自定义域名；不想加权限就把数据面部署模式改回 Pages。",
+				err, workersPermHint.domains)
+		}
+		d.warn(fmt.Sprintf("无法读取 Worker 自定义域名列表：%v", err))
+	} else {
+		d.log("  · Workers 自定义域名权限正常")
 	}
+
 	return nil
 }
 
-// deployWorkersDataPlane 上传脚本 → 调整 workers.dev 链接 → 返回节点域名。
+// deployWorkersDataPlane 上传脚本 → 真实绑定域名 → 多轮确认。
 //
-// ## 节点域名从哪来
+// resume=true 时跳过上传，只做幂等绑定与只读确认（phase=domain-pending 重跑）。
 //
-// 控制面的 `DATA_HOST` 决定订阅里节点的 sni/host，**必须**是用户能连通的域名。
-// `*.workers.dev` 在很多网络下直连不可访问，所以：
-//
-//   - 用户填了自定义域名 → 用它做节点域名（工具**不绑定**，只提示去「域」标签页添加）；
-//   - 没填 → 用 workers.dev 兜底，并显著告警。
-//
-// ## workers.dev 链接必须关掉（有自定义域名时）
-//
-// 真机事故（2026-11-02）：数据面绑了自定义域名后，
-// workers.dev 的**生产链接与预览链接都要关掉**，否则订阅节点全部 -1。
-//
-// 判定依据有两个（任一成立就关）：
-//   - 用户在部署页填了「数据面域名」→ 他的意图就是走自定义域名；
-//   - 这个 Worker 确实绑了自定义域名（读 /workers/domains）。
-//
-// 没绑定自定义域名时反而要**开着** —— 否则连一个能用的入口都没有。
-func (d *Deployer) deployWorkersDataPlane(ctx context.Context, name string, eff effective) (string, error) {
-	d.log("· 上传 Workers 数据面脚本 " + name)
-	if err := d.client.UploadWorkerScript(
-		ctx, d.opt.AccountID, name, d.opt.DataScript, d.workersBindings(eff), workersCompatDate,
-	); err != nil {
-		return "", err
+// 返回 readiness；readiness.OK=false 表示域名还没生效（调用方写 pending 清单）。
+// 绑定冲突 / 权限不足是终局错误，直接返回 error。
+func (d *Deployer) deployWorkersDataPlane(
+	ctx context.Context, name string, eff effective, resume bool,
+) (string, *DomainReadiness, error) {
+	host, err := NormalizeDataHost(d.opt.DataHost)
+	if err != nil {
+		return "", nil, err
+	}
+	if host == "" {
+		return "", nil, fmt.Errorf("Workers 模式必须填写数据面自定义域名。\n" +
+			"  → workers.dev 生产域名会被 Cloudflare 阻断，不能作为节点域名。")
 	}
 
-	sub, _ := d.client.GetWorkersSubdomain(ctx, d.opt.AccountID)
-	devHost := workersDevHost(name, sub)
-	dataHost := strings.TrimSpace(d.opt.DataHost)
-
-	// 这个 Worker 已经绑了哪些自定义域名？
-	boundCustom := ""
-	if domains, err := d.client.ListWorkerDomains(ctx, d.opt.AccountID); err == nil {
-		for _, dm := range domains {
-			if dm.Service == name && dm.Hostname != "" {
-				boundCustom = dm.Hostname
-				break
-			}
-		}
+	// 写之前先校验域名没有「串号」（控制面 / 别的 Worker）。
+	if err := d.checkNodeHostOwnership(ctx, name, host); err != nil {
+		return "", nil, err
 	}
 
-	// 有自定义域名（用户填了 / 已经绑了）→ 关掉 workers.dev 的生产与预览链接。
-	if dataHost != "" || boundCustom != "" {
-		if err := d.client.PutScriptSubdomain(ctx, d.opt.AccountID, name, false, false); err != nil {
-			d.warn(fmt.Sprintf("关闭 workers.dev 链接失败：%v\n"+
-				"  → 到控制台 → Workers → 你的脚本 → 设置 → 域和路由，把「生产」与「预览」都关掉，\n"+
-				"    否则节点会全部连不上（真机事故 2026-11-02）。", err))
-		} else {
-			d.log("✅ 已关闭 workers.dev 的生产链接与预览链接（节点走自定义域名）")
+	if !resume {
+		d.log("· 上传 Workers 数据面脚本 " + name)
+		if err := d.client.UploadWorkerScript(
+			ctx, d.opt.AccountID, name, d.opt.DataScript, d.workersBindings(eff), workersCompatDate,
+		); err != nil {
+			return "", nil, err
 		}
 	} else {
-		// 上传成功后 workers.dev 路由默认关闭，必须显式开启，
-		// 否则 https://<name>.<sub>.workers.dev 一直返回「There is nothing here yet」。
-		if err := d.client.PutScriptSubdomain(ctx, d.opt.AccountID, name, true, false); err != nil {
-			d.warn(fmt.Sprintf("开启 workers.dev 路由失败：%v\n"+
-				"  → 到控制台 → Workers → 你的脚本 → 设置 → 域和路由 里手动开启即可。", err))
-		}
+		d.log("· 复用已上传的 Workers 脚本，只做域名确认")
 	}
 
-	// 节点域名：用户填的优先；没填但 Worker 绑了自定义域名 → 用绑定的那个。
-	host := resolveNodeHost(dataHost, devHost)
-	if dataHost == "" && boundCustom != "" {
-		host = boundCustom
-	}
-
-	// ⚠️ 写之前先校验域名没有"串号"（真机事故 2026-11-02 的最后一道防线）。
-	if dataHost != "" {
-		if err := d.checkNodeHostOwnership(ctx, name, dataHost); err != nil {
-			return "", err
-		}
-	}
-
-	if dataHost != "" {
-		d.warn(fmt.Sprintf(
-			"控制面的节点域名已设为 %s（写入 DATA_HOST）。\n"+
-				"  → 工具不会替你绑定域名，请到 Cloudflare 控制台 → Workers 和 Pages → %s → 「域」标签页 → 添加自定义域名，填 %s\n"+
-				"  → 没绑定之前，这个域名的流量到不了 Worker。",
-			dataHost, name, dataHost))
-	} else if boundCustom != "" {
-		d.warn(fmt.Sprintf(
-			"控制面的节点域名已设为 %s（数据面已绑定的自定义域名，写入 DATA_HOST）。\n"+
-				"  → workers.dev 的生产与预览链接已关闭，节点只走这个自定义域名。",
-			boundCustom))
+	// 绑定前先匹配 Zone：失败要在写绑定之前给出可读原因。
+	zoneID := ""
+	if zone, zerr := ResolveDataHostZone(ctx, d.client, host); zerr != nil {
+		return "", nil, zerr
 	} else {
-		d.warn(fmt.Sprintf(
-			"未填写节点域名，控制面的 DATA_HOST 用的是 %s。\n"+
-				"  → *.workers.dev 域名在很多网络下直连不可访问，节点会连不上；\n"+
-				"  → 请到 Workers 和 Pages → %s → 「域」标签页添加自定义域名，然后回面板「设置 → 数据面域名」填上它。",
-			devHost, name))
+		zoneID = zone.ID
 	}
 
-	return host, nil
+	binding, err := EnsureWorkerDomainBinding(ctx, d.client, d.opt.AccountID, host, name, zoneID)
+	if err != nil {
+		return "", nil, err
+	}
+	if binding.Attached {
+		d.log("✅ 已提交 Worker 自定义域名绑定：" + host)
+	} else {
+		d.log("· 复用已有 Worker 自定义域名绑定：" + host)
+	}
+
+	readiness := PollDataDomainReady(ctx, PollDomainOptions{
+		Client:        d.client,
+		AccountID:     d.opt.AccountID,
+		Host:          host,
+		ZoneID:        zoneID,
+		Mode:          "workers",
+		Service:       name,
+		ExpectedBuild: strings.TrimSpace(d.opt.LocalBuild),
+		Timeout:       d.opt.WaitTimeout + 120*time.Second,
+		Log:           d.log,
+		Warn:          d.warn,
+	})
+	if readiness == nil {
+		readiness = &DomainReadiness{Host: host, ZoneID: zoneID, Detail: "未完成确认"}
+	}
+	if !readiness.OK {
+		return host, readiness, nil
+	}
+
+	// 只有自定义域名确认可用后才关闭 workers.dev 生产路由。
+	if err := d.client.PutScriptSubdomain(ctx, d.opt.AccountID, name, false, false); err != nil {
+		d.warn(fmt.Sprintf("自定义域名已生效，但关闭 workers.dev 路由失败：%v", err))
+	} else {
+		d.log("· 已关闭 workers.dev 生产与预览路由（节点只走 " + host + "）")
+	}
+	d.log("✅ 数据面自定义域名已生效：https://" + host)
+	return host, readiness, nil
 }
 
 // checkNodeHostOwnership 校验填写的节点域名没有"串号"。
@@ -302,6 +283,23 @@ func (d *Deployer) boundCustomDomain(ctx context.Context, service string) (strin
 		}
 	}
 	return "", nil
+}
+
+// releaseWorkerDomain 只解绑**指定服务上的指定域名**。
+//
+// 换形态时不能直接删脚本了事：同域名要先释放才能绑到新数据面，
+// 而解绑必须限定 service，避免误伤账号里别的 Worker。
+func (d *Deployer) releaseWorkerDomain(ctx context.Context, service, host string) error {
+	domains, err := d.client.ListWorkerDomains(ctx, d.opt.AccountID)
+	if err != nil {
+		return err
+	}
+	for _, dm := range domains {
+		if dm.Service == service && strings.EqualFold(dm.Hostname, host) {
+			return d.client.DeleteWorkerDomain(ctx, d.opt.AccountID, dm.ID)
+		}
+	}
+	return nil
 }
 
 // deleteWorkersDataPlane 删除 Workers 数据面（脚本一删，它上面的自定义域名绑定也随之释放）。

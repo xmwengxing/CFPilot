@@ -1,6 +1,6 @@
 package deploy
 
-// Workers 数据面的域名与 workers.dev 链接开关（真机事故 2026-11-02 的回归测试）。
+// Workers 数据面的域名绑定与确认（真机事故 2026-11-02 的回归测试）。
 //
 // ## 事故经过
 //
@@ -8,14 +8,50 @@ package deploy
 // 桌面版把**上一个账号**残留的「数据面域名」写进了控制面 DATA_HOST
 // → 订阅节点的 sni/host 指向别的域名 → 节点全部 -1。
 //
-// 同时确认了另一条：数据面绑了自定义域名后，
-// workers.dev 的**生产链接与预览链接必须都关掉**，否则节点同样全部 -1。
+// 同时确认：数据面绑了自定义域名后，workers.dev 的生产与预览链接必须都关掉。
+//
+// 现在工具会**真实绑定**（不再让用户去控制台手动加），因此测试同时覆盖：
+//   - 绑定成功后关 workers.dev；
+//   - 绑定冲突（另一个 Worker 已占用）拒绝；
+//   - phase=domain-pending 重跑不重复上传脚本；
+//   - 域名未确认时保持 workers.dev 打开，返回 pending 而不是假装成功。
 
 import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 )
+
+// withReadyDomain 把公网 DNS / 版本端点替换成「已生效」。
+func withReadyDomain(t *testing.T) {
+	t.Helper()
+	oldDNS, oldProbe := resolveDNSHook, probeVersionHook
+	resolveDNSHook = func(context.Context, string, time.Duration) (DNSAnswer, error) {
+		return DNSAnswer{A: []string{"104.16.1.1"}}, nil
+	}
+	probeVersionHook = func(context.Context, string, string, time.Duration) VersionProbe {
+		return VersionProbe{OK: true, Build: "test-build", Detail: "HTTP 200，build=test-build"}
+	}
+	t.Cleanup(func() {
+		resolveDNSHook = oldDNS
+		probeVersionHook = oldProbe
+	})
+}
+
+func withPendingDomain(t *testing.T) {
+	t.Helper()
+	oldProbe := probeVersionHook
+	oldSchedule := DomainsPollSchedule
+	DomainsPollSchedule = []time.Duration{0}
+	probeVersionHook = func(context.Context, string, string, time.Duration) VersionProbe {
+		return VersionProbe{Detail: "HTTP 522（域名可能尚未生效）"}
+	}
+	t.Cleanup(func() {
+		probeVersionHook = oldProbe
+		DomainsPollSchedule = oldSchedule
+	})
+}
 
 // newWorkersDeployer 造一个跑 Workers 数据面部署的部署器。
 func newWorkersDeployer(t *testing.T, f *fakeCF, dataHost string) *Deployer {
@@ -25,43 +61,41 @@ func newWorkersDeployer(t *testing.T, f *fakeCF, dataHost string) *Deployer {
 		o.DataProject = "aytwi20y"
 		o.DataHost = dataHost
 		o.DataPlaneMode = "workers"
+		o.LocalBuild = "test-build"
 	})
 	return d
 }
 
-// 用户填了自定义域名 → 必须关掉 workers.dev 的生产与预览链接。
-func TestWorkersDataPlaneClosesWorkersDevWhenCustomDomain(t *testing.T) {
+// Workers 模式没有域名 → 在建任何资源之前就拒绝。
+func TestWorkersDataPlaneRequiresCustomDomain(t *testing.T) {
 	f := newFakeCF()
-	d := newWorkersDeployer(t, f, "data.example.com")
-	if _, err := d.deployWorkersDataPlane(context.Background(), "aytwi20y", effective{}); err != nil {
-		t.Fatal(err)
+	d := newWorkersDeployer(t, f, "")
+	_, _, err := d.deployWorkersDataPlane(context.Background(), "aytwi20y", effective{}, false)
+	if err == nil || !strings.Contains(err.Error(), "必须填写") {
+		t.Fatalf("应要求填写自定义域名，实际：%v", err)
 	}
-	sw, ok := f.subdomainSwitches["aytwi20y"]
-	if !ok {
-		t.Fatalf("应设置过 workers.dev 开关，实际：%v", f.subdomainSwitches)
-	}
-	if sw["enabled"] {
-		t.Error("绑了自定义域名后，workers.dev 生产链接必须关闭")
-	}
-	if sw["previews_enabled"] {
-		t.Error("绑了自定义域名后，workers.dev 预览链接必须关闭")
+	if f.workerUploads != 0 {
+		t.Errorf("校验失败时不应上传脚本，实际上传 %d 次", f.workerUploads)
 	}
 }
 
-// 没填域名，但 Worker 已经绑了自定义域名 → 同样关掉，并用绑定的域名当节点域名。
-func TestWorkersDataPlaneUsesBoundCustomDomain(t *testing.T) {
+// 用户填了自定义域名 → 真实绑定 → 确认可用后关掉 workers.dev。
+func TestWorkersDataPlaneBindsAndClosesWorkersDev(t *testing.T) {
+	withReadyDomain(t)
 	f := newFakeCF()
-	f.workerDomains = append(f.workerDomains, struct {
-		service  string
-		hostname string
-	}{"aytwi20y", "bound.example.com"})
-	d := newWorkersDeployer(t, f, "")
-	host, err := d.deployWorkersDataPlane(context.Background(), "aytwi20y", effective{})
+	d := newWorkersDeployer(t, f, "data.example.com")
+	host, readiness, err := d.deployWorkersDataPlane(context.Background(), "aytwi20y", effective{}, false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if host != "bound.example.com" {
-		t.Errorf("节点域名应用已绑定的自定义域名，实际 %q", host)
+	if host != "data.example.com" {
+		t.Errorf("节点域名应为用户填的值，实际 %q", host)
+	}
+	if readiness == nil || !readiness.OK {
+		t.Fatalf("域名应确认成功，实际：%+v", readiness)
+	}
+	if len(f.workerDomains) != 1 || f.workerDomains[0].hostname != "data.example.com" {
+		t.Errorf("应真实绑定自定义域名，实际：%+v", f.workerDomains)
 	}
 	sw := f.subdomainSwitches["aytwi20y"]
 	if sw == nil || sw["enabled"] || sw["previews_enabled"] {
@@ -69,27 +103,7 @@ func TestWorkersDataPlaneUsesBoundCustomDomain(t *testing.T) {
 	}
 }
 
-// 没有任何自定义域名 → workers.dev 生产链接要开着（否则连入口都没有）。
-func TestWorkersDataPlaneKeepsWorkersDevWithoutCustomDomain(t *testing.T) {
-	f := newFakeCF()
-	d := newWorkersDeployer(t, f, "")
-	host, err := d.deployWorkersDataPlane(context.Background(), "aytwi20y", effective{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(host, "workers.dev") {
-		t.Errorf("没有自定义域名时应回落到 workers.dev，实际 %q", host)
-	}
-	sw := f.subdomainSwitches["aytwi20y"]
-	if sw == nil || !sw["enabled"] {
-		t.Errorf("没有自定义域名时应保持 workers.dev 生产链接开启，实际：%v", sw)
-	}
-}
-
 // 域名与数据面已绑定的对不上 → 必须拒绝（真机事故的根因）。
-//
-// 数据面已绑 data.shijingtian.dpdns.org，输入框里却是别的域名
-// （切账户残留）→ 写进 DATA_HOST → 节点全部 -1。
 func TestWorkersDataPlaneRejectsMismatchedHost(t *testing.T) {
 	f := newFakeCF()
 	f.workerDomains = append(f.workerDomains, struct {
@@ -97,7 +111,7 @@ func TestWorkersDataPlaneRejectsMismatchedHost(t *testing.T) {
 		hostname string
 	}{"aytwi20y", "data.shijingtian.dpdns.org"})
 	d := newWorkersDeployer(t, f, "cp.dongyao.dpdns.org")
-	_, err := d.deployWorkersDataPlane(context.Background(), "aytwi20y", effective{})
+	_, _, err := d.deployWorkersDataPlane(context.Background(), "aytwi20y", effective{}, false)
 	if err == nil {
 		t.Fatal("域名与已绑定的域名不一致时必须报错")
 	}
@@ -106,15 +120,46 @@ func TestWorkersDataPlaneRejectsMismatchedHost(t *testing.T) {
 	}
 }
 
-// 数据面还没绑过域名 → 放行（首次部署的正常流程：部署完用户自己去绑）。
-func TestWorkersDataPlaneAllowsUnboundHost(t *testing.T) {
+// phase=domain-pending 重跑：复用脚本与绑定，只做只读确认。
+func TestWorkersDataPlaneResumeSkipsUpload(t *testing.T) {
+	withReadyDomain(t)
 	f := newFakeCF()
-	d := newWorkersDeployer(t, f, "new.example.com")
-	host, err := d.deployWorkersDataPlane(context.Background(), "aytwi20y", effective{})
+	f.workerDomains = append(f.workerDomains, struct {
+		service  string
+		hostname string
+	}{"aytwi20y", "data.example.com"})
+	d := newWorkersDeployer(t, f, "data.example.com")
+	host, readiness, err := d.deployWorkersDataPlane(context.Background(), "aytwi20y", effective{}, true)
 	if err != nil {
-		t.Fatalf("数据面还没绑域名时应放行：%v", err)
+		t.Fatal(err)
 	}
-	if host != "new.example.com" {
-		t.Errorf("节点域名应为用户填的值，实际 %q", host)
+	if host != "data.example.com" || readiness == nil || !readiness.OK {
+		t.Fatalf("应确认成功，实际 host=%q readiness=%+v", host, readiness)
+	}
+	if f.workerUploads != 0 {
+		t.Errorf("resume 不应重复上传脚本，实际 %d 次", f.workerUploads)
+	}
+	if len(f.workerDomainOps) != 0 {
+		t.Errorf("resume 不应重复绑定，实际：%v", f.workerDomainOps)
+	}
+}
+
+// 域名未确认 → 返回 pending，且**不关** workers.dev（否则连入口都没有）。
+func TestWorkersDataPlanePendingKeepsWorkersDev(t *testing.T) {
+	withPendingDomain(t)
+	f := newFakeCF()
+	d := newWorkersDeployer(t, f, "data.example.com")
+	host, readiness, err := d.deployWorkersDataPlane(context.Background(), "aytwi20y", effective{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host != "data.example.com" {
+		t.Errorf("pending 也应返回已绑定的域名，实际 %q", host)
+	}
+	if readiness == nil || readiness.OK {
+		t.Fatalf("域名未就绪时应返回 OK=false，实际：%+v", readiness)
+	}
+	if sw, ok := f.subdomainSwitches["aytwi20y"]; ok && !sw["enabled"] {
+		t.Errorf("域名未确认时不应关闭 workers.dev，实际：%v", sw)
 	}
 }

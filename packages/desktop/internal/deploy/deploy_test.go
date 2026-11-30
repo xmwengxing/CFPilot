@@ -76,6 +76,12 @@ type fakeCF struct {
 		service  string
 		hostname string
 	}
+	// workerUploads 记录脚本上传次数（验证 pending 重跑不重复上传）
+	workerUploads int
+	// workerDomainOps 记录域名绑定 / 解绑操作（按顺序）
+	workerDomainOps []string
+	// pagesDomains 是 Pages 项目已绑定的自定义域名（project → host）
+	pagesDomains map[string]string
 }
 
 func newFakeCF() *fakeCF {
@@ -88,6 +94,7 @@ func newFakeCF() *fakeCF {
 		existingProject:   map[string]bool{},
 		subdomainOf:       map[string]string{},
 		subdomainSwitches: map[string]map[string]bool{},
+		pagesDomains:      map[string]string{},
 	}
 }
 
@@ -203,9 +210,12 @@ func (f *fakeCF) handler(t *testing.T) http.HandlerFunc {
 				seg := strings.Split(path, "/pages/projects/")
 				rest := seg[len(seg)-1]
 				if r.Method == http.MethodGet {
-					ok([]map[string]any{
-						{"name": "cf.example.com", "status": "active"},
-					})
+					proj := strings.Split(rest, "/")[0]
+					out := []map[string]any{}
+					if host := f.pagesDomains[proj]; host != "" {
+						out = append(out, map[string]any{"name": host, "status": "active"})
+					}
+					ok(out)
 					return
 				}
 				if r.Method == http.MethodDelete {
@@ -297,6 +307,15 @@ func (f *fakeCF) handler(t *testing.T) http.HandlerFunc {
 			}
 		}
 
+		// ---- Zone（域名归属匹配） ----
+		if strings.HasSuffix(path, "/zones") && r.Method == http.MethodGet {
+			ok([]map[string]any{
+				{"id": "zone-example", "name": "example.com", "status": "active"},
+				{"id": "zone-dpdns", "name": "dongyao.dpdns.org", "status": "active"},
+			})
+			return
+		}
+
 		// ---- Workers 数据面 ----
 		//
 		// 记录 workers.dev 的生产/预览开关与自定义域名绑定，
@@ -321,14 +340,49 @@ func (f *fakeCF) handler(t *testing.T) http.HandlerFunc {
 				out := make([]map[string]any, 0, len(f.workerDomains))
 				for _, d := range f.workerDomains {
 					out = append(out, map[string]any{
-						"id": d.service, "hostname": d.hostname, "service": d.service, "enabled": true,
+						"id": d.hostname, "hostname": d.hostname, "service": d.service, "enabled": true,
 					})
 				}
 				ok(out)
 				return
 			}
+			// 绑定自定义域名（PUT /accounts/{id}/workers/domains）
+			if strings.HasSuffix(path, "/workers/domains") && r.Method == http.MethodPut {
+				var body map[string]string
+				_ = json.NewDecoder(r.Body).Decode(&body)
+				host := body["hostname"]
+				service := body["service"]
+				for _, d := range f.workerDomains {
+					if d.hostname == host {
+						fail(http.StatusConflict, "A worker with this route already exists")
+						return
+					}
+				}
+				f.workerDomains = append(f.workerDomains, struct {
+					service  string
+					hostname string
+				}{service, host})
+				f.workerDomainOps = append(f.workerDomainOps, "attach:"+service+":"+host)
+				ok(map[string]any{"id": host, "hostname": host, "service": service, "enabled": true})
+				return
+			}
+			// 解绑自定义域名（DELETE /workers/domains/{id}，测试里 id 就是 hostname）
+			if strings.Contains(path, "/workers/domains/") && r.Method == http.MethodDelete {
+				host := path[strings.LastIndex(path, "/")+1:]
+				kept := f.workerDomains[:0]
+				for _, d := range f.workerDomains {
+					if d.hostname != host {
+						kept = append(kept, d)
+					}
+				}
+				f.workerDomains = kept
+				f.workerDomainOps = append(f.workerDomainOps, "detach:"+host)
+				ok(map[string]any{})
+				return
+			}
 			// 上传脚本
 			if strings.Contains(path, "/workers/scripts/") && (r.Method == http.MethodPut || r.Method == http.MethodPost) {
+				f.workerUploads++
 				ok(map[string]any{"id": "wid", "etag": "e"})
 				return
 			}
@@ -1066,7 +1120,9 @@ func TestDeploySucceedsOnPreferredName(t *testing.T) {
 //	绑新域名 → 删旧项目」这套迁移。换名机制取消后，更新部署是**原地**的，
 //	域名跟着项目走，什么都不用迁 —— 也就少了一堆可能失败的操作。
 func TestDeployKeepsProjectNameAndDomain(t *testing.T) {
+	withReadyDomain(t)
 	f := newFakeCF()
+	f.pagesDomains["olddata"] = "cf.example.com"
 	f.kvSeed["CFP_DEPLOY_MANIFEST"] = `{
 		"v": 1,
 		"kvNamespaceId": "kv1",
@@ -1083,7 +1139,7 @@ func TestDeployKeepsProjectNameAndDomain(t *testing.T) {
 	d, _ := newTestDeployer(t, f, func(o *Options) {
 		o.ControlProject = "mycontrol"
 		o.DataProject = "olddata"
-		o.LocalBuild = "new-build"
+		o.LocalBuild = "test-build"
 		o.WaitTimeout = 2 * time.Second
 		o.WaitInterval = 10 * time.Millisecond
 	})

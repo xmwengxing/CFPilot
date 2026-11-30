@@ -209,6 +209,27 @@ func (s *Server) handleDeployRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 数据面形态与自定义域名：**必须在建 KV 之前校验**。
+	//
+	// 否则 Workers 模式空域名会先新建一个 KV，部署再失败 →
+	// 账号里留下一个没有清单的空实例（重跑还会再次新建）。
+	plane := strings.ToLower(strings.TrimSpace(req.DataPlaneMode))
+	if plane != "pages" && plane != "workers" {
+		plane = ""
+	}
+	if plane == "workers" && strings.TrimSpace(req.DataHost) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "Workers 模式必须填写数据面自定义域名（workers.dev 生产域名会被 Cloudflare 阻断）",
+		})
+		return
+	}
+	if host := strings.TrimSpace(req.DataHost); host != "" {
+		if _, err := deploy.NormalizeDataHost(host); err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+			return
+		}
+	}
+
 	// 取凭据
 	profile, err := s.store.Active()
 	if err != nil || profile == nil {
@@ -272,13 +293,11 @@ func (s *Server) handleDeployRun(w http.ResponseWriter, r *http.Request) {
 	opt.DataScript = dataScript
 	opt.Mode = mode
 	// 数据面形态：只接受 pages / workers，其它值当作「沿用清单」
-	plane := strings.ToLower(strings.TrimSpace(req.DataPlaneMode))
 	if plane == "pages" || plane == "workers" {
 		opt.DataPlaneMode = plane
 	}
-	if opt.DataPlaneMode == "workers" {
-		opt.DataHost = strings.TrimSpace(req.DataHost)
-	}
+	// 两种形态都传：Pages 模式下是可选字段，Workers 模式必填。
+	opt.DataHost = strings.TrimSpace(req.DataHost)
 	opt.Force = req.ForceKv
 	opt.ControlProject = req.ControlProject
 	opt.DataProject = req.DataProject
@@ -349,7 +368,8 @@ func (s *Server) handleDeployRun(w http.ResponseWriter, r *http.Request) {
 
 		res, runErr := deploy.New(opt).Run(context.Background())
 
-		payload := map[string]any{"ok": runErr == nil}
+		ok := runErr == nil && (res == nil || res.Success)
+		payload := map[string]any{"ok": ok}
 		if runErr != nil {
 			payload["error"] = runErr.Error()
 			s.logLevel("部署失败："+runErr.Error(), "err")
@@ -357,18 +377,21 @@ func (s *Server) handleDeployRun(w http.ResponseWriter, r *http.Request) {
 			payload["result"] = res
 			// 留档最近一次部署：运行状态卡片不用调 Token 也能显示它
 			s.saveSnapshot(&DeploySnapshot{
-				KVNamespaceID:    kvID,
-				KVTitle:          freshKvTitle,
-				ControlProject:   res.Control.Name,
-				ControlSubdomain: res.Control.Subdomain,
-				DataProject:      res.Data.Name,
-				DataSubdomain:    res.Data.Subdomain,
-				KernelVersion:    kernelVersion,
-				Build:            build,
-				At:               time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
-				AccountID:        profile.AccountID,
-				AccountName:      profile.AccountName,
-				DataPlaneMode:    res.DataPlaneMode,
+				KVNamespaceID:       kvID,
+				KVTitle:             freshKvTitle,
+				ControlProject:      res.Control.Name,
+				ControlSubdomain:    res.Control.Subdomain,
+				DataProject:         res.Data.Name,
+				DataSubdomain:       res.Data.Subdomain,
+				KernelVersion:       kernelVersion,
+				Build:               build,
+				At:                  time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+				AccountID:           profile.AccountID,
+				AccountName:         profile.AccountName,
+				DataPlaneMode:       res.DataPlaneMode,
+				DataHost:            res.DataHost,
+				ControlCustomDomain: res.ControlCustomDomain,
+				Phase:               res.Phase,
 			})
 			for _, warn := range res.Warnings {
 				s.logLevel("⚠ "+warn, "warn")
@@ -642,22 +665,6 @@ func (s *Server) handleDeployCheck(w http.ResponseWriter, r *http.Request) {
 		Build:            remoteBuild,
 		At:               m.At,
 	}
-	s.rememberInstances(map[string]InstanceInfo{kvID: info})
-	s.saveSnapshot(&DeploySnapshot{
-		KVNamespaceID:    kvID,
-		KVTitle:          kvTitle,
-		ControlProject:   m.ControlProject,
-		ControlSubdomain: m.ControlSubdomain,
-		DataProject:      m.DataProject,
-		DataSubdomain:    m.DataSubdomain,
-		KernelVersion:    ks.Deployed,
-		Build:            remoteBuild,
-		At:               m.At,
-		AccountID:        profile.AccountID,
-		AccountName:      profile.AccountName,
-		DataPlaneMode:    m.DataPlaneMode,
-	})
-
 	// 节点域名：**以平台上的真实绑定为准**（清单可能已被写脏）。
 	//
 	// 真机事故（2026-11-02）：清单里的 dataCustomDomain 是另一个账号的域名，
@@ -675,6 +682,61 @@ func (s *Server) handleDeployCheck(w http.ResponseWriter, r *http.Request) {
 	resp["nodeHostSource"] = nodeHost.Source
 	resp["nodeHostWarning"] = nodeHost.Warning
 	resp["nodeHostStale"] = nodeHost.Stale
+	resp["nodeHostState"] = nodeHost.State
+
+	// 控制面域名同样以平台真实绑定为准（含 initializing 状态）。
+	ctrlCtx, cancelCtrl := nodeHostContext(ctx)
+	control := s.resolveControlHost(ctrlCtx, client, profile.AccountID, &m)
+	cancelCtrl()
+	resp["controlHost"] = control.Host
+	resp["controlHostSource"] = control.Source
+	resp["controlHostWarning"] = control.Warning
+	controlCustomDomain := ""
+	if control.Source == "控制面自定义域名" && control.Host != "" {
+		controlCustomDomain = control.Host
+		resp["controlCustomDomain"] = control.Host
+		// 状态里的链接要能直接点开面板，必须带上清单里的面板路径。
+		panelPath := strings.TrimSpace(m.Credentials.PanelPath)
+		if panelPath != "" && !strings.HasPrefix(panelPath, "/") {
+			panelPath = "/" + panelPath
+		}
+		resp["panelCustomUrl"] = "https://" + control.Host + panelPath
+	}
+	resp["phase"] = m.Phase
+
+	// 本机快照只记录**已确认生效**的域名，供下次打开时先展示；
+	// 在线检查仍会实时覆盖，不能把快照当成实时结果。
+	dataHost := ""
+	if nodeHost.State == "active" {
+		dataHost = nodeHost.Host
+	}
+	// 保留其它实例的索引：这次检查只更新当前 KV，不能把别的实例从
+	// 「运行状态」里抹掉。
+	knownInstances := map[string]InstanceInfo{}
+	if prev := s.loadSnapshot(); prev != nil && prev.Instances != nil {
+		knownInstances = prev.Instances
+	}
+	s.saveSnapshot(&DeploySnapshot{
+		KVNamespaceID:       kvID,
+		KVTitle:             kvTitle,
+		ControlProject:      m.ControlProject,
+		ControlSubdomain:    m.ControlSubdomain,
+		DataProject:         m.DataProject,
+		DataSubdomain:       m.DataSubdomain,
+		KernelVersion:       ks.Deployed,
+		Build:               remoteBuild,
+		At:                  m.At,
+		AccountID:           profile.AccountID,
+		AccountName:         profile.AccountName,
+		DataPlaneMode:       m.DataPlaneMode,
+		DataHost:            dataHost,
+		ControlCustomDomain: controlCustomDomain,
+		Phase:               m.Phase,
+		Instances:           knownInstances,
+	})
+	// 必须在写入部署快照之后再合并实例索引：rememberInstances 会读当前快照
+	// 再补 Instances，顺序反过来会把实例索引覆盖掉。
+	s.rememberInstances(map[string]InstanceInfo{kvID: info})
 	writeJSON(w, http.StatusOK, resp)
 }
 
@@ -859,35 +921,34 @@ func (s *Server) handleDeployCredentials(w http.ResponseWriter, r *http.Request)
 	if panelPath != "" && !strings.HasPrefix(panelPath, "/") {
 		panelPath = "/" + panelPath
 	}
+	// 控制面域名：以平台上控制面 Pages 项目的**真实绑定**为准。
+	//
+	// 优先 /domains（能区分 initializing），active 的自定义域名才写进
+	// panelCustomDomain；查不到不等于未绑定，这里只返回空串给界面提示。
+	// 单独用 5 秒子超时：不能让一趟平台查询拖慢「查看凭据」这个本机操作。
+	controlHost := ""
+	panelCustomDomain := ""
+	if project := strings.TrimSpace(m.ControlProject); project != "" {
+		// 与状态检查同口径：脱离外层可能已被 slow 查询耗尽的 deadline，
+		// 但仍保留自己的 5 秒硬上限。
+		domainCtx, cancelDomain := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		res := s.resolveControlHost(domainCtx, client, profile.AccountID, &m)
+		cancelDomain()
+		controlHost = res.Host
+		if res.Source == "控制面自定义域名" {
+			panelCustomDomain = res.Host
+		}
+	}
+	if controlHost == "" {
+		controlHost = normalizePagesHost(m.ControlSubdomain)
+	}
 	panelURL := ""
-	if m.ControlSubdomain != "" && panelPath != "" {
-		host := m.ControlSubdomain
+	if controlHost != "" && panelPath != "" {
+		host := controlHost
 		if !strings.HasPrefix(host, "http") {
 			host = "https://" + host
 		}
 		panelURL = host + panelPath
-	}
-
-	// 控制面自定义域名：清单里不存这个字段（只有数据面的 dataCustomDomain），
-	// 所以以平台上控制面 Pages 项目的**真实绑定**为准。
-	//
-	// 用户在 Cloudflare 控制台手动绑定的域名也能显示；查不到（未绑定 / 网络失败）
-	// 时返回空串，由界面给出「未绑定」提示，而不是把这一行藏起来。
-	// 单独用 5 秒子超时：不能让一趟平台查询拖慢「查看凭据」这个本机操作。
-	panelCustomDomain := ""
-	if project := strings.TrimSpace(m.ControlProject); project != "" {
-		domainCtx, cancelDomain := context.WithTimeout(ctx, 5*time.Second)
-		if p, e := client.GetPagesProject(domainCtx, profile.AccountID, project); e == nil && p != nil {
-			for _, d := range p.Domains {
-				host := strings.TrimSpace(d)
-				if host == "" || strings.HasSuffix(strings.ToLower(host), ".pages.dev") {
-					continue
-				}
-				panelCustomDomain = host
-				break
-			}
-		}
-		cancelDomain()
 	}
 	panelCustomURL := ""
 	if panelCustomDomain != "" && panelPath != "" {

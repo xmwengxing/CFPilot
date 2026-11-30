@@ -393,6 +393,18 @@ interface Window {
     dataProject?: string
     controlSubdomain?: string
     dataSubdomain?: string
+    dataPlaneMode?: 'pages' | 'workers'
+    dataHost?: string
+    nodeHost?: string
+    nodeHostSource?: string
+    nodeHostWarning?: string
+    nodeHostState?: 'active' | 'initializing' | 'unbound' | 'unknown'
+    controlHost?: string
+    controlHostSource?: string
+    controlHostWarning?: string
+    controlCustomDomain?: string
+    panelCustomUrl?: string
+    phase?: 'ready' | 'domain-pending'
   }>
 
   /**

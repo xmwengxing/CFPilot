@@ -128,6 +128,15 @@ export interface WorkerDomain {
 /* Pages                                                               */
 /* ------------------------------------------------------------------ */
 
+/** Pages 自定义域名记录（`/domains` 子接口，含 initializing 等状态） */
+export interface PagesDomainRecord {
+  name: string
+  /** active / initializing / pending / ... */
+  status?: string
+  zone_tag?: string
+  created_on?: string
+}
+
 /** Pages 项目 */
 export interface PagesProject {
   id: string
@@ -968,18 +977,28 @@ export class CloudflareClient {
    */
   async listPagesDomains(accountId: string, name: string): Promise<string[]> {
     try {
-      const result = await this.request<Array<{ name?: string }>>(
-        'GET',
-        `/accounts/${accountId}/pages/projects/${name}/domains`
-      )
-      if (!Array.isArray(result)) return []
-      return result
-        .map((d) => (typeof d?.name === 'string' ? d.name : ''))
-        .filter((d) => d.length > 0)
+      const records = await this.listPagesDomainRecords(accountId, name)
+      return records.map((d) => d.name).filter((d) => d.length > 0)
     } catch {
       // 项目不存在 / 权限不足 / 接口变更：返回空，由调用方回落到 project.domains
       return []
     }
+  }
+
+  /**
+   * 列出 Pages 自定义域名的**记录**（含 `status`）。
+   *
+   * 与 `listPagesDomains` 的分工：那个方法为了兼容迁移流程把错误吞成空数组，
+   * 无法区分「没绑」与「读不到」。域名生效确认必须知道状态，也需要拿到错误，
+   * 所以单独提供会抛错的记录型接口（对照 Go 的 ListPagesDomains）。
+   */
+  async listPagesDomainRecords(accountId: string, name: string): Promise<PagesDomainRecord[]> {
+    const result = await this.request<PagesDomainRecord[]>(
+      'GET',
+      `/accounts/${accountId}/pages/projects/${name}/domains`
+    )
+    if (!Array.isArray(result)) return []
+    return result.filter((item) => item && typeof item.name === 'string' && item.name.length > 0)
   }
 
   /**

@@ -25,10 +25,12 @@ ${NAME} deploy —— 双面部署（控制面 Pages + 数据面 Pages/Workers�
   --data-plane <mode>    数据面部署形态：pages（默认）/ workers
                          不传 = 沿用部署清单里记录的形态；
                          显式传且与清单不同 = 切换形态（新数据面上线后自动删除旧的）
-  --data-host <host>     Workers 数据面的**节点域名**（如 w1.example.com）
-                         只做两件事：写进控制面 DATA_HOST（订阅用它）、提示你去
-                         Worker 的「域」标签页添加。**工具不会替你绑定域名**。
-                         不填则用 *.workers.dev（多数网络直连不可访问，节点会连不上）
+  --data-host <host>     数据面节点域名（如 w1.example.com），两种形态都支持
+                         · workers：**必填**（首次）。工具会真实绑定并轮询确认；
+                           workers.dev 会被平台阻断，绝不静默回落。
+                         · pages：可选。留空则沿用项目已有自定义域名，
+                           没有就用 <project>.pages.dev。
+                         绑定成功后写进控制面 DATA_HOST，订阅里的节点地址用它。
   --panel-path <path>    面板访问路径（默认随机）
   --mode <mode>          部署模式：auto（默认，自动判断）/ fresh（全新部署，自动新建 KV）/ update（强制更新）
   --force                忽略版本检查，强制重新部署
@@ -60,7 +62,8 @@ ${NAME} deploy —— 双面部署（控制面 Pages + 数据面 Pages/Workers�
 
 版本跳过:
   每次构建会生成 git短hash-时间戳 的版本号并写入产物。
-  线上版本与本地一致时跳过部署，避免无谓触发平台审核。
+  线上版本一致、数据面形态未变、域名绑定与版本端点都确认可用时才跳过。
+  上次停在 domain-pending 或本次改了 --data-host 都不会跳过。
   加 --force 可强制重新部署。
 
 产物来源:
@@ -68,13 +71,21 @@ ${NAME} deploy —— 双面部署（控制面 Pages + 数据面 Pages/Workers�
   packages/worker-core/dist/dataplane.js 数据面（VLESS/Trojan-WS/XHTTP，自研实现）
 
 部署顺序（不可调换）:
-  1. 创建控制面 Pages 项目（数据面按形态创建 Pages 项目或 Worker）
-  2. 配置 KV 绑定与环境变量（Pages 的绑定只对之后的部署生效）
-  3. 先部署数据面，再部署控制面（控制面需要数据面域名生成订阅）
+  1. 预检域名语法 / Zone 归属 / 串号（都在写任何资源之前）
+  2. 创建控制面 Pages 项目（数据面按形态创建 Pages 项目或 Worker）
+  3. 配置 KV 绑定与环境变量（Pages 的绑定只对之后的部署生效）
+  4. 发布数据面并真实绑定自定义域名
+  5. 轮询 DNS / 后台绑定 / HTTPS 版本端点（0/3/8/15/25/40/60/90/120/150/180 秒）
+  6. 域名确认通过后才写控制面 DATA_HOST 并发布控制面
+
+  域名 180 秒内未生效：写 phase=domain-pending 清单后停止（不发布控制面）。
+  用同一个 KV 重跑会从只读确认阶段继续，不会重复上传脚本或重复部署。
 
 Token 所需权限:
-  Account / Pages / Edit              创建项目、配置变量、触发部署
-  Account / Workers KV Storage / Edit 创建 KV（若未提供 --kv）
-  Account / Workers Scripts / Edit    部署 Workers 数据面（--data-plane workers）
-                                      （不需要 Workers Routes / DNS —— 工具不碰自定义域名）
+  Account / Pages / Edit                创建项目、配置变量、触发部署
+  Account / Workers KV Storage / Edit   创建 KV（若未提供 --kv）
+  Account / Workers Scripts / Edit      部署 Workers 数据面（--data-plane workers）
+  Account / Workers Routes / Edit       绑定 Worker 自定义域名（--data-plane workers）
+  Zone / Zone / Read                    确认域名属于哪个 Zone（两种形态的自定义域名）
+  Zone / DNS / Edit                     迁移时清理旧的 *.pages.dev CNAME（可选）
 `

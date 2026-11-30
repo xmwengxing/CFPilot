@@ -25,8 +25,10 @@ type nodeHostFake struct {
 	domains []map[string]any
 	// subdomain 是账号的 workers.dev 子域（空 = 没注册）
 	subdomain string
-	// pagesDomains 是 Pages 项目名 → 它实际绑定的域名
+	// pagesDomains 是 Pages 项目名 → 它实际绑定的域名（项目详情里的）
 	pagesDomains map[string][]string
+	// pagesDomainRecords 是 Pages 项目名 → /domains 的原始记录（含状态）
+	pagesDomainRecords map[string][]map[string]any
 	// pagesMissing 里的项目返回 404（模拟改名 / 删除 / 读不到）
 	pagesMissing map[string]bool
 }
@@ -41,6 +43,22 @@ func (f *nodeHostFake) handler(t *testing.T) http.HandlerFunc {
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": f.domains})
 		case strings.HasSuffix(r.URL.Path, "/workers/subdomain"):
 			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": map[string]any{"subdomain": f.subdomain}})
+		case strings.Contains(r.URL.Path, "/pages/projects/") && strings.HasSuffix(r.URL.Path, "/domains"):
+			rest := r.URL.Path[strings.Index(r.URL.Path, "/pages/projects/")+len("/pages/projects/"):]
+			name := strings.Split(rest, "/")[0]
+			if f.pagesMissing[name] {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "errors": []map[string]any{{"code": 8000007, "message": "project not found"}}})
+				return
+			}
+			records, ok := f.pagesDomainRecords[name]
+			if !ok {
+				// 没配置 /domains → 让调用方回落到项目详情（覆盖旧测试路径）。
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(map[string]any{"success": false, "errors": []map[string]any{{"code": 10404, "message": "No route"}}})
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": records})
 		case strings.Contains(r.URL.Path, "/pages/projects/"):
 			name := r.URL.Path[strings.LastIndex(r.URL.Path, "/")+1:]
 			if f.pagesMissing[name] {
@@ -72,6 +90,21 @@ func manifestFor(dataProject, mode, customDomain, dataSubdomain string) *deploy.
 	}
 }
 
+// TestNodeHostContextIndependentOfExpiredRequest：外层预算耗尽后，域名读取仍有独立预算。
+func TestNodeHostContextIndependentOfExpiredRequest(t *testing.T) {
+	parent, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+
+	ctx, cancelRead := nodeHostContext(parent)
+	defer cancelRead()
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("域名读取不应继承已过期的请求 deadline：%v", err)
+	}
+	if _, ok := ctx.Deadline(); !ok {
+		t.Fatal("域名读取必须有自己的硬超时")
+	}
+}
+
 // resolveNodeHostPrefersLiveBinding：清单被写脏时，必须以平台真实绑定为准。
 func TestResolveNodeHostPrefersLiveBinding(t *testing.T) {
 	fake := &nodeHostFake{domains: []map[string]any{
@@ -97,8 +130,8 @@ func TestResolveNodeHostPrefersLiveBinding(t *testing.T) {
 	}
 }
 
-// 没有绑定自定义域名 → 回落到 workers.dev 生产域名。
-func TestResolveNodeHostFallsBackToWorkersDev(t *testing.T) {
+// 没有绑定自定义域名 → **绝不**回落到 workers.dev（生产域名会被阻断）。
+func TestResolveNodeHostNoWorkersDevFallback(t *testing.T) {
 	fake := &nodeHostFake{subdomain: "acctsub"}
 	srv := httptest.NewServer(fake.handler(t))
 	defer srv.Close()
@@ -109,11 +142,14 @@ func TestResolveNodeHostFallsBackToWorkersDev(t *testing.T) {
 	m := manifestFor("aytwi20y", "workers", "", "")
 	res := s.resolveNodeHost(context.Background(), s.newCFClient("tok"), "acc1", m)
 
-	if !strings.Contains(res.Host, "workers.dev") {
-		t.Errorf("应回落到 workers.dev，实际 %q", res.Host)
+	if strings.Contains(res.Host, "workers.dev") {
+		t.Errorf("Workers 模式不应回落到 workers.dev，实际 %q", res.Host)
 	}
-	if !strings.Contains(res.Source, "workers.dev") {
-		t.Errorf("来源说明应写明是兜底，实际 %q", res.Source)
+	if res.State != "unbound" {
+		t.Errorf("状态应为 unbound，实际 %q", res.State)
+	}
+	if res.Warning == "" {
+		t.Error("未绑定时必须给出提示")
 	}
 }
 
@@ -190,6 +226,58 @@ func TestResolveControlHostPrefersCustomDomain(t *testing.T) {
 	}
 	if !strings.Contains(res.Source, "自定义域名") {
 		t.Errorf("来源应写明自定义域名，实际 %q", res.Source)
+	}
+}
+
+// /domains 明确 active 的自定义域名优先于项目详情里的旧域名。
+func TestResolveControlHostUsesActiveDomainsEndpoint(t *testing.T) {
+	fake := &nodeHostFake{
+		pagesDomains: map[string][]string{"cpmanager": {"cpmanager.pages.dev"}},
+		pagesDomainRecords: map[string][]map[string]any{
+			"cpmanager": {{"name": "cp.example.com", "status": "active"}},
+		},
+	}
+	srv := httptest.NewServer(fake.handler(t))
+	defer srv.Close()
+
+	s, _ := newTestServer(t)
+	s.SetCFAPIBase(srv.URL)
+
+	m := &deploy.Manifest{ControlProject: "cpmanager", ControlSubdomain: "cpmanager.pages.dev"}
+	res := s.resolveControlHost(context.Background(), s.newCFClient("tok"), "acc1", m)
+	if res.Host != "cp.example.com" {
+		t.Errorf("应优先使用 /domains 里 active 的自定义域名，实际 %q", res.Host)
+	}
+	if !strings.Contains(res.Source, "自定义域名") {
+		t.Errorf("来源应写明自定义域名，实际 %q", res.Source)
+	}
+}
+
+// initializing / 空状态都不能当成已生效：只回落 pages.dev 并说明还在生效中。
+func TestResolveControlHostPendingIsNotEffective(t *testing.T) {
+	for _, status := range []string{"initializing", "pending", ""} {
+		t.Run("status="+status, func(t *testing.T) {
+			fake := &nodeHostFake{
+				pagesDomains: map[string][]string{"cpmanager": {"cpmanager.pages.dev"}},
+				pagesDomainRecords: map[string][]map[string]any{
+					"cpmanager": {{"name": "cp.example.com", "status": status}},
+				},
+			}
+			srv := httptest.NewServer(fake.handler(t))
+			defer srv.Close()
+
+			s, _ := newTestServer(t)
+			s.SetCFAPIBase(srv.URL)
+
+			m := &deploy.Manifest{ControlProject: "cpmanager", ControlSubdomain: "cpmanager.pages.dev"}
+			res := s.resolveControlHost(context.Background(), s.newCFClient("tok"), "acc1", m)
+			if res.Host != "cpmanager.pages.dev" {
+				t.Errorf("未生效时只能回落 pages.dev，实际 %q", res.Host)
+			}
+			if !strings.Contains(res.Warning, "cp.example.com") || !strings.Contains(res.Warning, "生效中") {
+				t.Errorf("必须说明自定义域名仍在生效中，实际 warning=%q", res.Warning)
+			}
+		})
 	}
 }
 

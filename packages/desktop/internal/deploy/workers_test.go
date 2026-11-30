@@ -41,6 +41,12 @@ func TestWorkersPermHintNotEmpty(t *testing.T) {
 	if workersPermHint.scripts == "" {
 		t.Fatal("scripts 的权限提示为空")
 	}
+	if workersPermHint.domains == "" {
+		t.Fatal("domains 的权限提示为空")
+	}
+	if workersPermHint.zone == "" {
+		t.Fatal("zone 的权限提示为空")
+	}
 }
 
 // TestWorkersDevHost 覆盖生产域名的拼装。
@@ -62,18 +68,28 @@ func TestWorkersDevHost(t *testing.T) {
 	}
 }
 
-// TestResolveNodeHost 覆盖节点域名选择。
+// TestNormalizeDataHost 覆盖节点域名校验。
 //
-// 用户填了就写进 DATA_HOST（订阅用它）；留空才退回 workers.dev。
-func TestResolveNodeHost(t *testing.T) {
-	cases := []struct{ dataHost, devHost, want string }{
-		{"w1.example.com", "abc.wxgo8609.workers.dev", "w1.example.com"},
-		{"", "abc.wxgo8609.workers.dev", "abc.wxgo8609.workers.dev"},
-		{"   ", "abc.workers.dev", "abc.workers.dev"},
+// 现在工具会真实绑定域名，错误输入必须在写任何资源前就拒绝。
+func TestNormalizeDataHost(t *testing.T) {
+	okCases := []struct{ in, want string }{
+		{"W1.Example.COM", "w1.example.com"},
+		{" w1.example.com ", "w1.example.com"},
+		{"", ""},
 	}
-	for _, c := range cases {
-		if got := resolveNodeHost(c.dataHost, c.devHost); got != c.want {
-			t.Fatalf("resolveNodeHost(%q,%q) = %q, want %q", c.dataHost, c.devHost, got, c.want)
+	for _, c := range okCases {
+		got, err := NormalizeDataHost(c.in)
+		if err != nil || got != c.want {
+			t.Fatalf("NormalizeDataHost(%q) = %q, %v；want %q", c.in, got, err, c.want)
+		}
+	}
+	bad := []string{
+		"https://w1.example.com", "w1.example.com/path", "w1.example.com:443",
+		"*.example.com", "1.2.3.4", "localhost", "bad_host.example.com",
+	}
+	for _, in := range bad {
+		if _, err := NormalizeDataHost(in); err == nil {
+			t.Errorf("NormalizeDataHost(%q) 应报错", in)
 		}
 	}
 }

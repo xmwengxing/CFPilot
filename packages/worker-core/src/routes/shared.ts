@@ -87,6 +87,9 @@ export function resolveFormat(value: string | null): SubFormat {
       return 'singbox'
     case 'v2ray':
       return 'v2ray'
+    case 'surge':
+    case 'surge-config':
+      return 'surge'
     case 'base64':
       return 'base64'
     default:
@@ -161,13 +164,15 @@ export function resolveFormatByUserAgent(userAgent: string | null): SubFormat | 
   }
   // sing-box / v2rayN 的 sing-box 模式
   if (ua.includes('sing-box') || ua.includes('singbox')) return 'singbox'
+  // Surge 要的是完整 profile（[Proxy] / [Proxy Group] / [Rule]），
+  // 直接给 Base64 分享链接集合会导入失败；必须优先于下面的通用分支。
+  if (ua.includes('surge')) return 'surge'
   // 传统分享链接订阅
   if (
     ua.includes('v2ray') ||
     ua.includes('v2rayng') ||
     ua.includes('shadowrocket') ||
     ua.includes('nekobox') ||
-    ua.includes('surge') ||
     ua.includes('loon') ||
     ua.includes('quantumult')
   ) {

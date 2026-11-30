@@ -8,6 +8,7 @@
  *   - Clash Verge / Clash / mihomo → `clash-verge/…`、`ClashforWindows/…`
  *   - sing-box → `sing-box/…`
  *   - v2rayN / Shadowrocket 等 → `v2rayNG/…`
+ *   - Surge → `Surge/…`（需要完整 profile，不是 Base64）
  *
  * 只认 URL 参数的话，Clash Verge 导入拿到的是 base64 分享链接集合，
  * 按 YAML 解析必然失败 —— 表现为「浏览器里能读到 YAML 文本，
@@ -38,9 +39,14 @@ describe('订阅格式：按 User-Agent 识别', () => {
   })
 
   it('传统分享链接客户端识别为 base64', () => {
-    for (const ua of ['v2rayNG/1.8.5', 'Shadowrocket/1993 CFNetwork', 'NekoBox/1.0', 'Surge/2726']) {
+    for (const ua of ['v2rayNG/1.8.5', 'Shadowrocket/1993 CFNetwork', 'NekoBox/1.0']) {
       expect(resolveFormatByUserAgent(ua), ua).toBe('base64')
     }
+  })
+
+  it('Surge 识别为完整 profile', () => {
+    expect(resolveFormatByUserAgent('Surge/2726')).toBe('surge')
+    expect(resolveFormatByUserAgent('Surge iOS/6.0.0')).toBe('surge')
   })
 
   it('无法识别时返回 null（不猜）', () => {
@@ -57,6 +63,8 @@ describe('订阅格式：按 User-Agent 识别', () => {
     expect(resolveFormat('sing-box')).toBe('singbox')
     expect(resolveFormat('json')).toBe('singbox')
     expect(resolveFormat('v2ray')).toBe('v2ray')
+    expect(resolveFormat('surge')).toBe('surge')
+    expect(resolveFormat('surge-config')).toBe('surge')
     expect(resolveFormat('base64')).toBe('base64')
     expect(resolveFormat(null)).toBe('base64')
     expect(resolveFormat('乱写')).toBe('base64')

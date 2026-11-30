@@ -2047,6 +2047,99 @@ export function renderSingbox(ctx: RenderContext): string {
   return JSON.stringify(config, null, 2)
 }
 
+/** Surge profile 里的节点名不能含逗号 / 等号 / 注释符，否则整行声明会被截断。 */
+function safeSurgeName(raw: string, used: Set<string>): string {
+  // Surge 支持行内注释：` #` / ` ;` / ` //` 会把名字后面的声明整段吃掉，
+  // 而 CFPilot 的节点名自带 `#1`，必须全部清掉。
+  let name = raw.replace(/[#,;=\r\n]+|\/\//g, ' ').replace(/\s+/g, ' ').trim() || 'node'
+  if (name.length > 64) name = name.slice(0, 64).trim()
+  let candidate = name
+  let suffix = 2
+  while (used.has(candidate.toLowerCase())) {
+    candidate = `${name} (${suffix++})`
+  }
+  used.add(candidate.toLowerCase())
+  return candidate
+}
+
+/** 生成单条 Surge [Proxy] 声明（仅 VLESS-WS / Trojan-WS）。 */
+function surgeProxy(
+  name: string,
+  variant: SubVariant,
+  entry: NodeEntry,
+  port: number,
+  ctx: RenderContext
+): string {
+  // Surge 的 hostname 不接受 IPv6 方括号（官方校验器报 hostname invalid）。
+  const host = entry.ip.replace(/^\[|\]$/g, '')
+  const rawPath = variant === 'trojan' ? ctx.config.trojanPath : ctx.config.wsPath
+  const path = rawPath && rawPath.startsWith('/') ? rawPath : `/${rawPath || ''}`
+  const ws = `ws=true, ws-path=${path}` +
+    (ctx.domain ? `, sni=${ctx.domain}, ws-headers=Host:${ctx.domain}` : '')
+  // Trojan 始终走 TLS，不需要 tls=true；sni 才是证书校验名。
+  return variant === 'trojan'
+    ? `${name} = trojan, ${host}, ${port}, password=${ctx.config.trojanPassword}, ${ws}`
+    : `${name} = vless, ${host}, ${port}, username=${ctx.config.uuid}, ${ws}, tls=true`
+}
+
+/**
+ * 生成 Surge 完整 profile。
+ *
+ * Surge 不认 Base64 订阅列表，只认 `[Proxy]` / `[Proxy Group]` / `[Rule]`
+ * 组成的配置文本；用 `?target=surge` 或 Surge 的 UA 触发本渲染器。
+ */
+export function renderSurge(ctx: RenderContext): string {
+  // 只下发 WS 形态：XHTTP 并非所有 Surge 版本都稳定支持，先保证 profile 能导入。
+  const variants = resolveSubVariants(ctx.config.subVariants, ctx.config, WS_ONLY_VARIANTS)
+  const used = new Set<string>()
+  const proxies: string[] = []
+  const names: string[] = []
+
+  for (const group of resolveGroups(ctx)) {
+    group.entries.forEach((entry, index) => {
+      for (const port of portsForEntry(entry, ctx)) {
+        const base = nodeLabel(entry, 'vless', index, group.name)
+        const portSuffix = ctx.ports.length > 1 ? `:${port}` : ''
+        for (const variant of variants) {
+          const protocolSuffix = variant === 'trojan' ? ' Trojan' : ' WS'
+          const name = safeSurgeName(`${base}${portSuffix}${protocolSuffix}`, used)
+          names.push(name)
+          proxies.push(surgeProxy(name, variant, entry, port, ctx))
+        }
+      }
+    })
+  }
+
+  const groups: string[] = []
+  if (names.length > 0) {
+    groups.push(`CFPilot Auto = url-test, ${names.join(', ')}, interval=300, tolerance=50`)
+    groups.push(`CFPilot = select, CFPilot Auto, ${names.join(', ')}`)
+  } else {
+    groups.push('CFPilot = select, DIRECT')
+  }
+
+  return [
+    '[General]',
+    'loglevel = notify',
+    'dns-server = 223.5.5.5, 119.29.29.29',
+    '',
+    '[Proxy]',
+    ...proxies,
+    '',
+    '[Proxy Group]',
+    ...groups,
+    '',
+    '[Rule]',
+    'IP-CIDR,10.0.0.0/8,DIRECT,no-resolve',
+    'IP-CIDR,172.16.0.0/12,DIRECT,no-resolve',
+    'IP-CIDR,192.168.0.0/16,DIRECT,no-resolve',
+    'IP-CIDR,127.0.0.0/8,DIRECT,no-resolve',
+    'GEOIP,CN,DIRECT',
+    'FINAL,CFPilot',
+    '',
+  ].join('\n')
+}
+
 /** 生成 Base64 订阅（v2ray 分享链接集合） */
 export function renderBase64(ctx: RenderContext): string {
   const links: string[] = []
@@ -2085,6 +2178,12 @@ export function renderSubscription(format: SubFormat, ctx: RenderContext): Rende
       return {
         body: renderSingbox(ctx),
         contentType: 'application/json; charset=utf-8',
+        fileName: name,
+      }
+    case 'surge':
+      return {
+        body: renderSurge(ctx),
+        contentType: 'text/plain; charset=utf-8',
         fileName: name,
       }
     case 'v2ray':

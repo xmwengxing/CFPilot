@@ -377,7 +377,7 @@
         <div class="step-card">
           <span class="step-num">3</span>
           <h4>导入客户端订阅</h4>
-          <p>前往「订阅中心」复制自适应链接（支持 V2Ray / Clash Mihomo / Sing-box），粘贴至客户端即可使用。</p>
+          <p>前往「订阅中心」复制自适应链接（支持 V2Ray / Clash Mihomo / Sing-box / Surge），粘贴至客户端即可使用。</p>
         </div>
       </div>
     </div>
@@ -554,9 +554,13 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
         <label>Clash / Mihomo 专用订阅（YAML 格式，自动按节点来源分组）</label>
         <div class="row nowrap"><input class="mono" id="subClash" readonly /><button class="ghost" data-copy="subClash">复制链接</button></div>
       </div>
-      <div class="field" style="margin-bottom:0">
+      <div class="field">
         <label>Sing-box 专用订阅（JSON 1.12+ 规范，自动按节点来源分组）</label>
         <div class="row nowrap"><input class="mono" id="subSingbox" readonly /><button class="ghost" data-copy="subSingbox">复制链接</button></div>
+      </div>
+      <div class="field" style="margin-bottom:0">
+        <label>Surge 专用订阅（完整 Profile，VLESS 需 Surge iOS 6.0.0+ / Mac 6.12.0+）</label>
+        <div class="row nowrap"><input class="mono" id="subSurge" readonly /><button class="ghost" data-copy="subSurge">复制链接</button></div>
       </div>
     </div>
 
@@ -1475,6 +1479,7 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
       $('subBase64').value = pending;
       $('subClash').value = pending;
       $('subSingbox').value = pending;
+      $('subSurge').value = pending;
       return;
     }
     var ident = signedMode ? token : uuid;
@@ -1484,15 +1489,17 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
       $('subBase64').value = hint;
       $('subClash').value = hint;
       $('subSingbox').value = hint;
+      $('subSurge').value = hint;
       return;
     }
     var base = location.origin + '/sub/' + encodeURIComponent(ident);
     // 自适应地址：不带 target 参数，由服务端按 User-Agent 判定格式
-    // （见 worker-core 的 resolveFormatByUserAgent：Clash→YAML、Sing-box→JSON、其余→Base64）
+    // （见 worker-core 的 resolveFormatByUserAgent：Clash→YAML、Sing-box→JSON、Surge→Profile、其余→Base64）
     $('subAdaptive').value = base;
     $('subBase64').value = base + '?target=base64';
     $('subClash').value = base + '?target=clash';
     $('subSingbox').value = base + '?target=singbox';
+    $('subSurge').value = base + '?target=surge';
   }
 
   // === [Module 5: Event Listeners & User Actions] ===

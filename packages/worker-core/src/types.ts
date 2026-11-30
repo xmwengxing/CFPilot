@@ -404,4 +404,4 @@ export interface NodeEntry {
 export type NodeSource = 'local' | 'add' | 'official' | 'domain' | 'addapi' | 'addcsv'
 
 /** 订阅输出格式 */
-export type SubFormat = 'base64' | 'clash' | 'singbox' | 'v2ray'
+export type SubFormat = 'base64' | 'clash' | 'singbox' | 'v2ray' | 'surge'

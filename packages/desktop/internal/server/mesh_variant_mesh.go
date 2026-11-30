@@ -244,7 +244,7 @@ func (s *Server) handleMeshIdentity(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleMeshInviteBuild 兼容旧入口：把邀请生成转给 meshd 的会话账本。
-// 旧实现允许 ttl=0（永久链接）且不登记会话，测试版不再保留这种行为。
+// ttl=0 显式表示永久链接；不传 ttl 仍用默认 2 小时。
 func (s *Server) handleMeshInviteBuild(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "仅支持 POST"})
@@ -257,11 +257,11 @@ func (s *Server) handleMeshInviteBuild(w http.ResponseWriter, r *http.Request) {
 	}
 	ttl := int64(mesh.InviteDefaultTTL)
 	if raw := r.URL.Query().Get("ttl"); raw != "" {
-		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed >= 0 {
 			ttl = parsed
 		}
 	}
-	if ttl < mesh.InviteMinTTL {
+	if ttl > 0 && ttl < mesh.InviteMinTTL {
 		ttl = mesh.InviteMinTTL
 	}
 	if ttl > mesh.InviteMaxTTL {
@@ -328,6 +328,7 @@ func (s *Server) handleMeshInviteParse(w http.ResponseWriter, r *http.Request) {
 		"relayDomain":          p.RelayDomain,
 		"relayRoom":            p.RelayRoom,
 		"relayConnectIp":       p.RelayConnectIP,
+		"relayServers":         p.RelayServers,
 		"warning":              mesh.SensitiveWarning(),
 	})
 }

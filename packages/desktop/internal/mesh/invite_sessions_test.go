@@ -69,6 +69,49 @@ func TestInviteStoreTracksGuestsAndBlocks(t *testing.T) {
 	}
 }
 
+func TestInviteStorePermanentSurvivesExpiryAndPrune(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	store, err := NewInviteStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.now = func() time.Time { return now }
+	payload := InvitePayload{Network: "n", PSK: "s", NodeID: "0100000000000001", VirtualIP: "10.97.0.1"}
+	session, uri, err := store.Create(payload, 0, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session.ExpiresAtMS != 0 {
+		t.Fatalf("永久会话不应有到期时间: %+v", session)
+	}
+	parsed, err := ParseInvite(uri)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Exp != 0 {
+		t.Fatalf("永久链接 exp = %d，期望 0", parsed.Exp)
+	}
+	now = now.Add(365 * 24 * time.Hour)
+	peers := []Peer{{NodeID: "0200000000000002", Online: true}}
+	sessions := store.Attribute("n", peers)
+	if len(sessions) != 1 || len(sessions[0].Guests) != 1 {
+		t.Fatalf("永久会话一年后仍应吸收设备: %+v", sessions)
+	}
+	// 新会话触发 prune，永久会话不能被「过期 30 天清理」删掉。
+	if _, _, err := store.Create(InvitePayload{Network: "n", PSK: "s", NodeID: "0300000000000003"}, 3600, nil); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, got := range store.List("n") {
+		if got.ID == session.ID {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("永久邀请会话被 prune 删除")
+	}
+}
+
 func TestInviteStoreExpiresAndRevokes(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	store, err := NewInviteStore(t.TempDir())

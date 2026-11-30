@@ -20,6 +20,18 @@ describe('恢复组网档案', () => {
       meshInviteInput: '',
     })
   })
+
+  it('从后端 relayServers 数组恢复服务器中继输入框', () => {
+    expect(meshProfileFormValues({
+      networkName: 'home',
+      relayServers: [{ nodeId: '0100000000000002', addr: '203.0.113.10:51830', token: 'secret', blind: true }],
+    })).toMatchObject({
+      meshRelayServerId: '0100000000000002',
+      meshRelayServerAddr: '203.0.113.10:51830',
+      meshRelayServerToken: 'secret',
+      meshRelayServerMode: 'blind',
+    })
+  })
 })
 
 describe('应用组网邀请', () => {
@@ -37,9 +49,26 @@ describe('应用组网邀请', () => {
       meshRelayDomain: 'relay.example.test',
       meshRelayRoom: 'ab12cd34',
       meshRelayConnectIp: '',
+      meshRelayServerId: '',
+      meshRelayServerAddr: '',
+      meshRelayServerToken: '',
+      meshRelayServerMode: 'token',
       meshMonitorEndpoint: '',
       meshMonitorToken: '',
       meshMonitorInterval: '',
+    })
+  })
+
+  it('自动带入发起方的专用中继（云服务器）', () => {
+    expect(meshInviteFormValues({
+      network: 'office',
+      psk: 'test-key',
+      relayServers: [{ nodeId: '0100000000000002', addr: '203.0.113.10:51830', token: 'secret', blind: false }],
+    })).toMatchObject({
+      meshRelayServerId: '0100000000000002',
+      meshRelayServerAddr: '203.0.113.10:51830',
+      meshRelayServerToken: 'secret',
+      meshRelayServerMode: 'token',
     })
   })
 

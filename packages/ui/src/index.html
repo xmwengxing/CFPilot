@@ -1671,6 +1671,41 @@
     .mesh-config-card { padding: 12px 0 0; }
     .mesh-config-card .pair { margin-top: 0; }
     .mesh-config-card textarea { width: 100%; }
+    .mesh-info-modal { width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 32px); }
+    .mesh-info-modal .modal-body { padding: 4px 20px 18px; }
+    .mesh-info-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+      gap: 8px; margin: 12px 0;
+    }
+    .mesh-info-grid > div {
+      min-width: 0; padding: 9px 11px; border-radius: 8px;
+      background: var(--bg-elevated, rgba(148, 163, 184, .06));
+      border: 1px solid var(--border);
+    }
+    .mesh-info-grid span { display: block; font-size: 11.5px; color: var(--text-muted); }
+    .mesh-info-grid b {
+      display: block; margin-top: 3px; font-size: 12.5px; color: var(--text-main);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      overflow-wrap: anywhere;
+    }
+    .mesh-info-warn {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      margin: 10px 0 14px; padding: 10px 12px; border-radius: 8px;
+      border: 1px solid rgba(245, 158, 11, .38);
+      background: rgba(245, 158, 11, .08);
+    }
+    .mesh-info-warn[hidden] { display: none; }
+    .mesh-info-warn b { display: block; font-size: 12.5px; color: var(--text-main); }
+    .mesh-info-warn span { display: block; margin-top: 3px; font-size: 11.5px; line-height: 1.6; color: var(--text-muted); }
+    .mesh-info-warn .btn { flex: 0 0 auto; }
+    .mesh-info-manual { padding-top: 12px; border-top: 1px solid var(--border); }
+    .mesh-info-manual-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .mesh-info-manual-head b { font-size: 12.5px; color: var(--text-main); }
+    #meshInfoManual {
+      width: 100%; margin-top: 8px; resize: vertical; min-height: 130px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 11.5px; line-height: 1.65;
+    }
     @media (max-width: 980px) {
       .mesh-statusbar { flex-direction: column; align-items: stretch; gap: 10px; position: static; }
       .mesh-status-actions { justify-content: flex-start; }
@@ -2418,6 +2453,7 @@
                   </div>
                   <select id="meshProfileSelect" aria-label="当前网络"><option value="">— 未选择网络 —</option></select>
                   <div class="mesh-current-actions">
+                    <button class="btn btn-ghost" id="btnMeshInfo">网络信息</button>
                     <button class="btn btn-ghost" id="btnMeshProfileEdit">编辑参数</button>
                     <button class="btn btn-ghost" id="btnMeshProfileDelete">删除网络</button>
                   </div>
@@ -2452,13 +2488,14 @@
                     <h2>邀请设备</h2>
                     <span class="topo-pill ghost" id="meshInviteBadge">0 台加入</span>
                   </div>
-                  <p class="desc">链接到期即失效。把链接发给新设备，对方粘贴后加入当前网络。</p>
+                  <p class="desc">新设备不用填写网络名或密钥：把链接发过去，对方在「使用邀请」粘贴即可。永久链接没有到期时间，泄露后只能更换网络密钥。</p>
                   <div class="pair">
                     <label for="meshInviteTtl">链接有效期</label>
                     <select id="meshInviteTtl">
                       <option value="1">1 小时</option>
                       <option value="2" selected>2 小时</option>
                       <option value="24">24 小时</option>
+                      <option value="0">永久有效</option>
                     </select>
                   </div>
                   <button class="btn btn-primary mesh-wide-btn" id="btnMeshMakeInvite">生成邀请链接</button>
@@ -2469,7 +2506,7 @@
                   <div class="btn-row" style="margin-top:8px">
                     <button class="btn btn-ghost" id="btnMeshCopyInvite">复制链接</button>
                   </div>
-                  <p class="tip" id="meshInviteWarning">邀请链接含网络密钥与可选监测令牌，只发给你信任的设备。</p>
+                  <p class="tip" id="meshInviteWarning">邀请链接含网络密钥、中继令牌与可选监测令牌，只发给你信任的设备；永久链接泄露后只能更换网络密钥。</p>
                   <div id="meshInviteSessions" class="mesh-invite-list"></div>
                 </div>
               </aside>
@@ -2485,7 +2522,7 @@
               </div>
               <div class="modal-body">
                 <div class="mesh-config-card" id="meshConfigCard">
-                  <p class="desc">网络参数、连接与打洞、服务器中继、监测与手动对端。保存后下次启动生效。</p>
+                  <p class="desc">网络参数、连接与打洞、服务器中继、监测与手动对端。组网运行时保存会自动重启生效；未运行时下次启动生效。</p>
                   <div class="dim" style="margin:4px 0 8px;font-weight:600">网络参数</div>
                   <div class="pair-grid">
                 <div class="pair"><label for="meshNodeId" class="has-tip" data-tip="【自动生成】本机在网络里的身份证，16 位十六进制，由本地身份密钥派生，无需填写。各节点天然不同；字典序小的作为握手发起方。若克隆了配置导致 ID 冲突，软件会自动重新生成。">本节点 ID（自动生成）ⓘ</label><input type="text" id="meshNodeId" readonly style="opacity:.75;cursor:default" placeholder="启动后自动生成" /></div>
@@ -2495,6 +2532,10 @@
                 <div class="pair"><label for="meshRelayDomain" class="has-tip" data-tip="【强烈建议】WSS 盲中继域名。&#10;⚠️ 留空时不会打洞：打洞信令只经已建立的中继链路发送，没有中继就只能靠邀请里的地址本身可达来直连，跨 NAT 的两个网络必然连不上。&#10;先在「部署」页部署盲中继，再点「填入组网配置」自动带入。&#10;示例：relay.example.com">盲中继域名 ⓘ</label><input type="text" id="meshRelayDomain" placeholder="部署盲中继后自动填入" /></div>
                 <input type="hidden" id="meshRelayRoom" />
               </div>
+                  <p class="tip" id="meshRelayGateHint" style="margin-top:8px;line-height:1.8">
+                    跨网络组网至少要配置一种中继：上方「盲中继域名」，或下方「服务器中继」。
+                    两种都不填时只能同一局域网 / 公网可达直连，跨 NAT 无法握手。
+                  </p>
 
                   <div class="dim" style="margin:18px 0 8px;font-weight:600">连接与打洞</div>
                   <div class="pair-grid">
@@ -2585,8 +2626,54 @@
                 </div>
               </div>
               <div class="modal-foot">
-                <span class="tip" style="margin:0">保存后下次启动生效。</span>
+                <span class="tip" style="margin:0" id="meshSaveHint">保存后立即重启当前网络生效；网络未启动时下次启动生效。</span>
                 <button class="btn btn-primary" id="btnMeshSave">保存参数</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="modal-mask" id="meshInfoModal" hidden>
+            <div class="modal mesh-info-modal" role="dialog" aria-modal="true" aria-labelledby="meshInfoTitle">
+              <div class="modal-head">
+                <b id="meshInfoTitle">当前网络信息</b>
+                <span class="spacer"></span>
+                <button class="btn btn-ghost" id="btnMeshInfoClose">关闭</button>
+              </div>
+              <div class="modal-body">
+                <p class="desc" style="margin-top:2px">
+                  其他设备不需要填写网络名、密钥或节点 ID。点下方「生成邀请链接」，
+                  让对方在「使用邀请」里粘贴即可加入。下面的参数仅供核对或邀请链接不可用时手动填写。
+                </p>
+                <div class="mesh-info-grid">
+                  <div><span>状态</span><b id="meshInfoStatus">—</b></div>
+                  <div><span>网络名称</span><b id="meshInfoNetwork">—</b></div>
+                  <div><span>本机虚拟 IP</span><b id="meshInfoVip">—</b></div>
+                  <div><span>本机节点 ID</span><b id="meshInfoNode">—</b></div>
+                  <div><span>中继方式</span><b id="meshInfoRelay">—</b></div>
+                  <div><span>UDP 监听</span><b id="meshInfoListen">—</b></div>
+                </div>
+                <div class="mesh-info-warn" id="meshInfoRelayWarn" hidden>
+                  <div>
+                    <b>未配置中继：跨 NAT 的设备大概率连不上</b>
+                    <span>盲中继域名和服务器中继至少填一种。只有同一局域网或双方都有公网可达地址时，才可以仅直连。</span>
+                  </div>
+                  <button class="btn btn-ghost" id="btnMeshInfoConfigureRelay">去配置</button>
+                </div>
+                <div class="mesh-info-manual">
+                  <div class="mesh-info-manual-head">
+                    <b>手动配置信息（只读）</b>
+                    <button class="btn btn-ghost mesh-mini-btn" id="btnMeshInfoReveal">显示密钥</button>
+                  </div>
+                  <textarea id="meshInfoManual" readonly rows="7" spellcheck="false"></textarea>
+                  <div class="btn-row" style="margin-top:8px">
+                    <button class="btn btn-ghost" id="btnMeshInfoCopy">复制参数（含密钥）</button>
+                    <span class="tip" style="margin:0">含网络密钥与中继令牌，只发给信任的设备。</span>
+                  </div>
+                </div>
+              </div>
+              <div class="modal-foot">
+                <span class="tip" style="margin:0">邀请链接已经包含新设备所需的全部参数。</span>
+                <button class="btn btn-primary" id="btnMeshInfoInvite">生成邀请链接</button>
               </div>
             </div>
           </div>

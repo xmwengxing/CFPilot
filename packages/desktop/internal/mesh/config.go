@@ -17,15 +17,15 @@ import (
 //   - VirtualIP / MTU → TUN 设备
 //   - Peers → 静态对端（seed）：NodeID + UDP 地址 + X25519 静态公钥
 type Config struct {
-	NodeID      NodeID
-	NetworkName string
-	PSK         string
+	NodeID      NodeID `json:"nodeId"`
+	NetworkName string `json:"networkName"`
+	PSK         string `json:"psk"`
 	// TunnelPrivate 是 X25519 隧道静态私钥（32 字节原始字节）；留空则随机生成
-	TunnelPrivate []byte
+	TunnelPrivate []byte `json:"tunnelPrivate,omitempty"`
 	// IdentitySeed 是 Ed25519 身份私钥种子（32 字节原始字节），用于描述符签名。
 	// 由面板从本地身份传入；留空则用 TunnelPrivate 派生（兼容旧配置/CLI）。
-	IdentitySeed []byte
-	Listen       string // UDP 监听，如 "0.0.0.0:51820"
+	IdentitySeed []byte `json:"identitySeed,omitempty"`
+	Listen       string `json:"listen,omitempty"` // UDP 监听，如 "0.0.0.0:51820"
 	// DisableListenDual 关闭双栈监听（默认 false = 开启）。
 	//
 	// 具体行为：`Listen` 是未指定地址（0.0.0.0 / :: / 空）时优先绑 `[::]:port`
@@ -35,33 +35,33 @@ type Config struct {
 	// 置 true 且 `Listen` 是 IPv4 通配（0.0.0.0 / 空）时**显式绑 udp4** —— 不能只
 	// 跳过双栈监听就交给 "udp"：Go 对通配地址一律给 AF_INET6 双栈 socket，
 	// 那样开关等于没写（真机实测 `Listen=0.0.0.0:51820` 仍绑 `[::]:51820`）。
-	DisableListenDual bool
+	DisableListenDual bool `json:"disableListenDual"`
 	// PublicAddr 是手工声明的外网地址（`ip:port`），用于路由器端口映射 / DMZ /
 	// 公网 IPv6 这类「STUN 看不准但确实可达」的场景。填了就按**固定端口**
 	// 注入候选并排在候选表最前（不按偏移展开、不参与端口校准）。
 	// 留空 = 完全按 STUN/网卡推导。
-	PublicAddr string
-	VirtualIP  string // 本节点虚拟 IP，如 "10.93.0.1"
-	MTU        int    // TUN MTU，默认 1400
-	Peers      []PeerConfig
+	PublicAddr string       `json:"publicAddr,omitempty"`
+	VirtualIP  string       `json:"virtualIp"`     // 本节点虚拟 IP，如 "10.93.0.1"
+	MTU        int          `json:"mtu,omitempty"` // TUN MTU，默认 1400
+	Peers      []PeerConfig `json:"peers,omitempty"`
 	// BlockedPeers 是已断开/拉黑的节点；启动时从 meshd 的邀请账本注入。
 	// 只用于本机过滤，不影响其它节点对该设备的转发。
-	BlockedPeers []NodeID
+	BlockedPeers []NodeID `json:"blockedPeers,omitempty"`
 	// Verbose 打开关键节点日志（通过 log.Printf 输出）。
-	Verbose bool
+	Verbose bool `json:"verbose"`
 	// RelayDomain / RelayRoom 是盲中继 WSS 地址（降级目标）；留空则禁用降级。
-	RelayDomain string // 如 relay.example.com
-	RelayRoom   string // 8-64 位小写 hex（房间名）
+	RelayDomain string `json:"relayDomain,omitempty"` // 如 relay.example.com
+	RelayRoom   string `json:"relayRoom,omitempty"`   // 8-64 位小写 hex（房间名）
 	// RelayConnectIP 是 WSS 盲中继的**优选入口 IP**（可选）。
 	// 填了就连这个 IP，TLS SNI / HTTP Host 仍是 RelayDomain ——
 	// 用来避开被污染的域名解析、或换到延迟更低的 Cloudflare 边缘 IP。
 	// 留空 = 按域名解析（行为与之前一致）。
-	RelayConnectIP string
+	RelayConnectIP string `json:"relayConnectIp,omitempty"`
 	// EnableDegrade 打开 UDP→WSS 降级 / WSS→UDP 回切控制器。
-	EnableDegrade bool
+	EnableDegrade bool `json:"enableDegrade"`
 	// DisablePunch 关闭打洞升级（默认 false=启用）。
 	// 只在「会话经中继建立」时尝试：直连本来可用就不会触发。
-	DisablePunch bool
+	DisablePunch bool `json:"disablePunch"`
 
 	// ---- 专用服务器中继（兜底，对齐 MobiHop [[relays]] + mobihop-relay）----
 	//
@@ -69,52 +69,57 @@ type Config struct {
 	// mobihop-relay），节点启动后向它注册并维持心跳，直连不可达时经它转发密文。
 	// 注册只上传 BLAKE3(token) 摘要，令牌原文不落盘、不进日志。
 	// 留空/条目不完整则不启用。
-	RelayServers []RelayServerConfig
+	RelayServers []RelayServerConfig `json:"relayServers,omitempty"`
 	// TunName 是 TUN 设备名（多节点同机时必须不同）；留空 = cfpilot0。
-	TunName string
+	TunName string `json:"tunName,omitempty"`
 
 	// ---- 云监测台上报（对齐 MobiHop node/monitor.rs）----
 	//
 	// 仅在 MonitoringEndpoint + MonitoringToken 都非空时启用；留空=完全不上报。
 	// 每 MonitoringIntervalMS 周期 POST <endpoint>/heartbeat（默认 30s，最低 5s），
 	// 失败只记日志、绝不阻断组网；令牌不进日志。
-	MonitoringEndpoint string
-	MonitoringToken    string
+	MonitoringEndpoint string `json:"monitoringEndpoint,omitempty"`
+	MonitoringToken    string `json:"monitoringToken,omitempty"`
 	// MonitoringIntervalMS 上报间隔（毫秒）；<=0 用默认 30000，低于 5000 按 5000。
-	MonitoringIntervalMS int64
+	MonitoringIntervalMS int64 `json:"monitoringIntervalMs,omitempty"`
 	// MonitoringAlias 监测台显示名；留空用主机名。
-	MonitoringAlias string
+	MonitoringAlias string `json:"monitoringAlias,omitempty"`
 	// ClientVersion 上报给监测台的客户端版本；留空由 meshd/移动端填。
-	ClientVersion string
+	ClientVersion string `json:"clientVersion,omitempty"`
 
 	// ---- 跨 NAT：STUN 探测（对齐 MobiHop stun.rs）----
 	// StunServers 是公共 STUN 服务器池（host:port）。nil = 用默认四家；
 	// **显式空数组 = 关闭主动探测**（与 MobiHop 语义一致）。
-	StunServers []string
+	//
+	// 注意：这里不能加 omitempty —— 否则 [] 会被当成 nil，重新解码后又启用默认 STUN。
+	StunServers []string `json:"stunServers"`
 	// StunProbeTimeoutMS 单轮探测超时（毫秒，默认 1500，范围 100..30000）。
-	StunProbeTimeoutMS int64
+	StunProbeTimeoutMS int64 `json:"stunProbeTimeoutMs,omitempty"`
 
 	// ---- 跨 NAT：路由器端口映射（UPnP IGD / NAT-PMP / PCP，W4）----
 	//
 	// EnablePortMap 打开「把本机 UDP 监听端口映射到公网」，让 NAT 后的对端能直连。
 	// 默认关闭：会主动向路由器发 SSDP / SOAP / NAT-PMP 请求，部分网关会告警；
 	// 映射失败只记计数，不影响打洞与中继（它们才是主通路）。
-	EnablePortMap bool
+	EnablePortMap bool `json:"enablePortMap"`
 	// PortMapGateway 手工指定网关（NAT-PMP / PCP 用），如 "192.168.1.1"。
 	// 留空 = 由 NAT-PMP 探测各本机网段的 .1 / .254 自动发现。
-	PortMapGateway string
+	PortMapGateway string `json:"portMapGateway,omitempty"`
+}
+
+// RelayServerConfig 是一台专用中继服务器的接入参数（对齐 MobiHop [[relays]]）。
+type RelayServerConfig struct {
+	NodeID string `json:"nodeId"`          // 中继节点 ID（16 hex）
+	Addr   string `json:"addr"`            // 中继 UDP 地址，如 203.0.113.10:51830
+	Token  string `json:"token,omitempty"` // 准入令牌（只用于计算 BLAKE3 摘要，不写日志/不落盘）
+	// Blind 表示这是**零知识公共盲中继**（`mobihop-relay --relay-only`）：
+	// 按 PSK 派生的 `room_tag` 分房，不需要令牌（Token 可留空）。
+	Blind bool `json:"blind"`
 }
 
 // PeerConfig 是静态对端（seed）配置。
-// RelayServerConfig 是一台专用中继服务器的接入参数（对齐 MobiHop [[relays]]）。
-type RelayServerConfig struct {
-	NodeID string // 中继节点 ID（16 hex）
-	Addr   string // 中继 UDP 地址，如 203.0.113.10:51830
-	Token  string // 准入令牌（只用于计算 BLAKE3 摘要，不写日志/不落盘）
-	// Blind 表示这是**零知识公共盲中继**（`mobihop-relay --relay-only`）：
-	// 按 PSK 派生的 `room_tag` 分房，不需要令牌（Token 可留空）。
-	Blind bool
-}
+// JSON 编解码由 MarshalJSON / UnmarshalJSON 统一成面板的 camelCase，
+// 不能只靠结构体 tag（自定义方法会覆盖 tag）。
 type PeerConfig struct {
 	NodeID    NodeID
 	Addr      string // "host:port"

@@ -241,8 +241,9 @@ func (control *meshControl) handler(profiles *mesh.ProfileStore) http.Handler {
 }
 
 type inviteCreateRequest struct {
-	Payload    mesh.InvitePayload `json:"payload"`
-	TTLSeconds int64              `json:"ttlSeconds"`
+	Payload mesh.InvitePayload `json:"payload"`
+	// 指针用于区分「字段没传」与「显式传 0」：前者用默认 2 小时，后者是永久链接。
+	TTLSeconds *int64 `json:"ttlSeconds"`
 }
 
 type inviteCreateResponse struct {
@@ -293,6 +294,30 @@ func (control *meshControl) handleInvites(w http.ResponseWriter, r *http.Request
 		payload.Network = cfg.NetworkName
 	}
 	payload.PSK = cfg.PSK
+	// 中继与监测同样以「正在运行的配置」为准：界面草稿、旧档案或漏传字段
+	// 都不能让邀请链接里的中继和本机实际使用的不一致，否则对方加入后无法互通。
+	payload.RelayDomain = cfg.RelayDomain
+	payload.RelayRoom = cfg.RelayRoom
+	payload.RelayConnectIP = cfg.RelayConnectIP
+	payload.RelayServers = make([]mesh.InviteRelayServer, 0, len(cfg.RelayServers))
+	for _, relay := range cfg.RelayServers {
+		if strings.TrimSpace(relay.NodeID) == "" || strings.TrimSpace(relay.Addr) == "" {
+			continue
+		}
+		payload.RelayServers = append(payload.RelayServers, mesh.InviteRelayServer{
+			NodeID: relay.NodeID,
+			Addr:   relay.Addr,
+			Token:  relay.Token,
+			Blind:  relay.Blind,
+		})
+	}
+	payload.MonitorEndpoint = cfg.MonitoringEndpoint
+	payload.MonitorToken = cfg.MonitoringToken
+	payload.MonitorIntervalMS = cfg.MonitoringIntervalMS
+	payload.MonitorAlias = cfg.MonitoringAlias
+	if strings.TrimSpace(cfg.MonitoringAlias) != "" {
+		payload.Alias = cfg.MonitoringAlias
+	}
 	if status.NodeID != "" {
 		payload.NodeID = status.NodeID
 	}
@@ -321,7 +346,11 @@ func (control *meshControl) handleInvites(w http.ResponseWriter, r *http.Request
 			peers = append(peers, id)
 		}
 	}
-	session, uri, err := control.invites.Create(payload, req.TTLSeconds, peers)
+	ttl := int64(mesh.InviteDefaultTTL)
+	if req.TTLSeconds != nil {
+		ttl = *req.TTLSeconds
+	}
+	session, uri, err := control.invites.Create(payload, ttl, peers)
 	if err != nil {
 		writeErr(w, "生成邀请失败: "+err.Error())
 		return

@@ -98,3 +98,82 @@ func TestConfigJSONAllowsEmptyNodeID(t *testing.T) {
 		t.Errorf("空 nodeId 应解成零值，实际 %v", cfg.NodeID)
 	}
 }
+
+// 面板/档案层按 camelCase 读取配置。Go 默认编码是字段名（NetworkName/Psk…），
+// 曾导致 meshd 重启后档案回填为空、点「重启组网」报 NetworkName 不能为空。
+func TestConfigJSONMarshalUsesPanelFieldNames(t *testing.T) {
+	cfg := Config{
+		NodeID:               NodeID{1, 2, 3, 4, 5, 6, 7, 8},
+		NetworkName:          "n",
+		PSK:                  "s",
+		VirtualIP:            "10.97.0.1",
+		RelayServers:         []RelayServerConfig{{NodeID: "0100000000000002", Addr: "1.2.3.4:51830", Token: "t"}},
+		Peers:                []PeerConfig{{NodeID: NodeID{2, 0, 0, 0, 0, 0, 0, 2}, Addr: "1.2.3.4:51820", VirtualIP: "10.97.0.2", Name: "peer"}},
+		MonitoringEndpoint:   "https://monitor.example/api",
+		MonitoringIntervalMS: 30000,
+		StunServers:          []string{},
+	}
+	raw, err := json.Marshal(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"nodeId", "networkName", "psk", "virtualIp", "relayServers", "monitoringEndpoint", "monitoringIntervalMs", "stunServers", "enableDegrade"} {
+		if _, ok := fields[key]; !ok {
+			t.Errorf("缺少面板字段 %q: %s", key, raw)
+		}
+	}
+	if _, ok := fields["NetworkName"]; ok {
+		t.Errorf("不应再输出 Go 字段名 NetworkName: %s", raw)
+	}
+	if string(fields["stunServers"]) != "[]" {
+		t.Errorf("显式空 STUN 必须保留为 []，实际 %s", fields["stunServers"])
+	}
+	var relays []map[string]json.RawMessage
+	if err := json.Unmarshal(fields["relayServers"], &relays); err != nil || len(relays) != 1 {
+		t.Fatalf("relayServers 解析失败: %v (%s)", err, fields["relayServers"])
+	}
+	for _, key := range []string{"nodeId", "addr", "token"} {
+		if _, ok := relays[0][key]; !ok {
+			t.Errorf("relayServers[0] 缺少 %q: %s", key, fields["relayServers"])
+		}
+	}
+	var peers []map[string]json.RawMessage
+	if err := json.Unmarshal(fields["peers"], &peers); err != nil || len(peers) != 1 {
+		t.Fatalf("peers 解析失败: %v (%s)", err, fields["peers"])
+	}
+	for _, key := range []string{"nodeId", "addr", "virtualIp", "name"} {
+		if _, ok := peers[0][key]; !ok {
+			t.Errorf("peers[0] 缺少 %q: %s", key, fields["peers"])
+		}
+	}
+	if _, ok := peers[0]["NodeID"]; ok {
+		t.Errorf("peer 不应输出 Go 字段名 NodeID: %s", fields["peers"])
+	}
+}
+
+// 显式 false 不能被 omitempty 丢掉：否则「关闭降级/打洞」保存后会变回默认 true。
+func TestConfigJSONRoundTripPreservesExplicitFalse(t *testing.T) {
+	in := Config{
+		NetworkName: "n", PSK: "s", VirtualIP: "10.97.0.1",
+		EnableDegrade: false, DisablePunch: true, EnablePortMap: false,
+		StunServers: []string{},
+	}
+	raw, err := json.Marshal(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out Config
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.EnableDegrade || !out.DisablePunch || out.EnablePortMap {
+		t.Errorf("布尔开关往返丢失: %+v", out)
+	}
+	if out.StunServers == nil {
+		t.Error("显式空 STUN 往返后不能变成 nil（会重新启用默认池）")
+	}
+}

@@ -14,6 +14,15 @@ import (
 // 用 CFPilot 自己的 scheme 以便区分。
 const InviteURIPrefix = "cfpilot-mesh://join/v1/"
 
+// InviteRelayServer 是邀请链接里携带的专用中继接入参数。
+// 只有发起方配置了服务器中继时才出现；token 与 PSK 同属敏感信息，链接只 base64 编码。
+type InviteRelayServer struct {
+	NodeID string `json:"nodeId"`
+	Addr   string `json:"addr"`
+	Token  string `json:"token,omitempty"`
+	Blind  bool   `json:"blind,omitempty"`
+}
+
 // InvitePayload 是邀请链接载荷：发起方把「网络参数 + 自己作为一个 peer」编码进去，
 // 对端 join 后自动填入，无需手抄 16hex ID / 64hex 公钥。
 type InvitePayload struct {
@@ -46,6 +55,9 @@ type InvitePayload struct {
 	RelayDomain    string `json:"relay_domain,omitempty"`
 	RelayRoom      string `json:"relay_room,omitempty"`
 	RelayConnectIP string `json:"relay_connect_ip,omitempty"`
+	// RelayServers 是专用 UDP 中继（云服务器 mobihop-relay）接入参数。
+	// 不带上它，被邀请方就只能直连 —— 发起方用云服务器中继时组网会断在半路。
+	RelayServers []InviteRelayServer `json:"relay_servers,omitempty"`
 }
 
 // ReachableListenAddr 把「监听地址」换成对端**可直连**的地址。
@@ -316,6 +328,6 @@ func ParseInvite(uri string) (*InvitePayload, error) {
 
 // SensitiveWarning 返回邀请链接的敏感提示（PSK 明文在链接里，base64 非加密）。
 func SensitiveWarning() string {
-	return "邀请链接里包含明文的网络密钥（仅 base64 编码，非加密）。" +
-		"泄露=他人可加入你的网络，只能全网轮换 PSK。请勿发到公开群/日志/issue。"
+	return "邀请链接里包含网络密钥、专用中继令牌（仅 base64 编码，非加密）。" +
+		"泄露=他人可加入你的网络；永久链接没有到期时间，只能全网轮换 PSK 或重建网络。请勿发到公开群/日志/issue。"
 }

@@ -16,7 +16,7 @@ import (
 const (
 	inviteStoreVersion = 1
 	// InviteDefaultTTL 是生成邀请链接的默认有效期：2 小时。
-	// 测试版不提供「永久链接」，避免一次泄露长期有效。
+	// ttlSeconds=0 表示永久（ExpiresAtMS=0）；-1 留给调用方表示「用默认值」。
 	InviteDefaultTTL = 2 * 60 * 60
 	InviteMinTTL     = 5 * 60
 	InviteMaxTTL     = 24 * 60 * 60
@@ -96,12 +96,15 @@ func NewInviteStore(dataDir string) (*InviteStore, error) {
 	return s, nil
 }
 
-// Create 生成邀请链接并登记一条会话。ttlSeconds<=0 用默认 2 小时。
+// Create 生成邀请链接并登记一条会话。
+// ttlSeconds=0 表示永久有效（ExpiresAtMS=0）；小于 0 用默认 2 小时，其余夹在
+// [InviteMinTTL, InviteMaxTTL] 内。永久链接只能靠更换网络密钥/重建网络失效，
+// 删除本地会话记录不会让已经发出的链接失效 —— 界面必须把这个边界说清楚。
 func (s *InviteStore) Create(p InvitePayload, ttlSeconds int64, knownPeers []NodeID) (InviteSession, string, error) {
-	if ttlSeconds <= 0 {
+	if ttlSeconds < 0 {
 		ttlSeconds = InviteDefaultTTL
 	}
-	if ttlSeconds < InviteMinTTL {
+	if ttlSeconds > 0 && ttlSeconds < InviteMinTTL {
 		ttlSeconds = InviteMinTTL
 	}
 	if ttlSeconds > InviteMaxTTL {
@@ -126,10 +129,14 @@ func (s *InviteStore) Create(p InvitePayload, ttlSeconds int64, knownPeers []Nod
 		}
 		known = append(known, id.Hex())
 	}
+	expiresAt := int64(0) // 0 = 永久
+	if ttlSeconds > 0 {
+		expiresAt = now + ttlSeconds*1000
+	}
 	session := InviteSession{
 		ID:          sid,
 		CreatedAtMS: now,
-		ExpiresAtMS: now + ttlSeconds*1000,
+		ExpiresAtMS: expiresAt,
 		Network:     strings.TrimSpace(p.Network),
 		SeedAddr:    ReachableListenAddr(p.Addr),
 		SuggestedIP: strings.TrimSpace(p.Suggested),
@@ -165,7 +172,7 @@ func (s *InviteStore) Attribute(network string, peers []Peer) []InviteSession {
 	var latest *InviteSession
 	for i := range s.state.Sessions {
 		sess := &s.state.Sessions[i]
-		if sess.Network != network || sess.Revoked || sess.ExpiresAtMS <= now {
+		if sess.Network != network || sess.Revoked || inviteExpired(*sess, now) {
 			continue
 		}
 		if latest == nil || sess.CreatedAtMS > latest.CreatedAtMS {
@@ -340,7 +347,7 @@ func (s *InviteStore) ReservedIPs(network string) []string {
 		if network != "" && sess.Network != network {
 			continue
 		}
-		if !sess.Revoked && sess.ExpiresAtMS > now {
+		if !sess.Revoked && !inviteExpired(sess, now) {
 			add(sess.SuggestedIP)
 		}
 		for _, guest := range sess.Guests {
@@ -398,11 +405,17 @@ func (s *InviteStore) newIDLocked() (string, error) {
 	return "", fmt.Errorf("mesh invites: 无法生成唯一会话 ID")
 }
 
+// inviteExpired 把 ExpiresAtMS=0 视为永久有效（旧档案没有 0 的语义，不受影响）。
+func inviteExpired(sess InviteSession, now int64) bool {
+	return sess.ExpiresAtMS > 0 && sess.ExpiresAtMS <= now
+}
+
 func (s *InviteStore) pruneLocked(now int64) {
 	cutoff := now - 30*24*60*60*1000
 	kept := s.state.Sessions[:0]
 	for _, sess := range s.state.Sessions {
-		if sess.ExpiresAtMS < cutoff {
+		// 0 = 永久，不能参与「过期 30 天清理」。
+		if sess.ExpiresAtMS > 0 && sess.ExpiresAtMS < cutoff {
 			continue
 		}
 		kept = append(kept, sess)

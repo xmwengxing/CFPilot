@@ -18,6 +18,11 @@ func TestInviteRoundTrip(t *testing.T) {
 		TunnelPub: strings.Repeat("ab", 32),
 		VirtualIP: "10.97.0.1",
 		Suggested: "10.97.0.2",
+		RelayServers: []InviteRelayServer{{
+			NodeID: "0100000000000002",
+			Addr:   "203.0.113.10:51830",
+			Token:  "relay-token",
+		}},
 	}
 	uri, err := BuildInvite(p, 0)
 	if err != nil {
@@ -32,6 +37,9 @@ func TestInviteRoundTrip(t *testing.T) {
 	}
 	if got.Network != p.Network || got.PSK != p.PSK || got.NodeID != p.NodeID || got.Addr != p.Addr {
 		t.Errorf("往返字段不符: %+v", got)
+	}
+	if len(got.RelayServers) != 1 || got.RelayServers[0] != p.RelayServers[0] {
+		t.Errorf("邀请链接未携带专用中继: %+v", got.RelayServers)
 	}
 }
 

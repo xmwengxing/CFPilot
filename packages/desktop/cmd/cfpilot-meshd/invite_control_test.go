@@ -123,6 +123,113 @@ func TestMeshProfileDeleteCleansNetworkInvites(t *testing.T) {
 	}
 }
 
+func TestMeshInvitePermanentTTL(t *testing.T) {
+	lifecycle := &inviteTestLifecycle{
+		status: mesh.Status{
+			Network:   "test",
+			NodeID:    testSelfID,
+			VirtualIP: "10.97.0.2",
+			Listen:    "0.0.0.0:51820",
+		},
+		blocked: make(map[mesh.NodeID]bool),
+	}
+	invites, err := mesh.NewInviteStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	control := &meshControl{
+		newLifecycle: func(mesh.Config) mesh.Lifecycle { return lifecycle },
+		invites:      invites,
+	}
+	handler := control.handler(nil)
+	assertMeshAction(t, meshRequest(handler, http.MethodPost, mesh.APIMeshStart, meshConfigJSON), http.StatusOK)
+
+	permanent := meshRequest(handler, http.MethodPost, "/api/mesh/invites", `{"payload":{"psk":"secret"},"ttlSeconds":0}`)
+	if permanent.Code != http.StatusOK {
+		t.Fatalf("永久邀请响应 = %d，响应 = %s", permanent.Code, permanent.Body)
+	}
+	var permanentResp inviteCreateResponse
+	if err := json.Unmarshal(permanent.Body.Bytes(), &permanentResp); err != nil {
+		t.Fatal(err)
+	}
+	permanentPayload, err := mesh.ParseInvite(permanentResp.URI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if permanentPayload.Exp != 0 || permanentResp.Session.ExpiresAtMS != 0 {
+		t.Fatalf("永久邀请不应带过期时间: payload=%d session=%d", permanentPayload.Exp, permanentResp.Session.ExpiresAtMS)
+	}
+
+	// 没传 ttlSeconds 的旧客户端仍应得到默认 2 小时，而不是被当成永久链接。
+	legacy := meshRequest(handler, http.MethodPost, "/api/mesh/invites", `{"payload":{"psk":"secret"}}`)
+	if legacy.Code != http.StatusOK {
+		t.Fatalf("默认邀请响应 = %d，响应 = %s", legacy.Code, legacy.Body)
+	}
+	var legacyResp inviteCreateResponse
+	if err := json.Unmarshal(legacy.Body.Bytes(), &legacyResp); err != nil {
+		t.Fatal(err)
+	}
+	legacyPayload, err := mesh.ParseInvite(legacyResp.URI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacyPayload.Exp <= time.Now().Unix() {
+		t.Fatalf("省略 ttlSeconds 应使用默认有效期，实际 exp=%d", legacyPayload.Exp)
+	}
+}
+
+func TestMeshInviteUsesRunningRelayConfig(t *testing.T) {
+	lifecycle := &inviteTestLifecycle{
+		status: mesh.Status{
+			Network:   "test",
+			NodeID:    testSelfID,
+			VirtualIP: "10.97.0.2",
+			Listen:    "0.0.0.0:51820",
+		},
+		blocked: make(map[mesh.NodeID]bool),
+	}
+	invites, err := mesh.NewInviteStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	control := &meshControl{
+		newLifecycle: func(mesh.Config) mesh.Lifecycle { return lifecycle },
+		invites:      invites,
+	}
+	handler := control.handler(nil)
+	start := `{"networkName":"test","psk":"test","virtualIp":"10.97.0.2",
+		"tunnelPrivate":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+		"identitySeed":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+		"relayDomain":"relay.example.test","relayRoom":"ab12cd34",
+		"relayServers":[{"nodeId":"cccccccccccccccc","addr":"203.0.113.10:51830","token":"running-token"}]}`
+	assertMeshAction(t, meshRequest(handler, http.MethodPost, mesh.APIMeshStart, start), http.StatusOK)
+
+	// 请求里的中继是旧草稿，meshd 必须用正在运行的配置覆盖，否则对方加入后
+	// 会被导向一个本机根本没在用的中继。
+	created := meshRequest(handler, http.MethodPost, "/api/mesh/invites", `{"payload":{"psk":"wrong","relayDomain":"draft.example.test",
+		"relayServers":[{"nodeId":"dddddddddddddddd","addr":"198.51.100.9:51830"}]},"ttlSeconds":7200}`)
+	if created.Code != http.StatusOK {
+		t.Fatalf("生成邀请响应 = %d，响应 = %s", created.Code, created.Body)
+	}
+	var resp inviteCreateResponse
+	if err := json.Unmarshal(created.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	payload, err := mesh.ParseInvite(resp.URI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if payload.PSK != "test" {
+		t.Errorf("邀请 PSK = %q，应以运行配置为准", payload.PSK)
+	}
+	if payload.RelayDomain != "relay.example.test" || payload.RelayRoom != "ab12cd34" {
+		t.Errorf("邀请盲中继 = %q/%q", payload.RelayDomain, payload.RelayRoom)
+	}
+	if len(payload.RelayServers) != 1 || payload.RelayServers[0].NodeID != "cccccccccccccccc" || payload.RelayServers[0].Token != "running-token" {
+		t.Errorf("邀请服务器中继 = %+v，应以运行配置为准", payload.RelayServers)
+	}
+}
+
 func TestMeshInviteAndPeerHandlers(t *testing.T) {
 	peerID, err := mesh.ParseNodeIDHex(testPeerID)
 	if err != nil {

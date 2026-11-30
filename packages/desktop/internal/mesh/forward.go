@@ -55,6 +55,9 @@ func (m *meshLifecycle) forwardTo(parsed *Frame, from PeerLink) bool {
 
 // forwardHops 给出按优先级排列的下一跳：直连目的地优先，其次转发表。
 func (m *meshLifecycle) forwardHops(dst NodeID, from PeerLink) []NodeID {
+	if m.isBlocked(dst) {
+		return nil
+	}
 	if link := m.linkForPeer(dst); link != nil && link != from {
 		return []NodeID{dst}
 	}
@@ -64,6 +67,9 @@ func (m *meshLifecycle) forwardHops(dst NodeID, from PeerLink) []NodeID {
 	}
 	out := make([]NodeID, 0, 2)
 	for _, hop := range tbl.NextHops(dst, NodeID{}) {
+		if m.isBlocked(hop) {
+			continue
+		}
 		if link := m.linkForPeer(hop); link == nil || link == from {
 			continue
 		}

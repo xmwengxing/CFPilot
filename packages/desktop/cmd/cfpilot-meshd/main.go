@@ -20,6 +20,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 
 	"github.com/xmwengxing/cfpilot/packages/desktop/internal/config"
 	"github.com/xmwengxing/cfpilot/packages/desktop/internal/mesh"
@@ -87,7 +88,15 @@ func serve(profiles *mesh.ProfileStore) {
 	if err != nil {
 		log.Fatalf("[meshd] 监听失败: %v", err)
 	}
-	control := &meshControl{newLifecycle: mesh.NewLifecycleWithConfig}
+	var invites *mesh.InviteStore
+	if dataDir, err := profileDataDir(); err != nil {
+		log.Printf("[meshd] 警告：邀请会话不可用: %v", err)
+	} else if store, err := mesh.NewInviteStore(dataDir); err != nil {
+		log.Printf("[meshd] 警告：加载邀请会话失败: %v", err)
+	} else {
+		invites = store
+	}
+	control := &meshControl{newLifecycle: mesh.NewLifecycleWithConfig, invites: invites}
 	control.restore(profiles)
 	log.Printf("[meshd] 本地 API 就绪: http://%s", listenAddr)
 	if err := http.Serve(ln, control.handler(profiles)); err != nil {
@@ -150,9 +159,23 @@ func (control *meshControl) handler(profiles *mesh.ProfileStore) http.Handler {
 				return
 			}
 		case "delete":
+			network := ""
+			for _, saved := range profiles.State().Profiles {
+				if saved.Name == req.Name {
+					network = saved.Config.NetworkName
+					break
+				}
+			}
 			if err := profiles.Delete(req.Name); err != nil {
 				writeErr(w, err.Error())
 				return
+			}
+			// 删除网络时一并清掉该网络的邀请会话与断开名单，避免同名重建后
+			// 又看到旧邀请或继承旧阻断。
+			if control.invites != nil && network != "" {
+				if err := control.invites.DeleteNetwork(network); err != nil {
+					log.Printf("[meshd] 清理网络邀请记录失败: %v", err)
+				}
 			}
 		default:
 			writeErr(w, "未知 action: "+req.Action)
@@ -190,6 +213,9 @@ func (control *meshControl) handler(profiles *mesh.ProfileStore) http.Handler {
 		}
 		writeJSON(w, http.StatusOK, peers)
 	})
+	mux.HandleFunc("/api/mesh/invites", control.handleInvites)
+	mux.HandleFunc("/api/mesh/invites/", control.handleInviteByID)
+	mux.HandleFunc("/api/mesh/peers/", control.handlePeerAction)
 	mux.HandleFunc(mesh.APIMeshStop, func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			writeErr(w, "仅支持 POST")
@@ -212,6 +238,193 @@ func (control *meshControl) handler(profiles *mesh.ProfileStore) http.Handler {
 		writeJSON(w, http.StatusOK, mesh.ActionResult{OK: true, Message: "已停止"})
 	})
 	return mux
+}
+
+type inviteCreateRequest struct {
+	Payload    mesh.InvitePayload `json:"payload"`
+	TTLSeconds int64              `json:"ttlSeconds"`
+}
+
+type inviteCreateResponse struct {
+	OK      bool               `json:"ok"`
+	URI     string             `json:"uri"`
+	Session mesh.InviteSession `json:"session"`
+	Warning string             `json:"warning,omitempty"`
+}
+
+func (control *meshControl) handleInvites(w http.ResponseWriter, r *http.Request) {
+	if control.invites == nil {
+		writeErr(w, "邀请会话不可用：无法访问数据目录")
+		return
+	}
+	status := control.status()
+	if r.Method == http.MethodGet {
+		sessions := []mesh.InviteSession{}
+		if status.Running && status.Network != "" {
+			sessions = control.invites.Attribute(status.Network, status.Peers)
+		}
+		writeJSON(w, http.StatusOK, sessions)
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeErr(w, "仅支持 GET/POST")
+		return
+	}
+	if !status.Running || status.Network == "" {
+		writeErr(w, "组网未运行，无法生成邀请")
+		return
+	}
+	var req inviteCreateRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
+		writeErr(w, "参数非法: "+err.Error())
+		return
+	}
+	payload := req.Payload
+	// 运行中的节点状态是权威值：不让请求把邀请伪造成别的节点/网络。
+	// PSK 不在 Status 里，必须从当前运行参数取，避免表单草稿或旧档案生成
+	// 一条 PSK 不匹配的邀请（对方会一直握手失败）。
+	cfg, ok := control.runningConfig()
+	if !ok {
+		writeErr(w, "组网未运行，无法生成邀请")
+		return
+	}
+	payload.Network = status.Network
+	if payload.Network == "" {
+		payload.Network = cfg.NetworkName
+	}
+	payload.PSK = cfg.PSK
+	if status.NodeID != "" {
+		payload.NodeID = status.NodeID
+	}
+	if status.VirtualIP != "" {
+		payload.VirtualIP = status.VirtualIP
+	}
+	if status.Listen != "" {
+		payload.Addr = status.Listen
+	}
+	// 建议地址由 meshd 统一分配：界面传来的 .2 只是默认值，连续生成多条邀请
+	// 时不能都指向同一个 IP。已在线设备和未使用邀请的预留地址都要避开。
+	usedIPs := []string{status.VirtualIP}
+	for _, peer := range status.Peers {
+		usedIPs = append(usedIPs, peer.VirtualIP)
+	}
+	usedIPs = append(usedIPs, control.invites.ReservedIPs(status.Network)...)
+	nextIP, ok := mesh.NextPeerIP(status.VirtualIP, usedIPs)
+	if !ok {
+		writeErr(w, "当前 /24 网段已没有可用虚拟 IP")
+		return
+	}
+	payload.Suggested = nextIP
+	peers := make([]mesh.NodeID, 0, len(status.Peers))
+	for _, p := range status.Peers {
+		if id, err := mesh.ParseNodeIDHex(p.NodeID); err == nil {
+			peers = append(peers, id)
+		}
+	}
+	session, uri, err := control.invites.Create(payload, req.TTLSeconds, peers)
+	if err != nil {
+		writeErr(w, "生成邀请失败: "+err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, inviteCreateResponse{OK: true, URI: uri, Session: session})
+}
+
+func (control *meshControl) handleInviteByID(w http.ResponseWriter, r *http.Request) {
+	if control.invites == nil {
+		writeErr(w, "邀请会话不可用：无法访问数据目录")
+		return
+	}
+	if r.Method != http.MethodDelete {
+		writeErr(w, "仅支持 DELETE")
+		return
+	}
+	id := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/mesh/invites/"), "/")
+	if id == "" || strings.Contains(id, "/") {
+		writeErr(w, "邀请会话 ID 非法")
+		return
+	}
+	if err := control.invites.Revoke(id); err != nil {
+		writeErr(w, err.Error())
+		return
+	}
+	writeJSON(w, http.StatusOK, mesh.ActionResult{OK: true, Message: "邀请记录已移除"})
+}
+
+func (control *meshControl) handlePeerAction(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeErr(w, "仅支持 POST")
+		return
+	}
+	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/mesh/peers/"), "/")
+	parts := strings.Split(rest, "/")
+	if len(parts) != 2 {
+		writeErr(w, "设备操作路径非法")
+		return
+	}
+	id, err := mesh.ParseNodeIDHex(parts[0])
+	if err != nil {
+		writeErr(w, "设备 ID 非法: "+err.Error())
+		return
+	}
+	status := control.status()
+	if !status.Running {
+		writeErr(w, "组网未运行")
+		return
+	}
+	nodeID := id.Hex()
+	known := false
+	for _, p := range status.Peers {
+		if p.NodeID == nodeID {
+			known = true
+			break
+		}
+	}
+	blocked := false
+	if control.invites != nil {
+		for _, blockedID := range control.invites.BlockedIDs(status.Network) {
+			if blockedID == id {
+				blocked = true
+				break
+			}
+		}
+	}
+	switch parts[1] {
+	case "disconnect":
+		if !known {
+			writeErr(w, "设备不在当前网络的在线列表中")
+			return
+		}
+		if err := control.disconnectPeer(id); err != nil {
+			writeErr(w, err.Error())
+			return
+		}
+		if control.invites != nil {
+			if err := control.invites.SetBlocked(nodeID, status.Network, true); err != nil {
+				_ = control.reconnectPeer(id)
+				writeErr(w, "设备已在本机断开，但断开名单保存失败: "+err.Error())
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, mesh.ActionResult{OK: true, Message: "已断开该设备（仅本机）"})
+	case "unblock":
+		if !blocked {
+			writeErr(w, "该设备不在断开名单中")
+			return
+		}
+		if err := control.reconnectPeer(id); err != nil {
+			writeErr(w, err.Error())
+			return
+		}
+		if control.invites != nil {
+			if err := control.invites.SetBlocked(nodeID, status.Network, false); err != nil {
+				writeErr(w, "设备已恢复，但断开名单保存失败: "+err.Error())
+				return
+			}
+		}
+		writeJSON(w, http.StatusOK, mesh.ActionResult{OK: true, Message: "已恢复该设备"})
+	default:
+		writeErr(w, "未知设备操作: "+parts[1])
+	}
 }
 
 func profileDataDir() (string, error) {

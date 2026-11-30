@@ -5349,6 +5349,43 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
     let appliedStatusRequest = 0
     const meshTransition = (): MeshTransition | undefined => localTransition ?? serviceTransition
 
+    const openMeshAdvanced = (): void => {
+      if (meshTransition()) return
+      const modal = document.getElementById('meshAdvancedModal')
+      if (modal) modal.hidden = false
+    }
+    const closeMeshAdvanced = (): void => {
+      const modal = document.getElementById('meshAdvancedModal')
+      if (modal) modal.hidden = true
+    }
+    const switchMeshSetupTab = (tab: 'create' | 'join'): void => {
+      const nav = document.getElementById('meshSetupTabs')
+      if (nav) {
+        for (const btn of nav.querySelectorAll<HTMLButtonElement>('button[data-setup-tab]')) {
+          const active = btn.dataset.setupTab === tab
+          btn.classList.toggle('active', active)
+          btn.setAttribute('aria-selected', active ? 'true' : 'false')
+        }
+      }
+      for (const pane of document.querySelectorAll<HTMLElement>('[data-setup-pane]')) {
+        pane.hidden = pane.dataset.setupPane !== tab
+      }
+    }
+
+    document.getElementById('btnMeshAdvanced')?.addEventListener('click', openMeshAdvanced)
+    document.getElementById('btnMeshAdvancedClose')?.addEventListener('click', closeMeshAdvanced)
+    document.getElementById('meshAdvancedModal')?.addEventListener('click', (event) => {
+      if (event.target === event.currentTarget) closeMeshAdvanced()
+    })
+    document.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') closeMeshAdvanced()
+    })
+    document.getElementById('meshSetupTabs')?.addEventListener('click', (event) => {
+      const btn = (event.target as HTMLElement | null)?.closest<HTMLButtonElement>('button[data-setup-tab]')
+      if (!btn) return
+      switchMeshSetupTab(btn.dataset.setupTab === 'join' ? 'join' : 'create')
+    })
+
     const canvas = document.getElementById('topoCanvas') as HTMLCanvasElement | null
     if (canvas) {
       try {
@@ -5374,23 +5411,7 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
           meshTopo?.stop()
         }
 
-        // 空态浮层的两个快捷入口：启动组网直接复用配置卡的主按钮；
-        // 「去填配置」滚到组网配置卡（不复制任何启动逻辑）。
-        document.getElementById('btnTopoStart')?.addEventListener('click', () => {
-          if (meshTransition()) return
-          if (!meshActiveProfile && meshProfileMode === 'idle') {
-            $('btnMeshProfileCreate')?.click()
-            return
-          }
-          const startBtn = document.getElementById('btnMeshStart') as HTMLButtonElement | null
-          if (startBtn && !startBtn.disabled) startBtn.click()
-        })
-        document.getElementById('btnTopoConfig')?.addEventListener('click', () => {
-          const edit = document.getElementById('btnMeshProfileEdit') as HTMLButtonElement | null
-          const create = document.getElementById('btnMeshProfileCreate') as HTMLButtonElement | null
-          if (meshActiveProfile && edit && !edit.disabled) edit.click()
-          else if (create) create.click()
-        })
+        // 空态不再放第二套启动按钮：主操作只保留顶部状态条与右侧流程。
         document.getElementById('topoBadge')?.addEventListener('click', (event) => {
           event.stopPropagation()
           const list = document.getElementById('topoIpList')
@@ -5428,16 +5449,29 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       } catch { /* 身份加载失败不阻断其它配置 */ }
     })()
 
-    // 生成邀请链接：把本机网络参数 + 本机作为一个 peer 编码进链接
+    // 生成邀请链接：meshd 登记会话并给出 2 小时有效期；界面不缓存链接。
     $('btnMeshMakeInvite')?.addEventListener('click', async () => {
-      const ttlH = ($('meshInviteTtl')?.value || '').trim()
-      const ttl = ttlH ? Number(ttlH) * 3600 : 0
+      if (meshTransition()) return
+      if (!meshRunning) {
+        log('请先启动组网，再生成邀请链接。', 'warn')
+        return
+      }
+      // 邀请必须与**正在运行的网络**一致：不能拿表单里未保存的草稿重新生成密钥，
+      // 否则对方拿到的 PSK 与当前节点不同，握手会一直失败。
+      const active = meshActiveProfile ? meshProfiles[meshActiveProfile] : undefined
+      const activeNetwork = String(active?.networkName || '').trim()
+      const activePsk = String(active?.psk || '')
+      const activeVip = String(active?.virtualIp || '').trim()
+      if (!active || !activeNetwork || !activePsk || !activeVip) {
+        log('当前网络参数不完整，请打开高级设置保存后再生成邀请。', 'warn')
+        return
+      }
       let defaults: ReturnType<typeof createMeshInviteDefaults>
       try {
         defaults = createMeshInviteDefaults({
-          networkName: ($('meshNetwork')?.value || '').trim(),
-          psk: ($('meshPsk')?.value || '').trim(),
-          virtualIp: ($('meshVirtualIp')?.value || '').trim(),
+          networkName: activeNetwork,
+          psk: activePsk,
+          virtualIp: activeVip,
         })
       } catch (err) {
         log(err instanceof Error ? err.message : String(err), 'warn')
@@ -5471,7 +5505,7 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
           return
         }
       }
-      autoSaveMesh()
+      const hours = Number(($('meshInviteTtl')?.value || '2').trim()) || 2
       const payload = {
         network: defaults.networkName,
         psk: defaults.psk,
@@ -5480,34 +5514,28 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
         tunnel_pub: tunnelPub,
         virtual_ip: defaults.virtualIp,
         suggested: defaults.suggestedIp,
-        // 把本机的云监测配置一起带上：被邀请方入网后自动上报，无需手抄
         monitoring_endpoint: ($('meshMonitorEndpoint')?.value || '').trim(),
         monitoring_token: ($('meshMonitorToken')?.value || '').trim(),
         monitoring_interval_ms: Math.max(5, Number($('meshMonitorInterval')?.value || 30)) * 1000,
         alias: ($('meshMonitorAlias')?.value || '').trim(),
         monitor_alias: ($('meshMonitorAlias')?.value || '').trim(),
-        // 盲中继配置：跨 NAT 必需，随链接带给 B
         relay_domain: ($('meshRelayDomain')?.value || '').trim(),
         relay_room: ($('meshRelayRoom')?.value || '').trim(),
         relay_connect_ip: ($('meshRelayConnectIp')?.value || '').trim(),
       }
+      const btn = $('btnMeshMakeInvite') as HTMLButtonElement | null
+      if (btn) btn.disabled = true
       try {
-        const resp = await fetch('/api/mesh/invite/build?ttl=' + ttl, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin', body: JSON.stringify(payload),
-        })
-        const data = await resp.json().catch(() => ({}))
-        if (resp.ok && data.uri) {
-          const out = document.getElementById('meshInviteOut') as HTMLTextAreaElement | null
-          if (out) out.value = data.uri
-          // 邀请链接含 PSK/令牌，刷新后不该重新生成；落盘方便 B 端重试。
-          try { localStorage.setItem('cfpilot-mesh-invite', data.uri) } catch { /* 忽略 */ }
-          log('邀请链接已生成（注意：含明文 PSK，勿公开分享）', 'ok')
-        } else {
-          log('生成邀请链接失败：' + (data.error || `HTTP ${resp.status}`), 'err')
-        }
+        const data = await window.cfpilot.meshInviteCreate(payload, Math.round(hours * 3600))
+        const out = document.getElementById('meshInviteOut') as HTMLTextAreaElement | null
+        if (out) out.value = data.uri
+        if (data.warning) put('meshInviteWarning', data.warning)
+        log('邀请链接已生成，' + hours + ' 小时内有效。', 'ok')
+        await refreshMeshInvites()
       } catch (err) {
         log('生成邀请链接失败：' + (err instanceof Error ? err.message : String(err)), 'err')
+      } finally {
+        if (btn) btn.disabled = false
       }
     })
 
@@ -5529,18 +5557,13 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
         const domain = u.hostname
         if (!domain) throw new Error('缺少盲中继域名')
         switchPage('mesh')
-        if (meshProfileMode === 'idle') {
-          const name = $sel('meshProfileSelect')?.value || ''
-          const saved = meshProfiles[name]
-          if (name && saved) {
-            applyMeshSaved(saved)
-            showMeshConfig('edit', name)
-          } else {
-            clearMeshConfigForm()
-            showMeshConfig('create', '')
-          }
+        const active = meshActiveProfile
+        if (active && meshProfiles[active]) {
+          applyMeshSaved(meshProfiles[active])
+          showMeshConfig('edit', active)
         } else {
-          $('meshConfigCard')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          clearMeshConfigForm()
+          showMeshConfig('create', '')
         }
         const relayDomain = $('meshRelayDomain')
         const room = $('meshRelayRoom')
@@ -5598,25 +5621,27 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
     const applyMeshButtons = (): void => {
       const transition = meshTransition()
       const busy = Boolean(transition)
-      const start = $('btnMeshStart') as HTMLButtonElement | null
-      const topoStart = $('btnTopoStart') as HTMLButtonElement | null
-      const startText = transition === 'starting' ? '正在启动…' : transition === 'stopping' ? '正在停止…' : meshRunning ? '重启组网' : '启动组网'
-      for (const button of [start, topoStart]) {
-        if (button) {
-          button.textContent = startText
-          button.disabled = busy
-        }
-      }
-      const stop = $('btnMeshStop') as HTMLButtonElement | null
-      if (stop) stop.disabled = busy || !meshRunning
-      for (const id of ['btnMeshReset', 'btnMeshSave', 'btnTopoConfig', 'btnMeshMakeInvite', 'btnMeshProfileCreate', 'meshProfileSelect']) {
+      const setDisabled = (id: string, disabled: boolean): void => {
         const el = document.getElementById(id) as HTMLButtonElement | HTMLSelectElement | null
-        if (el) el.disabled = busy
+        if (el) el.disabled = disabled
       }
-      for (const id of ['btnMeshProfileEdit', 'btnMeshProfileDelete']) {
-        const button = $(id) as HTMLButtonElement | null
-        if (button) button.disabled = busy || !meshActiveProfile
+      const start = $('btnMeshStart') as HTMLButtonElement | null
+      if (start) {
+        start.textContent = transition === 'starting' ? '正在启动…' : transition === 'stopping' ? '正在停止…' : meshRunning ? '重启组网' : '启动组网'
+        start.disabled = busy || (!meshRunning && !meshActiveProfile)
       }
+      setDisabled('btnMeshStop', busy || !meshRunning)
+      setDisabled('btnMeshAdvanced', busy)
+      setDisabled('btnMeshReset', busy)
+      setDisabled('btnMeshSave', busy)
+      setDisabled('btnMeshProfileCreate', busy || meshRunning)
+      setDisabled('btnMeshProfileEdit', busy || !meshActiveProfile)
+      setDisabled('btnMeshProfileDelete', busy || !meshActiveProfile || meshRunning)
+      setDisabled('meshProfileSelect', busy || meshRunning)
+      setDisabled('btnMeshMakeInvite', busy || !meshRunning)
+      setDisabled('btnMeshCreateStart', busy || meshRunning)
+      setDisabled('btnMeshJoinStart', busy || meshRunning)
+      setDisabled('btnMeshCopyInvite', busy)
     }
 
     const beginMeshAction = (transition: MeshTransition): boolean => {
@@ -5650,98 +5675,19 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       }
     }
 
-    $('btnMeshReset')?.addEventListener('click', async () => {
-      if (meshTransition()) return
-      if (!window.confirm('停止组网并清空当前表单？已保存的网络档案不会被删除。')) return
-      if (!beginMeshAction('stopping')) return
-      try {
-        if (!(await requestMeshStop())) return
-        clearMeshConfigForm()
-        try {
-          localStorage.removeItem('cfpilot-mesh-config')
-          localStorage.removeItem('cfpilot-mesh-invite')
-        } catch { /* 存储不可用不阻断 */ }
-        meshTopo?.setData([], [], { running: false, autoStart: meshPageActive })
-        log('已停止组网并清空当前表单；已保存的网络档案仍可在“当前网络”里选择。', 'ok')
-      } finally {
-        finishMeshAction()
-      }
-    })
-
-    $('btnMeshSave')?.addEventListener('click', async () => {
-      if (meshTransition()) return
-      const name = ($('meshProfileName')?.value || '').trim()
-      if (!name) {
-        log('请先填写网络配置名称。', 'warn')
-        return
-      }
-      const cfg = collectMeshConfig()
-      if (!cfg.networkName || !cfg.psk || !cfg.virtualIp) {
-        log('请填写网络名、网络密钥和本机虚拟 IP。', 'warn')
-        return
-      }
-      try {
-        meshProfiles[name] = cfg
-        meshActiveProfile = name
-        persistMeshProfiles()
-        await saveMeshProfileOnService(name, cfg)
-        log('组网配置已保存。', 'ok')
-      } catch {
-        log('已保存本机档案。组网服务保存失败，重启后可能无法自动恢复。', 'warn')
-      }
-    })
-
     const saveMeshProfileOnService = async (name: string, config: Record<string, unknown>): Promise<void> => {
       if (!(await meshVariantReady)) return
-      const response = await fetch('/api/mesh/profiles', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
-        body: JSON.stringify({ action: 'save', name, config }),
-      })
-      if (!response.ok) throw new Error(`HTTP ${response.status}`)
+      await window.cfpilot.meshProfileSave(name, config)
     }
 
-    // 启动组网：把配置直接交给提权服务（无需命令行/JSON 文件）
-    $('btnMeshStart')?.addEventListener('click', async () => {
-      if (meshTransition()) return
-      const profileName = meshProfileMode === 'idle' ? meshActiveProfile : ($('meshProfileName')?.value || '').trim()
+    const startMeshWithConfig = async (profileName: string, config: Record<string, unknown>): Promise<boolean> => {
       if (!profileName) {
-        log('请先填写网络配置名称。', 'warn')
-        return
+        log('请先创建或选择一个网络。', 'warn')
+        return false
       }
-      if (meshProfileMode === 'idle') {
-        const saved = meshProfiles[profileName]
-        if (!saved) return
-        applyMeshSaved(saved)
-      }
-      if (!beginMeshAction('starting')) return
+      if (!beginMeshAction('starting')) return false
       try {
-        const inviteInput = $('meshInviteInput')
-        const inviteUri = (inviteInput?.value || '').trim()
-        if (inviteUri) {
-          const ir = await fetch('/api/mesh/invite/parse', {
-            method: 'POST', headers: { 'Content-Type': 'application/json' },
-            credentials: 'same-origin', body: JSON.stringify({ uri: inviteUri }),
-          })
-          const id = await ir.json().catch(() => ({}))
-          if (!ir.ok) { log('邀请链接解析失败：' + (id.error || `HTTP ${ir.status}`), 'err'); return }
-          if (inviteInput?.value.trim() !== inviteUri) {
-            log('邀请链接已更改，请重新启动组网。', 'warn')
-            return
-          }
-          applyMeshFieldValues(meshInviteFormValues(id))
-          meshPeers = id.peerNodeId ? [{ nodeId: id.peerNodeId, addr: id.peerAddr || '', staticPub: id.peerPub || '', virtualIp: id.peerVip || '', name: id.peerName || undefined }] : []
-          renderMeshPeers()
-          log('已应用邀请链接，正在启动组网…', 'ok')
-        }
-        const cfg = collectMeshConfig()
-        if (!cfg.networkName || !cfg.psk || !cfg.virtualIp) {
-          if (meshProfileMode === 'idle') showMeshConfig('edit', profileName)
-          log('请填写网络名、网络密钥和本机虚拟 IP，或使用邀请链接。', 'warn')
-          return
-        }
-        log(`启动参数：本机虚拟 IP=${cfg.virtualIp}，对端=${meshPeers.map(peer => peer.virtualIp || '(空)').join(',') || '无'}`, 'ok')
-        // 启动前刷新身份：带对端 ID 检测冲突（克隆密钥导致 ID 相同时自动重生），
-        // 并用最新身份覆盖配置（NodeId / 隧道私钥）
+        const cfg = { ...config }
         const peerIds = (cfg.peers as Array<{ nodeId?: string }> || []).map(p => p.nodeId || '').filter(Boolean).join(',')
         const idResp = await fetch('/api/mesh/identity' + (peerIds ? '?peerIds=' + encodeURIComponent(peerIds) : ''))
         if (idResp.ok) {
@@ -5757,41 +5703,203 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
           if (idData.identitySeed) { cfg.identitySeed = idData.identitySeed; localStorage.setItem('cfpilot-mesh-identity-seed', idData.identitySeed) }
         }
         const resp = await fetch('/api/mesh/start', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'same-origin',
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin',
           body: JSON.stringify(cfg),
         })
         const data = await resp.json().catch(() => ({}))
-        if (resp.ok && data.ok !== false) {
-          serviceTransition = undefined
-          log('组网已启动（提权服务已创建虚拟网卡）', 'ok')
-          meshRunning = true
-          if (inviteUri && inviteInput?.value.trim() === inviteUri) inviteInput.value = ''
-          meshProfiles[profileName] = cfg
-          meshActiveProfile = profileName
-          persistMeshProfiles()
-          hideMeshConfig()
-          try {
-            await saveMeshProfileOnService(profileName, cfg)
-          } catch (err) {
-            log('组网已启动，服务未保存档案，重启后可能无法自动恢复。' + (err instanceof Error ? ' ' + err.message : ''), 'warn')
+        if (!resp.ok || data.ok === false) {
+          if (resp.status === 409) {
+            log(data.error || '组网操作正在进行，请稍候。', 'warn')
+          } else {
+            let msg = data.error || data.message || `HTTP ${resp.status}`
+            if (/cannot unmarshal string into Go struct field Config\.nodeId/.test(String(msg))) {
+              msg +=
+                '\n【诊断】组网服务仍是旧版本，安装包升级没有生效。' +
+                '请以管理员身份执行：net stop CFPilotMesh  →  sc delete CFPilotMesh  →  重新运行安装程序。'
+            }
+            log('启动失败：' + msg, 'err')
           }
-        } else if (resp.status === 409) {
-          log(data.error || '组网操作正在进行，请稍候。', 'warn')
-        } else {
-          let msg = data.error || data.message || `HTTP ${resp.status}`
-          // 旧版 meshd 的典型特征：JSON 解码 NodeID 失败。
-          // 这几乎总是「服务跑的是旧二进制」（升级时服务没被替换），给出可执行的修复步骤。
-          if (/cannot unmarshal string into Go struct field Config\.nodeId/.test(String(msg))) {
-            msg +=
-              '\n【诊断】组网服务仍是旧版本，安装包升级没有生效。' +
-              '请以管理员身份执行：net stop CFPilotMesh  →  sc delete CFPilotMesh  →  重新运行安装程序。'
-          }
-          log('启动失败：' + msg, 'err')
+          return false
         }
+        serviceTransition = undefined
+        meshRunning = true
+        meshProfiles[profileName] = cfg
+        meshActiveProfile = profileName
+        meshShowSetup = false
+        renderMeshProfileSelect()
+        closeMeshAdvanced()
+        try {
+          await saveMeshProfileOnService(profileName, cfg)
+        } catch (err) {
+          log('组网已启动，但档案保存失败，重启后可能无法自动恢复。' + (err instanceof Error ? ' ' + err.message : ''), 'warn')
+        }
+        log('组网已启动。', 'ok')
+        await refreshMeshStatus()
+        return true
       } catch (err) {
         log('启动失败：' + (err instanceof Error ? err.message : String(err)), 'err')
+        return false
+      } finally {
+        finishMeshAction()
+      }
+    }
+
+    $('btnMeshCreateStart')?.addEventListener('click', async () => {
+      if (meshTransition()) return
+      const requested = ($('meshSetupNetwork')?.value || '').trim()
+      let defaults: ReturnType<typeof createMeshInviteDefaults>
+      try {
+        defaults = createMeshInviteDefaults({ networkName: requested, psk: '', virtualIp: '' })
+      } catch (err) {
+        log(err instanceof Error ? err.message : String(err), 'warn')
+        return
+      }
+      applyMeshFieldValues({
+        meshNetwork: defaults.networkName,
+        meshPsk: defaults.psk,
+        meshVirtualIp: defaults.virtualIp,
+      })
+      meshPeers = []
+      renderMeshPeers()
+      const cfg = collectMeshConfig()
+      if (!cfg.networkName || !cfg.psk || !cfg.virtualIp) {
+        log('网络参数生成失败，请打开高级设置手动填写。', 'err')
+        return
+      }
+      const name = String(cfg.networkName)
+      if (await startMeshWithConfig(name, cfg)) {
+        const input = $('meshSetupNetwork')
+        if (input) input.value = ''
+        switchMeshSetupTab('create')
+        hideMeshConfig()
+      }
+    })
+
+    $('btnMeshJoinStart')?.addEventListener('click', async () => {
+      if (meshTransition()) return
+      const input = document.getElementById('meshInviteInput') as HTMLTextAreaElement | null
+      const uri = (input?.value || '').trim()
+      if (!uri) {
+        log('请粘贴邀请链接。', 'warn')
+        return
+      }
+      try {
+        const resp = await fetch('/api/mesh/invite/parse', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          credentials: 'same-origin', body: JSON.stringify({ uri }),
+        })
+        const parsed = await resp.json().catch(() => ({}))
+        if (!resp.ok) {
+          log('邀请链接解析失败：' + (parsed.error || `HTTP ${resp.status}`), 'err')
+          return
+        }
+        // 加入的是另一张网络：先清掉上一张网络的监听、中继与监测字段，
+        // 避免把旧值带进新网络。
+        clearMeshConfigForm()
+        applyMeshFieldValues(meshInviteFormValues(parsed))
+        meshPeers = parsed.peerNodeId
+          ? [{ nodeId: parsed.peerNodeId, addr: parsed.peerAddr || '', staticPub: parsed.peerPub || '', virtualIp: parsed.peerVip || '', name: parsed.peerName || undefined }]
+          : []
+        renderMeshPeers()
+        const cfg = collectMeshConfig()
+        const name = String(cfg.networkName || '邀请网络')
+        if (await startMeshWithConfig(name, cfg) && input) input.value = ''
+      } catch (err) {
+        log('加入网络失败：' + (err instanceof Error ? err.message : String(err)), 'err')
+      }
+    })
+
+    $('btnMeshStart')?.addEventListener('click', async () => {
+      if (meshTransition()) return
+      if (!meshActiveProfile) {
+        log('请先在「开始组网」创建网络或使用邀请。', 'warn')
+        return
+      }
+      const saved = meshProfiles[meshActiveProfile]
+      if (!saved) {
+        log('当前网络配置不存在，请重新选择。', 'warn')
+        return
+      }
+      applyMeshSaved(saved)
+      const cfg = collectMeshConfig()
+      await startMeshWithConfig(meshActiveProfile, cfg)
+    })
+
+    $('btnMeshSave')?.addEventListener('click', async () => {
+      if (meshTransition()) return
+      const cfg = collectMeshConfig()
+      if (!cfg.networkName || !cfg.psk || !cfg.virtualIp) {
+        log('请填写网络名称、网络密钥和本机虚拟 IP。', 'warn')
+        return
+      }
+      const previous = meshActiveProfile
+      // 档案名与网络名合并：改名即重命名档案，不再出现两个名字。
+      const name = String(cfg.networkName)
+      if (previous && previous !== name && meshRunning) {
+        log('请先停止组网，再修改网络名称。', 'warn')
+        return
+      }
+      if (previous && previous !== name && meshProfiles[name]) {
+        log('已有同名网络，请换一个名称。', 'warn')
+        return
+      }
+      const btn = $('btnMeshSave') as HTMLButtonElement | null
+      if (btn) btn.disabled = true
+      try {
+        meshProfiles[name] = cfg
+        if (previous && previous !== name) delete meshProfiles[previous]
+        meshActiveProfile = name
+        meshShowSetup = false
+        renderMeshProfileSelect()
+        await saveMeshProfileOnService(name, cfg)
+        await window.cfpilot.meshProfileSelect(name)
+        if (previous && previous !== name) {
+          try {
+            await window.cfpilot.meshProfileDelete(previous)
+          } catch (err) {
+            log('新网络已保存，但旧档案删除失败：' + (err instanceof Error ? err.message : String(err)), 'warn')
+          }
+        }
+        closeMeshAdvanced()
+        log('高级设置已保存。' + (meshRunning ? '重启组网后生效。' : ''), 'ok')
+        await refreshMeshProfiles()
+      } catch (err) {
+        log('保存失败：' + (err instanceof Error ? err.message : String(err)), 'err')
+        // 本地映射可能已经改过名，重新以服务端档案为准，避免界面与服务脱节。
+        await refreshMeshProfiles()
+      } finally {
+        if (btn) btn.disabled = false
+      }
+    })
+
+    $('btnMeshReset')?.addEventListener('click', async () => {
+      if (meshTransition()) return
+      if (!window.confirm('停止组网并删除本机保存的所有网络配置？其它设备不受影响。')) return
+      if (!beginMeshAction('stopping')) return
+      try {
+        if (meshRunning && !(await requestMeshStop())) return
+        const names = Object.keys(meshProfiles)
+        const results = await Promise.allSettled(names.map(name => window.cfpilot.meshProfileDelete(name)))
+        const failed = results.filter((result) => result.status === 'rejected').length
+        if (failed > 0) {
+          // 部分失败时不能假装已清空：以服务端剩余档案为准，让用户能重试。
+          await refreshMeshProfiles()
+          log(`有 ${failed} 个网络删除失败，请重试。`, 'err')
+          return
+        }
+        meshProfiles = {}
+        meshActiveProfile = ''
+        clearMeshConfigForm()
+        try {
+          for (const key of ['cfpilot-mesh-config', 'cfpilot-mesh-profiles', 'cfpilot-mesh-active-profile', 'cfpilot-mesh-invite']) {
+            localStorage.removeItem(key)
+          }
+        } catch { /* 存储不可用不阻断 */ }
+        renderMeshProfileSelect()
+        closeMeshAdvanced()
+        meshTopo?.setData([], [], { running: false, autoStart: meshPageActive })
+        await refreshMeshInvites()
+        log('已停止组网并清空本机配置。', 'ok')
       } finally {
         finishMeshAction()
       }
@@ -6129,6 +6237,7 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       txDropped?: number
       rxDropped?: number
       note?: string
+      network?: string
       peers?: Array<{
         nodeId: string
         virtualIp?: string
@@ -6138,6 +6247,7 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
         rttMs?: number
         lossRate?: number
         online?: boolean
+        blocked?: boolean
         name?: string
         punchState?: string
         punchKind?: string
@@ -6187,7 +6297,18 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
         runPill.className = 'topo-pill' + (running && !transition ? ' ok' : '')
       }
       meshRunning = running
+      updateMeshHomeVisibility()
       applyMeshButtons()
+      const onlineCount = (data.peers || []).filter((p) => p.online && !p.blocked).length
+      const liveNetwork = (data.network || '').trim() || meshActiveProfile
+      put('meshTopNetwork', liveNetwork || '未选择网络')
+      put('meshTopVip', running ? (data.virtualIp || '—') : '—')
+      put('meshTopPeers', running ? String(onlineCount + 1) : '0')
+      put('meshTopoSummary', transitionLabel || (running ? (onlineCount > 0 ? `${onlineCount} 台对端在线` : '等待对端加入') : meshActiveProfile ? '等待启动' : '还没有网络'))
+      if (running && Date.now() - lastInviteRefresh > 4000) {
+        lastInviteRefresh = Date.now()
+        void refreshMeshInvites()
+      }
       put('meshStatFrames', `${data.txFrames || 0} / ${data.rxFrames || 0}`)
       put('meshStatDrop', `${data.txDropped || 0} / ${data.rxDropped || 0}`)
       put('meshStatNat', data.natType || '—')
@@ -6214,9 +6335,9 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
           label: readableName(p.name, p.virtualIp || shortId(p.nodeId)),
           vip: p.virtualIp || shortId(p.nodeId),
           connType: (p.via === 'wss' || p.via === 'relay') ? 'relay' : 'p2p',
-          up: !!p.online,
-          rttMs: p.online ? (p.rttMs || null) : null,
-          lossPct: p.online ? Math.round((p.lossRate || 0) * 100) : null,
+          up: !!p.online && !p.blocked,
+          rttMs: p.online && !p.blocked ? (p.rttMs || null) : null,
+          lossPct: p.online && !p.blocked ? Math.round((p.lossRate || 0) * 100) : null,
           punchState: p.punchState,
           punchKind: p.punchKind,
         })
@@ -6289,9 +6410,9 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       if (peers.length === 0) {
         const tr = document.createElement('tr')
         const td = document.createElement('td')
-        td.colSpan = 6
+        td.colSpan = 7
         td.className = 'topo-peer-empty'
-        td.textContent = '还没有对端节点 —— 在下方「组网配置」添加对端，或粘贴邀请链接后启动组网。'
+        td.textContent = '还没有对端节点。启动网络后，在「邀请设备」中生成链接发给新设备。'
         tr.append(td)
         tbody.append(tr)
         return
@@ -6299,6 +6420,7 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       for (const p of peers) {
         const tr = document.createElement('tr')
         const punchLabel = (): string => {
+          if (p.blocked) return '本机已断开'
           if (p.punchState === 'direct') return '直连已建立'
           if (p.punchState === 'probing' || p.punchState === 'retrying') {
             return `打洞中${p.punchKind ? '·' + p.punchKind : ''}`
@@ -6328,7 +6450,20 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
           }
           tr.append(td)
         })
-        if (p.online || p.state === '已连接') tr.style.color = '#22c55e'
+        const actionTd = document.createElement('td')
+        const action = document.createElement('button')
+        action.className = 'btn btn-ghost'
+        action.style.padding = '3px 8px'
+        action.style.fontSize = '11.5px'
+        action.textContent = p.blocked ? '恢复' : '断开'
+        action.title = p.blocked ? '恢复本机与该设备的通信' : '仅在本机断开，可随时恢复'
+        action.addEventListener('click', () => {
+          if (p.blocked) void restoreMeshPeer(p.nodeId, p.name || '')
+          else void disconnectMeshPeer(p.nodeId, p.name || '')
+        })
+        actionTd.append(action)
+        tr.append(actionTd)
+        if (p.online && !p.blocked) tr.style.color = '#22c55e'
         tbody.append(tr)
       }
     }
@@ -6362,51 +6497,28 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
     }
     const clearMeshConfigForm = (): void => {
       applyMeshSaved({})
-      for (const id of ['meshInviteOut', 'meshInviteTtl', 'meshRelayIpPick', 'meshRelayDeployOut', 'meshRelayInitOut', 'peerNodeId', 'peerAddr', 'peerPub', 'peerVip']) {
+      for (const id of ['meshInviteOut', 'meshRelayIpPick', 'meshRelayDeployOut', 'meshRelayInitOut', 'peerNodeId', 'peerAddr', 'peerPub', 'peerVip']) {
         const element = document.getElementById(id) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null
         if (element) element.value = ''
       }
+      const ttl = document.getElementById('meshInviteTtl') as HTMLSelectElement | null
+      if (ttl) ttl.value = '2'
+      const setupName = $('meshSetupNetwork')
+      if (setupName) setupName.value = ''
     }
+
+    // 旧版把配置留在 localStorage：测试版直接丢弃，不再迁移或读取。
     try {
-      const saved = localStorage.getItem('cfpilot-mesh-config')
-      if (saved) applyMeshSaved(JSON.parse(saved) as Record<string, unknown>)
-      const savedProfiles = localStorage.getItem('cfpilot-mesh-profiles')
-      if (savedProfiles) {
-        const parsed = JSON.parse(savedProfiles) as Record<string, Record<string, unknown>>
-        if (parsed && typeof parsed === 'object') meshProfiles = parsed
-      }
-      meshActiveProfile = localStorage.getItem('cfpilot-mesh-active-profile') || ''
-      // 升级兼容：老用户只有单份配置，自动迁移成「默认网络」。
-      if (Object.keys(meshProfiles).length === 0 && saved) {
-        meshProfiles['默认网络'] = JSON.parse(saved) as Record<string, unknown>
-        meshActiveProfile = '默认网络'
+      for (const key of ['cfpilot-mesh-config', 'cfpilot-mesh-profiles', 'cfpilot-mesh-active-profile', 'cfpilot-mesh-invite']) {
+        localStorage.removeItem(key)
       }
       const edge = localStorage.getItem('cfpilot-mesh-edge-deploy')
       if (edge) lastEdgeDeploy = JSON.parse(edge) as typeof lastEdgeDeploy
-      const invite = localStorage.getItem('cfpilot-mesh-invite')
-      if (invite) {
-        const inviteOut = $('meshInviteOut') as unknown as HTMLTextAreaElement | null
-        if (inviteOut) inviteOut.value = invite
-      }
-    } catch { /* 忽略损坏的本地配置 */ }
+    } catch { /* 忽略损坏的本地缓存 */ }
 
-    const autoSaveMesh = (): void => {
-      if (meshProfileMode !== 'idle') return
-      try {
-        localStorage.setItem('cfpilot-mesh-config', JSON.stringify(collectMeshConfig()))
-      } catch { /* 存储不可用不阻断 */ }
-    }
-    const meshContent = $('meshContent')
-    if (meshContent) {
-      meshContent.addEventListener('input', autoSaveMesh)
-      meshContent.addEventListener('change', autoSaveMesh)
-    }
-    for (const id of ['meshNetwork', 'meshPsk', 'meshRelayDomain']) {
-      $(id)?.addEventListener('input', () => {
-        const room = $('meshRelayRoom')
-        if (room) room.value = ''
-      })
-    }
+    let meshShowSetup = true
+    let meshSetupReturn = ''
+    let lastInviteRefresh = 0
 
     const renderMeshProfileSelect = (): void => {
       const select = $sel('meshProfileSelect') as HTMLSelectElement | null
@@ -6416,106 +6528,263 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
         '<option value="">— 未选择网络 —</option>' +
         names.map((name) => `<option value="${escapeHtml(name)}">${escapeHtml(name)}</option>`).join('')
       select.value = meshActiveProfile && names.includes(meshActiveProfile) ? meshActiveProfile : ''
+      if (names.length === 0) meshShowSetup = true
+      updateMeshHomeVisibility()
       applyMeshButtons()
     }
 
-    const showMeshConfig = (mode: 'create' | 'edit', name: string): void => {
-      meshProfileMode = mode
-      const card = $('meshConfigCard')
-      const nameWrap = $('meshProfileNameWrap')
-      const nameInput = $('meshProfileName') as HTMLInputElement | null
+    const updateMeshHomeVisibility = (): void => {
+      const hasProfiles = Object.keys(meshProfiles).length > 0
+      const setup = $('meshSetupCard')
+      const current = $('meshCurrentCard')
+      const invite = $('meshInviteCard')
+      if (setup) setup.hidden = !meshShowSetup || meshRunning
+      if (current) current.hidden = meshShowSetup || !hasProfiles
+      if (invite) invite.hidden = !meshRunning
       const createBtn = $('btnMeshProfileCreate') as HTMLButtonElement | null
-      if (card) card.hidden = false
-      if (nameWrap) nameWrap.hidden = false
-      if (nameInput) nameInput.value = name
-      if (createBtn) createBtn.textContent = mode === 'create' ? '取消创建' : '创建网络'
-      card?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+      if (createBtn) createBtn.textContent = meshShowSetup && hasProfiles ? '返回当前网络' : '新建 / 加入'
+    }
+
+    const showMeshConfig = (_mode: 'create' | 'edit', _name: string): void => {
+      meshProfileMode = _mode
+      const modal = $('meshAdvancedModal')
+      if (modal) modal.hidden = false
     }
 
     const hideMeshConfig = (): void => {
       meshProfileMode = 'idle'
-      const card = $('meshConfigCard')
-      const nameWrap = $('meshProfileNameWrap')
-      const nameInput = $('meshProfileName')
-      const createBtn = $('btnMeshProfileCreate') as HTMLButtonElement | null
-      if (card) card.hidden = true
-      if (nameWrap) nameWrap.hidden = true
-      if (nameInput) nameInput.value = ''
-      if (createBtn) createBtn.textContent = '创建网络'
+      const modal = $('meshAdvancedModal')
+      if (modal) modal.hidden = true
     }
 
-    const persistMeshProfiles = (): void => {
+    const refreshMeshProfiles = async (): Promise<void> => {
+      if (!(await meshVariantReady)) return
       try {
-        localStorage.setItem('cfpilot-mesh-profiles', JSON.stringify(meshProfiles))
-        localStorage.setItem('cfpilot-mesh-active-profile', meshActiveProfile)
-      } catch { /* 存储不可用不阻断 */ }
-      renderMeshProfileSelect()
+        const state = await window.cfpilot.meshProfiles()
+        const next: Record<string, Record<string, unknown>> = {}
+        for (const profile of state.profiles || []) {
+          if (profile && typeof profile.name === 'string' && profile.config) next[profile.name] = profile.config
+        }
+        meshProfiles = next
+        const selected = typeof state.selected === 'string' ? state.selected : ''
+        meshActiveProfile = selected && next[selected] ? selected : (Object.keys(next).sort()[0] || '')
+        // 服务自动恢复网络时，refreshMeshStatus 可能先到；只要已有档案就展示
+        // 当前网络，不能因为运行中而把 setup 与 current 两块都藏掉。
+        meshShowSetup = Object.keys(next).length === 0
+        renderMeshProfileSelect()
+        if (meshActiveProfile && next[meshActiveProfile]) applyMeshSaved(next[meshActiveProfile])
+        updateMeshHomeVisibility()
+      } catch { /* 服务未就绪时保持空态 */ }
+    }
+
+    const refreshMeshInvites = async (): Promise<void> => {
+      const card = $('meshInviteCard')
+      if (!meshRunning || !(await meshVariantReady)) {
+        if (card) card.hidden = true
+        return
+      }
+      if (card) card.hidden = false
+      try {
+        const sessions = await window.cfpilot.meshInvites()
+        renderMeshInvites(sessions)
+      } catch { /* 邀请列表失败不打断拓扑刷新 */ }
+    }
+
+    const formatRemain = (ms: number): string => {
+      const sec = Math.max(0, Math.floor(ms / 1000))
+      const h = Math.floor(sec / 3600)
+      const m = Math.floor((sec % 3600) / 60)
+      if (h > 0) return `${h} 小时 ${m} 分`
+      return `${Math.max(1, m)} 分钟`
+    }
+
+    const renderMeshInvites = (sessions: CFPilotMeshInviteSession[]): void => {
+      const list = $('meshInviteSessions')
+      const badge = $('meshInviteBadge')
+      if (!list) return
+      list.textContent = ''
+      const now = Date.now()
+      const active = sessions.filter(s => !s.revoked && s.expiresAtMs > now)
+      const guestCount = active.reduce((sum, s) => sum + (s.guests?.length || 0), 0)
+      if (badge) badge.textContent = `${guestCount} 台加入`
+      if (active.length === 0) {
+        const empty = document.createElement('div')
+        empty.className = 'mesh-invite-empty'
+        empty.textContent = '还没有邀请会话。生成链接后，加入的设备会显示在这里。'
+        list.append(empty)
+        return
+      }
+      for (const session of active) {
+        const row = document.createElement('div')
+        row.className = 'mesh-invite-row'
+        const main = document.createElement('div')
+        main.className = 'g-main'
+        const title = document.createElement('span')
+        title.className = 'g-name'
+        title.textContent = `邀请 · 剩余 ${formatRemain(session.expiresAtMs - now)}`
+        const meta = document.createElement('span')
+        meta.className = 'g-meta'
+        const guests = session.guests || []
+        meta.textContent = guests.length > 0 ? `${guests.length} 台设备加入` : '等待设备加入'
+        main.append(title, meta)
+        const actions = document.createElement('div')
+        actions.className = 'g-actions'
+        const revoke = document.createElement('button')
+        revoke.className = 'btn btn-ghost'
+        revoke.textContent = '移除记录'
+        revoke.title = '只移除本机记录；已拿到链接的设备仍可在到期前加入'
+        revoke.addEventListener('click', async () => {
+          if (!window.confirm('移除这条邀请记录？已经拿到链接的设备仍可在到期前加入；要立即阻止，请删除网络并重新创建。')) return
+          try {
+            await window.cfpilot.meshInviteRevoke(session.id)
+            log('邀请记录已移除。', 'ok')
+            await refreshMeshInvites()
+          } catch (err) {
+            log('移除邀请记录失败：' + (err instanceof Error ? err.message : String(err)), 'err')
+          }
+        })
+        actions.append(revoke)
+        row.append(main, actions)
+        list.append(row)
+
+        for (const guest of guests) {
+          const guestRow = document.createElement('div')
+          guestRow.className = 'mesh-invite-row'
+          const guestMain = document.createElement('div')
+          guestMain.className = 'g-main'
+          const guestName = document.createElement('span')
+          guestName.className = 'g-name'
+          guestName.textContent = readableName(guest.name, shortId(guest.nodeId))
+          const guestMeta = document.createElement('span')
+          guestMeta.className = 'g-meta'
+          guestMeta.textContent = `${guest.virtualIp || '—'} · ${guest.blocked ? '已断开' : guest.online ? '在线' : '离线'}`
+          guestMain.append(guestName, guestMeta)
+          const guestActions = document.createElement('div')
+          guestActions.className = 'g-actions'
+          if (guest.blocked) {
+            const unblock = document.createElement('button')
+            unblock.className = 'btn btn-ghost'
+            unblock.textContent = '恢复'
+            unblock.addEventListener('click', () => void restoreMeshPeer(guest.nodeId, guest.name || ''))
+            guestActions.append(unblock)
+          } else {
+            const disconnect = document.createElement('button')
+            disconnect.className = 'btn btn-ghost'
+            disconnect.textContent = '断开'
+            disconnect.disabled = !guest.online
+            disconnect.addEventListener('click', () => void disconnectMeshPeer(guest.nodeId, guest.name || ''))
+            guestActions.append(disconnect)
+          }
+          guestRow.append(guestMain, guestActions)
+          list.append(guestRow)
+        }
+      }
+    }
+
+    const disconnectMeshPeer = async (nodeId: string, name: string): Promise<void> => {
+      if (!window.confirm(`断开与“${readableName(name, shortId(nodeId))}”的连接？仅本机生效，可随时恢复。`)) return
+      try {
+        await window.cfpilot.meshPeerDisconnect(nodeId)
+        log('已在本机断开该设备。', 'ok')
+        await Promise.all([refreshMeshStatus(), refreshMeshInvites()])
+      } catch (err) {
+        log('断开失败：' + (err instanceof Error ? err.message : String(err)), 'err')
+      }
+    }
+
+    const restoreMeshPeer = async (nodeId: string, name: string): Promise<void> => {
+      try {
+        await window.cfpilot.meshPeerUnblock(nodeId)
+        log(`已恢复与“${readableName(name, shortId(nodeId))}”的连接。`, 'ok')
+        await Promise.all([refreshMeshStatus(), refreshMeshInvites()])
+      } catch (err) {
+        log('恢复失败：' + (err instanceof Error ? err.message : String(err)), 'err')
+      }
     }
 
     $('btnMeshProfileCreate')?.addEventListener('click', () => {
       if (meshTransition()) return
-      clearMeshConfigForm()
-      if (meshProfileMode === 'create') {
-        hideMeshConfig()
+      if (meshRunning) {
+        log('请先停止组网，再新建或加入其它网络。', 'warn')
         return
       }
-      void (async () => {
-        if (!(await meshVariantReady)) return
-        try {
-          const resp = await fetch('/api/mesh/identity', { credentials: 'same-origin' })
-          const data = await resp.json().catch(() => ({}))
-          if (resp.ok && data.nodeId) {
-            const el = $('meshNodeId')
-            if (el) el.value = data.nodeId
-            localStorage.setItem('cfpilot-mesh-node-id', data.nodeId)
-          }
-        } catch { /* 身份读取失败不阻断创建 */ }
-      })()
-      showMeshConfig('create', '')
+      if (meshShowSetup && Object.keys(meshProfiles).length > 0) {
+        meshShowSetup = false
+        meshActiveProfile = meshSetupReturn && meshProfiles[meshSetupReturn] ? meshSetupReturn : (Object.keys(meshProfiles).sort()[0] || '')
+        renderMeshProfileSelect()
+        if (meshActiveProfile) applyMeshSaved(meshProfiles[meshActiveProfile])
+        updateMeshHomeVisibility()
+        return
+      }
+      meshSetupReturn = meshActiveProfile
+      meshShowSetup = true
+      meshActiveProfile = ''
+      clearMeshConfigForm()
+      switchMeshSetupTab('create')
+      renderMeshProfileSelect()
+      updateMeshHomeVisibility()
     })
 
     $('btnMeshProfileEdit')?.addEventListener('click', () => {
       if (meshTransition()) return
-      const name = $sel('meshProfileSelect')?.value || ''
+      const name = meshActiveProfile || $sel('meshProfileSelect')?.value || ''
       const saved = meshProfiles[name]
-      if (!name || !saved) { log('请先选择一个网络', 'warn'); return }
+      if (!name || !saved) { log('请先选择一个网络。', 'warn'); return }
       applyMeshSaved(saved)
       meshActiveProfile = name
-      persistMeshProfiles()
+      renderMeshProfileSelect()
       showMeshConfig('edit', name)
     })
 
     $('btnMeshProfileDelete')?.addEventListener('click', async () => {
       if (meshTransition()) return
-      const name = $sel('meshProfileSelect')?.value || ''
-      if (!name) { log('请先选择一个网络', 'warn'); return }
-      if (!window.confirm(`删除网络配置“${name}”？本机保存的配置与对端列表会被移除。`)) return
-      delete meshProfiles[name]
-      if (meshActiveProfile === name) meshActiveProfile = ''
-      hideMeshConfig()
-      persistMeshProfiles()
-      if (await meshVariantReady) {
-        try { await fetch('/api/mesh/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ action: 'delete', name }) }) } catch { /* 服务未启动时仅删本地 */ }
+      if (meshRunning) { log('请先停止组网，再删除网络。', 'warn'); return }
+      const name = meshActiveProfile || $sel('meshProfileSelect')?.value || ''
+      if (!name) { log('请先选择一个网络。', 'warn'); return }
+      if (!window.confirm(`删除网络“${name}”？本机保存的配置与邀请记录会被移除。`)) return
+      try {
+        await window.cfpilot.meshProfileDelete(name)
+        delete meshProfiles[name]
+        meshActiveProfile = ''
+        meshShowSetup = Object.keys(meshProfiles).length === 0
+        renderMeshProfileSelect()
+        const next = Object.keys(meshProfiles).sort()[0]
+        if (next) {
+          meshActiveProfile = next
+          await window.cfpilot.meshProfileSelect(next)
+          applyMeshSaved(meshProfiles[next])
+          renderMeshProfileSelect()
+        } else {
+          clearMeshConfigForm()
+        }
+        log(`已删除网络“${name}”。`, 'ok')
+      } catch (err) {
+        log('删除失败：' + (err instanceof Error ? err.message : String(err)), 'err')
       }
-      log(`已删除网络配置“${name}”`, 'ok')
     })
 
     $('meshProfileSelect')?.addEventListener('change', async () => {
       if (meshTransition()) return
+      if (meshRunning) { renderMeshProfileSelect(); return }
       const name = $sel('meshProfileSelect')?.value || ''
       meshActiveProfile = name
-      hideMeshConfig()
-      persistMeshProfiles()
+      meshShowSetup = false
+      if (name && meshProfiles[name]) applyMeshSaved(meshProfiles[name])
+      renderMeshProfileSelect()
       if (!name || !(await meshVariantReady)) return
-      try {
-        await fetch('/api/mesh/profiles', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ action: 'select', name }) })
-      } catch { /* 服务未启动时仅存本地 */ }
+      try { await window.cfpilot.meshProfileSelect(name) } catch { /* 服务未就绪时保留本机选择 */ }
+    })
+
+    $('btnMeshCopyInvite')?.addEventListener('click', () => {
+      const out = document.getElementById('meshInviteOut') as HTMLTextAreaElement | null
+      const value = (out?.value || '').trim()
+      if (!value) { log('还没有可复制的邀请链接。', 'warn'); return }
+      copy(value)
+      log('邀请链接已复制。', 'ok')
     })
 
     renderMeshProfileSelect()
-    if (meshActiveProfile && meshProfiles[meshActiveProfile]) {
-      applyMeshSaved(meshProfiles[meshActiveProfile])
-    }
+    void refreshMeshProfiles()
 
     void refreshRelayIpPick()
 
@@ -6540,7 +6809,6 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
           out.hidden = false
         }
         log('已生成服务器部署命令：粘到服务器 root shell 执行，再把输出里的 NodeId 粘回「粘贴部署输出回填」', 'ok')
-        autoSaveMesh()
       } catch (err) {
         log('生成部署命令失败：' + (err instanceof Error ? err.message : String(err)), 'warn')
       }
@@ -6564,7 +6832,6 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
           '（保存后重新启动组网生效）',
         'ok'
       )
-      autoSaveMesh()
     })
 
     $sel('meshRelayServerMode')?.addEventListener('change', () => {
@@ -6572,7 +6839,6 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       // 盲中继不带令牌：禁用而不是清空，切回令牌模式时用户填过的值还在。
       const el = $('meshRelayServerToken')
       if (el) el.disabled = blind
-      autoSaveMesh()
     })
   }
 
@@ -8798,35 +9064,25 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
     })()
 
     // 按构建变体显示组网入口：普通版隐藏「组网」页签与 mesh 教程，+mesh 版显示。
-    void (async () => {
-      try {
-        const enabled = await (window.cfpilot.meshEnabled?.() ?? Promise.resolve(false))
-        const navBtn = document.querySelector('#nav button[data-page="mesh"]') as HTMLElement | null
-        if (navBtn) navBtn.hidden = !enabled
-        const notice = document.getElementById('meshNotice')
-        const content = document.getElementById('meshContent')
-        if (notice) notice.hidden = enabled
-        if (content) content.hidden = !enabled
-        const meshTutorial = document.getElementById('tutorialMesh')
-        if (meshTutorial) meshTutorial.hidden = !enabled
-        const fillBtn = $('btnFillMeshConfig')
-        // 「填入组网配置」仅 +mesh 版有意义（普通版部署盲中继也不组网）
-        if (fillBtn && !enabled) fillBtn.hidden = true
-        // 「组网入口」页签同理由：普通版没有 /api/mesh/relay-scan
-        const meshScanTab = document.querySelector(
-          'button[data-scan-tab="mesh"]'
-        ) as HTMLElement | null
-        if (meshScanTab) meshScanTab.hidden = !enabled
-      } catch {
-        /* 端点不可用时（旧版外壳）保守隐藏组网入口 */
-        const navBtn = document.querySelector('#nav button[data-page="mesh"]') as HTMLElement | null
-        if (navBtn) navBtn.hidden = true
-        const meshScanTab = document.querySelector(
-          'button[data-scan-tab="mesh"]'
-        ) as HTMLElement | null
-        if (meshScanTab) meshScanTab.hidden = true
-      }
-    })()
+    // 复用启动时的那一次 /api/mesh/enabled 探测，普通版不再多发一条请求。
+    void meshVariantReady.then((enabled) => {
+      const navBtn = document.querySelector('#nav button[data-page="mesh"]') as HTMLElement | null
+      if (navBtn) navBtn.hidden = !enabled
+      const notice = document.getElementById('meshNotice')
+      const content = document.getElementById('meshContent')
+      if (notice) notice.hidden = enabled
+      if (content) content.hidden = !enabled
+      const meshTutorial = document.getElementById('tutorialMesh')
+      if (meshTutorial) meshTutorial.hidden = !enabled
+      const fillBtn = $('btnFillMeshConfig')
+      // 「填入组网配置」仅 +mesh 版有意义（普通版部署盲中继也不组网）
+      if (fillBtn && !enabled) fillBtn.hidden = true
+      // 「组网入口」页签同理由：普通版没有 /api/mesh/relay-scan
+      const meshScanTab = document.querySelector(
+        'button[data-scan-tab="mesh"]'
+      ) as HTMLElement | null
+      if (meshScanTab) meshScanTab.hidden = !enabled
+    })
   })
 })()
 

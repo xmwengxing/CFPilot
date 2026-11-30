@@ -44,6 +44,9 @@ type Config struct {
 	VirtualIP  string // 本节点虚拟 IP，如 "10.93.0.1"
 	MTU        int    // TUN MTU，默认 1400
 	Peers      []PeerConfig
+	// BlockedPeers 是已断开/拉黑的节点；启动时从 meshd 的邀请账本注入。
+	// 只用于本机过滤，不影响其它节点对该设备的转发。
+	BlockedPeers []NodeID
 	// Verbose 打开关键节点日志（通过 log.Printf 输出）。
 	Verbose bool
 	// RelayDomain / RelayRoom 是盲中继 WSS 地址（降级目标）；留空则禁用降级。

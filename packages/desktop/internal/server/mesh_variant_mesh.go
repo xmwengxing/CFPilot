@@ -3,6 +3,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/hex"
@@ -33,6 +34,7 @@ const wsaConnectionRefused = syscall.Errno(10061)
 func (s *Server) registerMeshControlRoutes(mux *http.ServeMux) {
 	for _, p := range []string{
 		"/api/mesh/status", "/api/mesh/start", "/api/mesh/stop", "/api/mesh/peers", "/api/mesh/profiles",
+		"/api/mesh/invites", "/api/mesh/invites/", "/api/mesh/peers/",
 		// 版本自报：排查「装了新包但服务还是旧二进制」时对照用
 		"/api/mesh/version",
 		// Prometheus 指标（W3）：面板/监控可直接抓取
@@ -241,7 +243,8 @@ func (s *Server) handleMeshIdentity(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleMeshInviteBuild 生成邀请链接。
+// handleMeshInviteBuild 兼容旧入口：把邀请生成转给 meshd 的会话账本。
+// 旧实现允许 ttl=0（永久链接）且不登记会话，测试版不再保留这种行为。
 func (s *Server) handleMeshInviteBuild(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "仅支持 POST"})
@@ -252,17 +255,45 @@ func (s *Server) handleMeshInviteBuild(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "参数非法: " + err.Error()})
 		return
 	}
-	// TTL 通过 query 传（?ttl=秒数），0/缺省=永久
-	var ttl int64
+	ttl := int64(mesh.InviteDefaultTTL)
 	if raw := r.URL.Query().Get("ttl"); raw != "" {
-		ttl, _ = strconv.ParseInt(raw, 10, 64)
+		if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+			ttl = parsed
+		}
 	}
-	uri, err := mesh.BuildInvite(req, ttl)
+	if ttl < mesh.InviteMinTTL {
+		ttl = mesh.InviteMinTTL
+	}
+	if ttl > mesh.InviteMaxTTL {
+		ttl = mesh.InviteMaxTTL
+	}
+	body, err := json.Marshal(map[string]any{"payload": req, "ttlSeconds": ttl})
 	if err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"uri": uri, "warning": mesh.SensitiveWarning()})
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	proxyReq, err := http.NewRequestWithContext(ctx, http.MethodPost, meshdAddr+"/api/mesh/invites", bytes.NewReader(body))
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "构造请求失败: " + err.Error()})
+		return
+	}
+	proxyReq.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(proxyReq)
+	if err != nil {
+		writeJSON(w, http.StatusServiceUnavailable, mesh.ActionResult{Error: "组网服务未运行，无法生成邀请"})
+		return
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		writeJSON(w, http.StatusBadGateway, mesh.ActionResult{Error: "无法读取组网服务响应"})
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(resp.StatusCode)
+	_, _ = w.Write(respBody)
 }
 
 // handleMeshInviteParse 解析邀请链接，返回可供 UI 一键填入的字段。
@@ -313,7 +344,11 @@ func proxyMeshRequest(w http.ResponseWriter, r *http.Request, client *http.Clien
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), limit)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, r.Method, addr+r.URL.Path, r.Body)
+	target := addr + r.URL.Path
+	if r.URL.RawQuery != "" {
+		target += "?" + r.URL.RawQuery
+	}
+	req, err := http.NewRequestWithContext(ctx, r.Method, target, r.Body)
 	if err != nil {
 		writeJSON(w, http.StatusBadGateway, map[string]any{"error": "构造请求失败: " + err.Error()})
 		return

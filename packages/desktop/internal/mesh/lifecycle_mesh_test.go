@@ -222,6 +222,36 @@ func TestMeshLifecycleOneWayInviteRelaysAndPromotesBothPeers(t *testing.T) {
 	}
 	assertMeshPacket(t, inviterTun, joinerTun, toJoiner)
 	assertMeshPacket(t, joinerTun, inviterTun, toInviter)
+
+	// 本机断开：状态里仍保留该对端（带 blocked），而不是从列表消失。
+	if err := inviter.DisconnectPeer(joinerID.NodeID); err != nil {
+		t.Fatal(err)
+	}
+	waitForMeshPeerBlocked(t, inviter, true)
+	if err := inviter.ReconnectPeer(joinerID.NodeID); err != nil {
+		t.Fatal(err)
+	}
+	waitForMeshPeerBlocked(t, inviter, false)
+	assertMeshPacket(t, inviterTun, joinerTun, toJoiner)
+}
+
+func waitForMeshPeerBlocked(t *testing.T, node *meshLifecycle, blocked bool) {
+	t.Helper()
+	deadline := time.NewTimer(3 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(10 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		status := node.Status()
+		if len(status.Peers) == 1 && status.Peers[0].Blocked == blocked && status.Peers[0].Online != blocked {
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-deadline.C:
+			t.Fatalf("对端 blocked=%t 状态未生效: %+v", blocked, status.Peers)
+		}
+	}
 }
 
 func waitForMeshPeerTransports(t *testing.T, inviter, joiner *meshLifecycle, via string) {

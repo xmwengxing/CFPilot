@@ -196,6 +196,7 @@
 
   const post = (path, body) => call('POST', path, body === undefined ? {} : body)
   const get = (path) => call('GET', path)
+  const del = (path) => call('DELETE', path)
 
   /* ------------------------------------------------------------------ */
   /* SSE 事件总线                                                        */
@@ -1269,6 +1270,28 @@
 
     meshProfileDelete: function (name) {
       return post('/api/mesh/profiles', { action: 'delete', name: name })
+    },
+
+    /* ---------------- 组网：邀请会话与本机断开 ---------------- */
+
+    meshInvites: function () {
+      return get('/api/mesh/invites')
+    },
+
+    meshInviteCreate: function (payload, ttlSeconds) {
+      return post('/api/mesh/invites', { payload: payload, ttlSeconds: ttlSeconds })
+    },
+
+    meshInviteRevoke: function (id) {
+      return del('/api/mesh/invites/' + encodeURIComponent(id))
+    },
+
+    meshPeerDisconnect: function (nodeId) {
+      return post('/api/mesh/peers/' + encodeURIComponent(nodeId) + '/disconnect')
+    },
+
+    meshPeerUnblock: function (nodeId) {
+      return post('/api/mesh/peers/' + encodeURIComponent(nodeId) + '/unblock')
     },
 
     /** 纯本地的部署信息（内置内核 + 最近一次部署留档），不联网、不用 Token。 */

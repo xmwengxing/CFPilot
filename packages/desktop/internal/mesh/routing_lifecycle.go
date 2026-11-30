@@ -88,10 +88,16 @@ func (m *meshLifecycle) routeTable() *RouteTable {
 // 握手的 Init/Resp 与业务数据都走这里 —— 否则 A 与 C 不直连时，A 永远发不出
 // 给 C 的握手帧，多跳也就只能转控制帧、数据面依旧不通。
 func (m *meshLifecycle) sendToPeer(ctx context.Context, dst NodeID, frameBytes []byte) (PeerLink, error) {
+	if m.isBlocked(dst) {
+		return nil, fmt.Errorf("mesh: 对端已断开")
+	}
 	if link := m.linkForPeer(dst); link != nil {
 		return link, link.Send(ctx, frameBytes)
 	}
 	for _, hop := range m.forwardHops(dst, nil) {
+		if m.isBlocked(hop) {
+			continue
+		}
 		link := m.linkForPeer(hop)
 		if link == nil {
 			continue

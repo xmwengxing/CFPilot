@@ -87,13 +87,16 @@ const checks = [
 
   // 命名网络档案：创建/修改/删除 + 当前网络选择框。
   ['index.html 有当前网络选择框', html.includes('id="meshProfileSelect"')],
-  ['index.html 有配置名称输入框', html.includes('id="meshProfileName"')],
-  ['index.html 配置名称改为网络配置名称', html.includes('>网络配置名称 ⓘ</label>')],
-  ['index.html 配置名称有悬浮说明', html.includes('data-tip="本机档案名，不是组网网络名"')],
+  ['index.html 有创建 / 使用邀请两个入口', html.includes('data-setup-tab="create"') && html.includes('data-setup-tab="join"')],
+  ['index.html 有高级设置弹窗', html.includes('id="meshAdvancedModal"')],
+  ['index.html 无旧拓扑启动按钮', !html.includes('id="btnTopoStart"')],
   ['index.html 有创建网络按钮', html.includes('id="btnMeshProfileCreate"')],
   ['index.html 有修改网络按钮', html.includes('id="btnMeshProfileEdit"')],
   ['index.html 有删除网络按钮', html.includes('id="btnMeshProfileDelete"')],
-  ['renderer.js 有网络档案逻辑', js.includes('cfpilot-mesh-profiles')],
+  ['renderer.js 有网络档案逻辑', js.includes('meshProfiles') && js.includes('meshProfileSave')],
+  // 普通版必须只探测一次 /api/mesh/enabled，之后不得轮询；组网页签按结果隐藏。
+  ['renderer.js 只探测一次组网变体', (js.match(/meshEnabled/g) || []).length === 1],
+  ['renderer.js 按变体隐藏组网页签', js.includes('data-page="mesh"')],
 
   // 定时任务清单：编辑只针对**单条**任务。
   //

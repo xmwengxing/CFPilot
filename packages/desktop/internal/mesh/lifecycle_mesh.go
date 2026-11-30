@@ -43,6 +43,7 @@ type meshLifecycle struct {
 	fsm         *HandshakeFSM
 	links       map[NodeID]PeerLink // peer -> PeerLink
 	peerStatic  map[NodeID][]byte   // verified peer tunnel public keys
+	blocked     map[NodeID]struct{} // 本机已断开的对端：不收、不发、不重新发现
 	vipTable    *VirtualIPTable
 	gossip      *Gossip // 描述符库：动态发现对端虚拟 IP（对齐 MobiHop Gossip）
 	// lastOKRx 记录「最近一次成功解密该对端帧」的时刻，用于判定会话是否已失效。
@@ -307,6 +308,12 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 	// 4. FSM（sendFn 经 peer 的 PeerLink 发帧）
 	m.links = make(map[NodeID]PeerLink)
 	m.peerStatic = make(map[NodeID][]byte)
+	m.blocked = make(map[NodeID]struct{}, len(m.cfg.BlockedPeers))
+	for _, id := range m.cfg.BlockedPeers {
+		if id != (NodeID{}) && id != m.cfg.NodeID {
+			m.blocked[id] = struct{}{}
+		}
+	}
 	m.recvLoops = make(map[NodeID]*recvLoop)
 	// 线速版本登记表：FSM / 探针 / 数据面共用一个实例，保证「学到 v1 后全部降级」。
 	m.wireVersions = NewPeerWireVersions()
@@ -745,6 +752,9 @@ func (m *meshLifecycle) installWssRoomLocked(ctx context.Context, room *WssRoom)
 		m.degrade.SetWssRoom(room)
 	}
 	for id := range m.peerStatic {
+		if m.blockedLocked(id) {
+			continue
+		}
 		current := m.links[id]
 		if current != nil && !current.IsRelayed() && m.fsm.HasSession(id) {
 			continue
@@ -757,7 +767,7 @@ func (m *meshLifecycle) installWssRoomLocked(ctx context.Context, room *WssRoom)
 	}
 	room.SetPeerHandler(func(id NodeID, link PeerLink) {
 		m.mu.Lock()
-		if ctx.Err() != nil || m.room != room || id == m.cfg.NodeID {
+		if ctx.Err() != nil || m.room != room || id == m.cfg.NodeID || m.blockedLocked(id) {
 			m.mu.Unlock()
 			return
 		}
@@ -886,6 +896,11 @@ func (m *meshLifecycle) tunToPeersLoop(ctx context.Context) {
 			}
 			continue // 未知目标：丢弃（最小集，无子网网关）
 		}
+		if m.isBlocked(peerID) {
+			m.txDropped.Add(1)
+			m.drops.sendFail.Add(1)
+			continue
+		}
 		// 确保会话（无则触发握手）
 		sess, hasSession := m.fsm.Session(peerID)
 		if !hasSession {
@@ -951,6 +966,9 @@ func (m *meshLifecycle) syncRecvLoops(ctx context.Context) {
 		return
 	}
 	for id, link := range m.links {
+		if m.blockedLocked(id) {
+			continue
+		}
 		if loop := m.recvLoops[id]; loop != nil {
 			if loop.link == link {
 				continue
@@ -1009,8 +1027,56 @@ func (m *meshLifecycle) linkForPeer(id NodeID) PeerLink {
 	return m.links[id]
 }
 
+// DisconnectPeer 在本机断开一个对端：立即停止收发，并在 meshd 重启后继续阻断。
+//
+// 这是**发起方本机**的隔离，不是全网撤销：其它节点若仍能直达该设备，仍可能
+// 与它通信。协议里没有管理员签名，不能把本地拉黑伪装成全网踢出。
+func (m *meshLifecycle) DisconnectPeer(id NodeID) error {
+	if id == (NodeID{}) || id == m.cfg.NodeID {
+		return fmt.Errorf("mesh: 不能断开本机")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.blocked == nil {
+		m.blocked = make(map[NodeID]struct{})
+	}
+	m.blocked[id] = struct{}{}
+	return nil
+}
+
+// ReconnectPeer 解除本机阻断；链路与会话仍在时下一帧即可恢复。
+func (m *meshLifecycle) ReconnectPeer(id NodeID) error {
+	if id == (NodeID{}) || id == m.cfg.NodeID {
+		return fmt.Errorf("mesh: 不能恢复本机")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	delete(m.blocked, id)
+	return nil
+}
+
+func (m *meshLifecycle) BlockedPeer(id NodeID) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.blockedLocked(id)
+}
+
+func (m *meshLifecycle) blockedLocked(id NodeID) bool {
+	_, ok := m.blocked[id]
+	return ok
+}
+
+func (m *meshLifecycle) isBlocked(id NodeID) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.blockedLocked(id)
+}
+
 func (m *meshLifecycle) registerDiscoveredPeer(d NodeDescriptor) {
 	if d.NodeID == m.cfg.NodeID || len(d.TunnelPub) != 32 || d.Verify() != nil {
+		return
+	}
+	if m.isBlocked(d.NodeID) {
 		return
 	}
 	pub := append([]byte(nil), d.TunnelPub[:]...)
@@ -1065,8 +1131,14 @@ func (m *meshLifecycle) recvFromPeer(loopCtx context.Context, id NodeID, link Pe
 			}
 			continue
 		}
+		if m.isBlocked(id) {
+			continue
+		}
 		parsed, err := Decode(frame)
 		if err != nil {
+			continue
+		}
+		if m.isBlocked(parsed.Src) {
 			continue
 		}
 		m.rxFrames.Add(1)
@@ -1296,8 +1368,26 @@ func (m *meshLifecycle) Status() Status {
 		}
 	}
 
+	// 持久化的断开名单可能没有对应配置或链路（例如重启前断开的是发现出来的
+	// 对端）。仍要列出来，否则用户无法在界面上恢复它。
+	for id := range m.blocked {
+		if views[id] != nil {
+			continue
+		}
+		views[id] = &peerView{peer: Peer{NodeID: id.Hex(), State: "已断开（本机）"}, set: true}
+	}
+
 	for id, v := range views {
 		p := &v.peer
+		if m.blockedLocked(id) {
+			p.Blocked = true
+			p.Online = false
+			p.State = "已断开（本机）"
+			p.Via = peerTransportName(m.links[id])
+			p.PunchState, p.PunchKind = "", ""
+			st.Peers = append(st.Peers, *p)
+			continue
+		}
 		// 会话状态：已连接 / 已断开（无响应）/ 握手中 / 未连接（仅配置）
 		if _, ok := m.fsm.Session(id); ok {
 			// 有会话不等于还活着：对端停止组网后我们仍持有旧会话。

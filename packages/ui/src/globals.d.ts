@@ -200,6 +200,28 @@ interface CFPilotEdgeCheckResult {
   warnings: string[]
 }
 
+interface CFPilotMeshInviteGuest {
+  nodeId: string
+  name?: string
+  virtualIp?: string
+  firstSeenMs: number
+  lastSeenMs: number
+  online: boolean
+  blocked: boolean
+}
+
+interface CFPilotMeshInviteSession {
+  id: string
+  createdAtMs: number
+  expiresAtMs: number
+  revoked: boolean
+  network: string
+  seedAddr?: string
+  suggestedIp?: string
+  knownPeers?: string[]
+  guests: CFPilotMeshInviteGuest[]
+}
+
 interface Window {
   cfpilot: {
     /** 当前构建是否启用 +mesh 组网变体（普通版 false，+mesh 版 true） */
@@ -214,6 +236,17 @@ interface Window {
     meshProfileSave(name: string, config: Record<string, unknown>): Promise<Record<string, unknown>>
     meshProfileSelect(name: string): Promise<Record<string, unknown>>
     meshProfileDelete(name: string): Promise<Record<string, unknown>>
+    /** 当前网络的邀请会话（只含设备元数据，不含 PSK / 链接） */
+    meshInvites(): Promise<CFPilotMeshInviteSession[]>
+    /** 生成邀请并登记会话；ttlSeconds 由界面选择（默认 2 小时） */
+    meshInviteCreate(
+      payload: Record<string, unknown>,
+      ttlSeconds: number
+    ): Promise<{ ok: boolean; uri: string; session: CFPilotMeshInviteSession; warning?: string }>
+    meshInviteRevoke(id: string): Promise<Record<string, unknown>>
+    /** 在本机断开设备（不是全网撤销） */
+    meshPeerDisconnect(nodeId: string): Promise<Record<string, unknown>>
+    meshPeerUnblock(nodeId: string): Promise<Record<string, unknown>>
     /** 列出所有账户配置（不含 Token 明文） */
     listProfiles(): Promise<CFPilotProfileView[]>
     /** 新建账户配置并激活（可一次携带 cfToken，避免空凭据窗口） */

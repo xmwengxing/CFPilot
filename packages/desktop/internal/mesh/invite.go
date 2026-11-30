@@ -26,6 +26,9 @@ type InvitePayload struct {
 	VirtualIP string `json:"virtual_ip"`          // 发起方虚拟 IP
 	Suggested string `json:"suggested,omitempty"` // 建议对端虚拟 IP
 	Exp       int64  `json:"exp,omitempty"`       // 过期时间 Unix 秒，0=永久
+	// SID 是 meshd 的邀请会话 ID（非密钥材料）。加入方不需要理解它；
+	// 发起方用它把「这条链接」与「后来出现的设备」对应起来，便于记录与移除。
+	SID string `json:"sid,omitempty"`
 	// Alias 是发起方设备名（监测台 alias / 主机名），让加入方节点列表能显示对端设备名。
 	Alias string `json:"alias,omitempty"`
 
@@ -198,6 +201,33 @@ func localIPv4s() []string {
 		}
 	}
 	return out
+}
+
+// NextPeerIP 在 self 所在的 /24 里找一个尚未占用的虚拟 IP。
+// used 可以包含本机、在线对端以及未使用邀请的预留地址；其它网段会被忽略。
+// .0 / .1 / .255 保留给网络号、网关与广播地址。
+func NextPeerIP(self string, used []string) (string, bool) {
+	ip := net.ParseIP(strings.TrimSpace(self)).To4()
+	if ip == nil {
+		return "", false
+	}
+	var taken [256]bool
+	taken[0], taken[1], taken[255] = true, true, true
+	taken[ip[3]] = true
+	for _, raw := range used {
+		other := net.ParseIP(strings.TrimSpace(raw)).To4()
+		if other == nil || other[0] != ip[0] || other[1] != ip[1] || other[2] != ip[2] {
+			continue
+		}
+		taken[other[3]] = true
+	}
+	for last := 2; last <= 254; last++ {
+		if taken[last] {
+			continue
+		}
+		return fmt.Sprintf("%d.%d.%d.%d", ip[0], ip[1], ip[2], last), true
+	}
+	return "", false
 }
 
 // BuildInvite 生成邀请链接。

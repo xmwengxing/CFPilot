@@ -1591,6 +1591,104 @@
 
     .topo-peer-empty { color: var(--text-muted); text-align: center; padding: 18px 8px; }
 
+    /* +mesh：状态条 + 双栏工作区。桌面左栏看拓扑与设备，右栏做当前网络的少量主操作。 */
+    .card[hidden] { display: none !important; }
+    .mesh-statusbar {
+      position: sticky; top: 0; z-index: 20;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+      padding: 12px 16px; margin-bottom: 16px;
+      background: var(--bg-card);
+      border: 1px solid var(--border); border-radius: var(--radius-lg);
+      box-shadow: 0 6px 18px rgba(2, 6, 23, .12);
+    }
+    .mesh-status-main { display: flex; align-items: center; gap: 12px; min-width: 0; }
+    .mesh-status-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .mesh-status-copy strong {
+      font-size: 14px; font-weight: 650; color: var(--text-main);
+      overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    }
+    .mesh-status-copy span { font-size: 12px; color: var(--text-muted); }
+    .mesh-status-copy b {
+      color: var(--text-secondary); font-weight: 600;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .mesh-status-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+    .mesh-grid {
+      display: grid; grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
+      gap: 16px; align-items: start;
+    }
+    .mesh-main, .mesh-side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+    .mesh-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+    .mesh-card-head h2 { margin: 0; }
+    .mesh-side-card h2 { margin-bottom: 10px; }
+    .mesh-side-card select { width: 100%; }
+    #meshSetupCard .pair, #meshInviteCard .pair { grid-template-columns: minmax(0, 1fr); }
+    #meshInviteCard .pair textarea { min-height: 84px; }
+    .mesh-current-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+    .mesh-mini-btn { padding: 4px 9px; font-size: 12px; }
+    .mesh-wide-btn { width: 100%; justify-content: center; margin-top: 4px; }
+    .mesh-tabs {
+      display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
+      padding: 3px; margin-bottom: 12px;
+      background: var(--bg-elevated, rgba(148, 163, 184, .08));
+      border: 1px solid var(--border); border-radius: 9px;
+    }
+    .mesh-tabs button {
+      border: 0; border-radius: 6px; padding: 7px 8px;
+      background: transparent; color: var(--text-muted);
+      font-size: 12.5px; font-weight: 600; cursor: pointer;
+    }
+    .mesh-tabs button.active { background: var(--bg-card); color: var(--text-main); box-shadow: 0 1px 3px rgba(2, 6, 23, .25); }
+    .mesh-setup-pane .pair { margin-top: 0; }
+    .mesh-setup-pane .tip { margin-top: 10px; }
+    .mesh-invite-list { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+    .mesh-invite-list[hidden] { display: none !important; }
+    .mesh-invite-row {
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
+      padding: 10px; border: 1px solid var(--border); border-radius: 8px;
+      background: var(--bg-elevated, rgba(148, 163, 184, .04));
+    }
+    .mesh-invite-row .g-main { min-width: 0; flex: 1; }
+    .mesh-invite-row .g-name { display: block; font-size: 12.5px; font-weight: 600; color: var(--text-main); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mesh-invite-row .g-meta { display: block; margin-top: 2px; font-size: 11.5px; color: var(--text-muted); }
+    .mesh-invite-row .g-actions { display: flex; gap: 6px; flex-shrink: 0; }
+    .mesh-invite-row .g-actions .btn { padding: 3px 7px; font-size: 11.5px; }
+    .mesh-invite-row .g-actions .btn[disabled] { opacity: .55; cursor: default; }
+    .mesh-invite-empty { padding: 10px 0 2px; font-size: 12px; color: var(--text-muted); }
+    .mesh-table-scroll { overflow-x: auto; }
+    .mesh-table-scroll table { min-width: 700px; }
+    .mesh-danger {
+      display: flex; align-items: center; justify-content: space-between; gap: 14px;
+      margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--border);
+    }
+    .mesh-danger b { display: block; font-size: 12.5px; color: var(--text-main); }
+    .mesh-danger p { margin: 3px 0 0; font-size: 11.5px; line-height: 1.6; color: var(--text-muted); }
+    .mesh-advanced-modal {
+      width: min(980px, calc(100vw - 48px));
+      max-height: calc(100vh - 48px);
+    }
+    .mesh-advanced-modal .modal-body { padding: 4px 20px 18px; }
+    .mesh-config-card { padding: 12px 0 0; }
+    .mesh-config-card .pair { margin-top: 0; }
+    .mesh-config-card textarea { width: 100%; }
+    @media (max-width: 980px) {
+      .mesh-statusbar { flex-direction: column; align-items: stretch; gap: 10px; position: static; }
+      .mesh-status-actions { justify-content: flex-start; }
+      .mesh-grid { display: flex; flex-direction: column; }
+      .mesh-side { order: 1; width: 100%; }
+      .mesh-main { order: 2; width: 100%; }
+      .mesh-advanced-modal {
+        width: calc(100vw - 24px);
+        max-height: calc(100vh - 24px);
+      }
+      .mesh-advanced-modal .modal-body { padding: 4px 14px 16px; }
+      .mesh-danger { align-items: flex-start; flex-direction: column; }
+    }
+    @media (max-width: 600px) {
+      .mesh-status-actions .btn { flex: 1 1 auto; }
+      .mesh-side-card { padding: 16px; }
+    }
+
     @media (max-width: 900px) {
       .topo-stage { height: 300px; }
       .topo-badge { top: 8px; right: 8px; }
@@ -1681,7 +1779,7 @@
     <nav id="nav" class="tabs">
       <button type="button" data-page="cred" class="active">🔑 凭据</button>
       <button type="button" data-page="deploy">🚀 部署</button>
-      <button type="button" data-page="mesh">🕸️ 组网</button>
+      <button type="button" data-page="mesh" hidden>🕸️ 组网</button>
       <button type="button" data-page="scan">⚡ 优选</button>
       <button type="button" data-page="sources">🌐 数据源</button>
       <button type="button" data-page="about">📘 说明</button>
@@ -2245,108 +2343,162 @@
           </div>
 
           <div id="meshContent">
-            <div class="card" id="meshTopoCard">
-              <h2>
-                <span class="dot"></span>🕸️ 网络拓扑
+            <div class="mesh-statusbar">
+              <div class="mesh-status-main">
                 <span class="topo-pill" id="meshStatRunning">未运行</span>
-              </h2>
-              <p class="desc">
-                画布实时绘制本机与对端链路；IPv6 地址放在画布底部，统计信息在画布下方一行显示。
-                还没组网时画布会显示待连接动画，不再是空白。
-              </p>
+                <div class="mesh-status-copy">
+                  <strong id="meshTopNetwork">未选择网络</strong>
+                  <span>本机 VIP <b id="meshTopVip">—</b> · 在线 <b id="meshTopPeers">0</b></span>
+                </div>
+              </div>
+              <div class="mesh-status-actions">
+                <button class="btn btn-primary" id="btnMeshStart" disabled>启动组网</button>
+                <button class="btn btn-ghost" id="btnMeshStop" disabled>停止组网</button>
+                <button class="btn btn-ghost" id="btnMeshAdvanced">高级设置</button>
+              </div>
+            </div>
 
-              <div id="topoWrap" class="topo-stage">
-                <canvas id="topoCanvas"></canvas>
-                <!--
-                  状态浮层：文案与按钮由 renderer 按「未启动 / 等待对端」切换；
-                  有对端后整块淡出（class 控制，不用 hidden —— 会被 display 覆盖）。
-                -->
-                <div id="topoEmpty" class="topo-empty">
-                  <div class="topo-empty-ring"><span></span></div>
-                  <div class="topo-empty-body">
-                    <strong id="topoEmptyTitle">组网未启动</strong>
-                    <p id="topoEmptyText">填好下方「组网配置」后点「启动组网」，这里会实时画出节点与链路。</p>
-                    <div class="topo-empty-actions">
-                      <button type="button" class="btn btn-ghost" id="btnTopoStart">启动组网</button>
-                      <button type="button" class="topo-link" id="btnTopoConfig">去填配置</button>
+            <div class="mesh-grid">
+              <div class="mesh-main">
+                <div class="card" id="meshTopoCard">
+                  <div class="mesh-card-head">
+                    <h2><span class="dot"></span>网络拓扑</h2>
+                    <span class="topo-pill ghost" id="meshTopoSummary">等待启动</span>
+                  </div>
+                  <div id="topoWrap" class="topo-stage">
+                    <canvas id="topoCanvas"></canvas>
+                    <div id="topoEmpty" class="topo-empty">
+                      <div class="topo-empty-ring"><span></span></div>
+                      <div class="topo-empty-body">
+                        <strong id="topoEmptyTitle">组网未启动</strong>
+                        <p id="topoEmptyText">在「开始组网」创建网络或粘贴邀请，启动后这里会实时画出节点与链路。</p>
+                      </div>
                     </div>
+                    <div class="topo-badge" id="topoBadge" title="点击查看全部在线节点虚拟 IP">待启动</div>
+                    <div class="topo-ip-list" id="topoIpList" hidden></div>
+                    <div class="topo-legend">
+                      <span><i style="background:#22c55e"></i>直连</span>
+                      <span><i style="background:#f59e0b"></i>中继</span>
+                      <span><i style="background:#475569"></i>离线</span>
+                    </div>
+                    <div class="topo-ipv6" id="topoIpv6">IPv6：—</div>
+                  </div>
+
+                  <div class="topo-metrics">
+                    <div class="topo-metric"><span class="v" id="meshStatFrames">0 / 0</span><span class="k">出站 / 入站帧</span></div>
+                    <div class="topo-metric"><span class="v" id="meshStatDrop">0 / 0</span><span class="k">丢弃（出/入）</span></div>
+                    <div class="topo-metric"><span class="v" id="meshStatNat">—</span><span class="k">NAT 类型</span></div>
+                    <div class="topo-metric"><span class="v" id="meshStatReflex">—</span><span class="k">公网映射</span></div>
+                  </div>
+                  <div id="meshStatNote" class="tip" style="margin-top:10px"></div>
+                </div>
+
+                <div class="card" id="meshPeerCard">
+                  <div class="mesh-card-head">
+                    <h2><span class="dot"></span>节点列表</h2>
+                    <span class="topo-pill ghost" id="meshPeerBadge">0 个对端</span>
+                  </div>
+                  <p class="desc">对端节点与链路状态。断开只在本机生效，可随时恢复。</p>
+                  <div class="mesh-table-scroll">
+                    <table class="tbl" style="width:100%;font-size:13px">
+                      <thead>
+                        <tr><th>设备名</th><th>对端虚拟 IP</th><th>传输</th><th>状态 / 打洞</th><th>RTT</th><th title="基于 UDP 探针；经 WSS 中继时 100% 不代表中继链路丢包">UDP 探测丢包</th><th>操作</th></tr>
+                      </thead>
+                      <tbody id="meshLivePeers">
+                        <tr><td colspan="7" class="topo-peer-empty">还没有对端节点。启动网络后，在「邀请设备」中生成链接发给新设备。</td></tr>
+                      </tbody>
+                    </table>
                   </div>
                 </div>
-                <div class="topo-badge" id="topoBadge" title="点击查看全部在线节点虚拟 IP">待启动</div>
-                <div class="topo-ip-list" id="topoIpList" hidden></div>
-                <div class="topo-legend">
-                  <span><i style="background:#22c55e"></i>直连</span>
-                  <span><i style="background:#f59e0b"></i>中继</span>
-                  <span><i style="background:#475569"></i>离线</span>
+              </div>
+
+              <aside class="mesh-side">
+                <div class="card mesh-side-card" id="meshCurrentCard" hidden>
+                  <div class="mesh-card-head">
+                    <h2>当前网络</h2>
+                    <button class="btn btn-ghost mesh-mini-btn" id="btnMeshProfileCreate">新建 / 加入</button>
+                  </div>
+                  <select id="meshProfileSelect" aria-label="当前网络"><option value="">— 未选择网络 —</option></select>
+                  <div class="mesh-current-actions">
+                    <button class="btn btn-ghost" id="btnMeshProfileEdit">编辑参数</button>
+                    <button class="btn btn-ghost" id="btnMeshProfileDelete">删除网络</button>
+                  </div>
                 </div>
-                <div class="topo-ipv6" id="topoIpv6">IPv6：—</div>
-              </div>
 
-              <div class="topo-metrics">
-                <div class="topo-metric"><span class="v" id="meshStatFrames">0 / 0</span><span class="k">出站 / 入站帧</span></div>
-                <div class="topo-metric"><span class="v" id="meshStatDrop">0 / 0</span><span class="k">丢弃（出/入）</span></div>
-                <div class="topo-metric"><span class="v" id="meshStatNat">—</span><span class="k">NAT 类型</span></div>
-                <div class="topo-metric"><span class="v" id="meshStatReflex">—</span><span class="k">公网映射</span></div>
-              </div>
-              <div id="meshStatNote" class="tip" style="margin-top:10px"></div>
+                <div class="card mesh-side-card" id="meshSetupCard">
+                  <h2>开始组网</h2>
+                  <div class="mesh-tabs" id="meshSetupTabs" role="tablist">
+                    <button type="button" class="active" data-setup-tab="create" role="tab" aria-selected="true">创建网络</button>
+                    <button type="button" data-setup-tab="join" role="tab" aria-selected="false">使用邀请</button>
+                  </div>
+                  <div class="mesh-setup-pane" data-setup-pane="create">
+                    <div class="pair">
+                      <label for="meshSetupNetwork">网络名称（可选）</label>
+                      <input type="text" id="meshSetupNetwork" placeholder="留空自动生成" maxlength="48" />
+                    </div>
+                    <button class="btn btn-primary mesh-wide-btn" id="btnMeshCreateStart">创建并启动</button>
+                    <p class="tip">自动生成网络密钥与本机虚拟地址。启动后在这里邀请设备。</p>
+                  </div>
+                  <div class="mesh-setup-pane" data-setup-pane="join" hidden>
+                    <div class="pair">
+                      <label for="meshInviteInput">邀请链接</label>
+                      <textarea id="meshInviteInput" rows="4" placeholder="粘贴发起方发来的邀请链接"></textarea>
+                    </div>
+                    <button class="btn btn-primary mesh-wide-btn" id="btnMeshJoinStart">加入并启动</button>
+                    <p class="tip">会自动填入网络名、密钥与发起方信息，无需手抄节点 ID。</p>
+                  </div>
+                </div>
+
+                <div class="card mesh-side-card" id="meshInviteCard" hidden>
+                  <div class="mesh-card-head">
+                    <h2>邀请设备</h2>
+                    <span class="topo-pill ghost" id="meshInviteBadge">0 台加入</span>
+                  </div>
+                  <p class="desc">链接到期即失效。把链接发给新设备，对方粘贴后加入当前网络。</p>
+                  <div class="pair">
+                    <label for="meshInviteTtl">链接有效期</label>
+                    <select id="meshInviteTtl">
+                      <option value="1">1 小时</option>
+                      <option value="2" selected>2 小时</option>
+                      <option value="24">24 小时</option>
+                    </select>
+                  </div>
+                  <button class="btn btn-primary mesh-wide-btn" id="btnMeshMakeInvite">生成邀请链接</button>
+                  <div class="pair">
+                    <label for="meshInviteOut">邀请链接</label>
+                    <textarea id="meshInviteOut" readonly rows="3" placeholder="生成的邀请链接显示在这里"></textarea>
+                  </div>
+                  <div class="btn-row" style="margin-top:8px">
+                    <button class="btn btn-ghost" id="btnMeshCopyInvite">复制链接</button>
+                  </div>
+                  <p class="tip" id="meshInviteWarning">邀请链接含网络密钥与可选监测令牌，只发给你信任的设备。</p>
+                  <div id="meshInviteSessions" class="mesh-invite-list"></div>
+                </div>
+              </aside>
             </div>
+          </div>
 
-            <div class="card" id="meshPeerCard">
-              <h2>
-                <span class="dot"></span>📡 节点列表
-                <span class="topo-pill ghost" id="meshPeerBadge">0 个对端</span>
-              </h2>
-              <p class="desc">只列对端节点与链路状态，每 2 秒刷新。为空时按拓扑卡里的排查线索逐项检查。</p>
-              <div style="overflow-x:auto">
-                <table class="tbl" style="width:100%;font-size:13px">
-                  <thead>
-                    <tr><th>设备名</th><th>对端虚拟 IP</th><th>传输</th><th>状态 / 打洞</th><th>RTT</th><th title="基于 UDP 探针；经 WSS 中继时 100% 不代表中继链路丢包">UDP 探测丢包</th></tr>
-                  </thead>
-                  <tbody id="meshLivePeers">
-                    <tr><td colspan="6" class="topo-peer-empty">还没有对端节点 —— 在下方「组网配置」添加对端，或粘贴邀请链接后启动组网。</td></tr>
-                  </tbody>
-                </table>
+          <div class="modal-mask" id="meshAdvancedModal" hidden>
+            <div class="modal mesh-advanced-modal" role="dialog" aria-modal="true" aria-labelledby="meshAdvancedTitle">
+              <div class="modal-head">
+                <b id="meshAdvancedTitle">高级设置</b>
+                <span class="spacer"></span>
+                <button class="btn btn-ghost" id="btnMeshAdvancedClose">关闭</button>
               </div>
-            </div>
-
-            <div class="card" id="meshProfileCard">
-              <h2><span class="dot"></span>💾 当前网络</h2>
-              <p class="desc">
-                “当前网络”是本机保存的一套配置档案；“组网网络名 / 网络密钥”在下方配置卡里，所有组网设备必须一致。
-                创建/修改后会显示配置卡；点击“启动组网”成功会自动保存并收起配置卡。服务重启后会自动恢复最后启动的网络。
-              </p>
-              <div class="btn-row" style="flex-wrap:wrap;gap:8px;align-items:center">
-                <select id="meshProfileSelect" aria-label="当前网络" style="min-width:220px"><option value="">— 未选择网络 —</option></select>
-                <button class="btn btn-ghost" id="btnMeshProfileCreate">创建网络</button>
-                <button class="btn btn-ghost" id="btnMeshProfileEdit">修改网络</button>
-                <button class="btn btn-ghost" id="btnMeshProfileDelete">删除网络</button>
-              </div>
-              <div class="pair" id="meshProfileNameWrap" hidden style="margin-top:10px;max-width:420px">
-                <label for="meshProfileName" class="has-tip" data-tip="本机档案名，不是组网网络名">网络配置名称 ⓘ</label>
-                <input type="text" id="meshProfileName" placeholder="如：家里-公司、实验室" />
-              </div>
-            </div>
-
-            <div class="card" id="meshConfigCard" hidden>
-              <h2><span class="dot"></span>⚙️ 组网配置</h2>
-              <p class="desc">
-                <b>推荐流程</b>：一台设备点「生成邀请链接」，其余设备各粘贴一次并点「启动组网」。
-                发起方也要点「启动组网」。不要双端互贴，否则会把旧对端留在列表里。
-                网络名、PSK 与虚拟 IP 会自动补全；部署盲中继后可一键填入域名。
-              </p>
-              <div class="pair-grid">
+              <div class="modal-body">
+                <div class="mesh-config-card" id="meshConfigCard">
+                  <p class="desc">网络参数、连接与打洞、服务器中继、监测与手动对端。保存后下次启动生效。</p>
+                  <div class="dim" style="margin:4px 0 8px;font-weight:600">网络参数</div>
+                  <div class="pair-grid">
                 <div class="pair"><label for="meshNodeId" class="has-tip" data-tip="【自动生成】本机在网络里的身份证，16 位十六进制，由本地身份密钥派生，无需填写。各节点天然不同；字典序小的作为握手发起方。若克隆了配置导致 ID 冲突，软件会自动重新生成。">本节点 ID（自动生成）ⓘ</label><input type="text" id="meshNodeId" readonly style="opacity:.75;cursor:default" placeholder="启动后自动生成" /></div>
-                <div class="pair"><label for="meshNetwork" class="has-tip" data-tip="留空时，生成邀请链接会自动创建网络名。所有节点使用同一邀请链接即可保持一致。">网络名</label><input type="text" id="meshNetwork" placeholder="生成邀请链接时自动创建" /></div>
+                <div class="pair"><label for="meshNetwork" class="has-tip" data-tip="留空时，生成邀请链接会自动创建网络名。所有节点使用同一邀请链接即可保持一致。">网络名称</label><input type="text" id="meshNetwork" placeholder="生成邀请链接时自动创建" /></div>
                 <div class="pair"><label for="meshPsk" class="has-tip" data-tip="留空时，生成邀请链接会创建 256 位随机网络密钥。邀请链接含有此密钥，请勿公开分享。">网络密钥</label><input type="password" id="meshPsk" placeholder="生成邀请链接时自动创建" /></div>
                 <div class="pair"><label for="meshVirtualIp" class="has-tip" data-tip="留空时自动分配。所有节点必须在同一 /24 网段。">本机虚拟 IP</label><input type="text" id="meshVirtualIp" placeholder="生成邀请链接时自动分配" /></div>
                 <div class="pair"><label for="meshRelayDomain" class="has-tip" data-tip="【强烈建议】WSS 盲中继域名。&#10;⚠️ 留空时不会打洞：打洞信令只经已建立的中继链路发送，没有中继就只能靠邀请里的地址本身可达来直连，跨 NAT 的两个网络必然连不上。&#10;先在「部署」页部署盲中继，再点「填入组网配置」自动带入。&#10;示例：relay.example.com">盲中继域名 ⓘ</label><input type="text" id="meshRelayDomain" placeholder="部署盲中继后自动填入" /></div>
                 <input type="hidden" id="meshRelayRoom" />
               </div>
 
-              <details class="fold">
-                <summary>高级选项（监听 / 打洞 / 服务器中继 / 监测台 / 对端）</summary>
-                <div class="fold-body">
-                  <div class="dim" style="margin:4px 0 8px;font-weight:600">监听</div>
+                  <div class="dim" style="margin:18px 0 8px;font-weight:600">连接与打洞</div>
                   <div class="pair-grid">
                     <div class="pair"><label for="meshListen" class="has-tip" data-tip="【可选】本机接收对端数据的 UDP 端口，默认 0.0.0.0:51820。同机多节点要改不同端口；有防火墙时放行该 UDP 端口。&#10;示例：0.0.0.0:51831">UDP 监听 ⓘ</label><input type="text" id="meshListen" placeholder="如 0.0.0.0:51820" /></div>
                     <div class="pair"><label for="meshTunName" class="has-tip" data-tip="【可选】虚拟网卡名，留空=cfpilot0。同机多节点必须不同（如 cfpilotA / cfpilotB），否则冲突。&#10;示例：cfpilotA">TUN 网卡名 ⓘ</label><input type="text" id="meshTunName" placeholder="留空 = cfpilot0" /></div>
@@ -2424,45 +2576,20 @@
                   </div>
                   <div class="btn-row"><button class="btn btn-ghost" id="btnAddPeer">添加对端</button></div>
                   <div id="peerList" class="dim" style="margin-top:8px;font-size:12.5px">暂无对端</div>
-                </div>
-              </details>
 
-              <details class="fold" id="meshInviteFold" open>
-              <summary>邀请链接（推荐：一端生成，每台新设备各粘贴一次）</summary>
-                <div class="fold-body">
-                  <p class="hint" style="line-height:1.8">
-                    <b>发起方</b>：填好「网络名 / PSK / 本节点虚拟 IP」后点「生成邀请链接」，把链接发给对端。
-                    <b>加入方</b>：在这台设备上把链接粘贴到下方输入框，点「启动组网」——
-                    软件会自动解析链接、填好网络参数与对端并启动，<b>无需手抄 ID/公钥，也无需单独点"添加对端"</b>。
-                    <br><b>不要双端互贴</b>：发起方只需生成并启动；每台新设备各粘贴一次即可。
-                    多设备组网时，后续设备也用同一条链接，彼此之间不需要来回粘贴。
-                    链接里的 PSK 与监测令牌是明文（base64 非加密），只发给你信任的设备。
-                  </p>
-                  <div class="btn-row" style="margin-top:8px">
-                    <button class="btn btn-ghost" id="btnMeshMakeInvite">生成邀请链接</button>
-                    <input type="text" id="meshInviteTtl" placeholder="有效期小时（留空=永久）" style="max-width:180px" />
+                  <div class="mesh-danger">
+                    <div>
+                      <b>重置本机组网设置</b>
+                      <p>停止当前网络，并清空本机保存的网络参数、对端与邀请记录。不会影响其它设备。</p>
+                    </div>
+                    <button class="btn btn-ghost" id="btnMeshReset">清空组网设置</button>
                   </div>
-                  <textarea id="meshInviteOut" readonly placeholder="生成的邀请链接显示在这里" style="width:100%;min-height:56px;margin-top:8px;font-family:monospace;font-size:11px"></textarea>
-                  <div class="btn-row" style="margin-top:8px">
-                    <input type="text" id="meshInviteInput" placeholder="加入方：粘贴对端发来的邀请链接，然后点底部「启动组网」" style="flex:1" />
-                  </div>
-                  <p class="tip" style="margin-top:8px" id="meshInviteWarning">
-                    邀请链接含明文网络密钥（仅 base64 编码，非加密）。请勿发到公开群聊/日志/issue，泄露只能全网轮换 PSK。
-                  </p>
                 </div>
-              </details>
-
-              <div class="btn-row" style="margin-top:12px">
-                <button class="btn btn-ghost" id="btnMeshReset" title="停止已运行的组网，并清空本机浏览器中的组网表单、对端列表、邀请与临时缓存">清空组网设置</button>
-                <button class="btn btn-ghost" id="btnMeshSave">保存配置</button>
-                <button class="btn btn-primary" id="btnMeshStart">启动组网</button>
-                <button class="btn btn-ghost" id="btnMeshStop" disabled>停止组网</button>
               </div>
-              <p class="tip" style="margin-top:8px">
-                点「启动组网」后，软件会把配置交给已安装的提权服务自动创建虚拟网卡并运行，
-                <b>无需命令行、无需手动保存 JSON 文件</b>。首次启动若弹出系统授权框，点「允许」即可。
-                托盘图标右键也能启停服务、查看节点列表。
-              </p>
+              <div class="modal-foot">
+                <span class="tip" style="margin:0">保存后下次启动生效。</span>
+                <button class="btn btn-primary" id="btnMeshSave">保存参数</button>
+              </div>
             </div>
           </div>
         </section>

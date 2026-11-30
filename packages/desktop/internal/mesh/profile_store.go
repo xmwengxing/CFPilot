@@ -18,6 +18,13 @@ type SavedProfile struct {
 	Config Config `json:"config"`
 }
 
+// profileStoreVersion 是当前档案格式版本。
+//
+// v2 是 +mesh 测试版的新起点：旧档案（v1）里的网络名、PSK、虚拟 IP、身份与
+// 监测令牌都可能来自旧交互，继续沿用会把旧配置带进新流程。升级时**直接清空**，
+// 不迁移、不保留选中项，由用户重新创建网络或粘贴邀请。
+const profileStoreVersion = 2
+
 // ProfileState 是落盘格式。
 //
 // Selected 指向下次服务启动时要恢复的档案；AutoStart 为 true 时 meshd 在服务
@@ -44,7 +51,7 @@ func NewProfileStore(dataDir string) (*ProfileStore, error) {
 	s := &ProfileStore{path: filepath.Join(dataDir, "mesh-profiles.json")}
 	raw, err := os.ReadFile(s.path)
 	if os.IsNotExist(err) {
-		s.state = ProfileState{Version: 1, Profiles: []SavedProfile{}}
+		s.state = ProfileState{Version: profileStoreVersion, Profiles: []SavedProfile{}}
 		return s, nil
 	}
 	if err != nil {
@@ -53,8 +60,14 @@ func NewProfileStore(dataDir string) (*ProfileStore, error) {
 	if err := json.Unmarshal(raw, &s.state); err != nil {
 		return nil, fmt.Errorf("mesh profiles: 解析失败: %w", err)
 	}
-	if s.state.Version == 0 {
-		s.state.Version = 1
+	// 测试版不保留任何旧档案：旧版本直接清零并立刻落盘，
+	// 避免服务重启后又从同一条旧数据恢复出旧网络。
+	if s.state.Version < profileStoreVersion {
+		s.state = ProfileState{Version: profileStoreVersion, Profiles: []SavedProfile{}}
+		if err := s.saveLocked(); err != nil {
+			return nil, err
+		}
+		return s, nil
 	}
 	if s.state.Profiles == nil {
 		s.state.Profiles = []SavedProfile{}
@@ -168,7 +181,7 @@ func (s *ProfileStore) Delete(name string) error {
 }
 
 func (s *ProfileStore) saveLocked() error {
-	s.state.Version = 1
+	s.state.Version = profileStoreVersion
 	raw, err := json.MarshalIndent(s.state, "", "  ")
 	if err != nil {
 		return fmt.Errorf("mesh profiles: 编码失败: %w", err)

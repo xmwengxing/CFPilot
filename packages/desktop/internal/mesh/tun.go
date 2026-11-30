@@ -60,6 +60,14 @@ type Lifecycle interface {
 	Status() Status
 }
 
+// PeerGuard 是可选能力：支持本机断开/恢复单个对端。
+// 用可选接口而不是扩大 Lifecycle，测试桩和只读实现不必被迫实现。
+type PeerGuard interface {
+	DisconnectPeer(id NodeID) error
+	ReconnectPeer(id NodeID) error
+	BlockedPeer(id NodeID) bool
+}
+
 // Status 是组网状态快照（插件边界的数据契约）。
 //
 // 字段刻意保持精简且与协议无关：Phase 3b 内部实现变化时，
@@ -130,8 +138,10 @@ type Peer struct {
 	// State 是给人看的状态：已连接 / 握手中 / 等待对端。
 	State  string `json:"state,omitempty"`
 	Online bool   `json:"online"`
-	Via    string `json:"via,omitempty"` // "udp" / "wss"
-	RTTMs  int64  `json:"rttMs,omitempty"`
+	// Blocked 表示本机已主动断开该对端；链路与配置仍保留，可恢复。
+	Blocked bool   `json:"blocked,omitempty"`
+	Via     string `json:"via,omitempty"` // "udp" / "wss"
+	RTTMs   int64  `json:"rttMs,omitempty"`
 	// PunchState / PunchKind 给界面显示持续的打洞进度：
 	// state = idle / probing / retrying / direct / failed；
 	// kind = ipv6 / stun / host / port-predict / wss。

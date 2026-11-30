@@ -99,7 +99,7 @@ test("parseFrame 拒绝畸形帧", () => {
   const cases = [
     ["bad_magic", buildFrame({ magic: 0x4e })],
     ["bad_version", buildFrame({ version: 0x03 })],
-    ["unknown_type", buildFrame({ msgType: 0x08 })],
+    ["unknown_type", buildFrame({ msgType: 0x09 })],
     // v1 帧的保留字节仍必须为 0（v2 才允许 key_meta）。
     ["reserved_nonzero", buildFrame({ version: LEGACY_VERSION, reserved: 1 })],
     ["ttl_out_of_range", buildFrame({ ttl: 65 })],
@@ -124,6 +124,37 @@ test("parseFrame 边界：恰好 MAX_WIRE_FRAME 可接受", () => {
   assert.equal(parseFrame(frame).ok, true);
 });
 
+test("ISS-P1-08 ②：0x08 UdpProbe 可解析（与 Rust try_from 一致）但中继一律丢弃", () => {
+  // 解析：0x08 是合法注册类型，不再是 unknown_type。
+  const probe = parseOk(buildFrame({ msgType: 0x08, dstHex: dst }));
+  assert.equal(probe.msgType, 0x08);
+  // 转发决策：无论单播还是广播，都必须丢弃。
+  assert.deepEqual(decideForward(probe, src, [src, dst]), {
+    kind: "drop",
+    reason: "udp_probe_not_relayed",
+  });
+  const probeBroadcast = parseOk(buildFrame({ msgType: 0x08, dstHex: broadcast }));
+  assert.deepEqual(decideForward(probeBroadcast, src, [src, dst]), {
+    kind: "drop",
+    reason: "udp_probe_not_relayed",
+  });
+});
+
+test("ISS-P1-08 ①：Src 必须等于发送方 peer_id，否则丢弃（单播/广播都覆盖）", () => {
+  const peers = [src, dst, "2222222222222222"];
+  // 发送方 dst 身份发 src 名义的帧 ⇒ 伪造源。
+  const spoofedUnicast = parseOk(buildFrame({ dstHex: src }));
+  assert.deepEqual(decideForward(spoofedUnicast, dst, peers), {
+    kind: "drop",
+    reason: "src_mismatch",
+  });
+  const spoofedBroadcast = parseOk(buildFrame({ dstHex: broadcast }));
+  assert.deepEqual(decideForward(spoofedBroadcast, dst, peers), {
+    kind: "drop",
+    reason: "src_mismatch",
+  });
+});
+
 test("decideForward：单播命中 / 未命中 / 自我单播", () => {
   const peers = [src, dst, "2222222222222222"];
   const parsed = parseOk(buildFrame({ dstHex: dst }));
@@ -143,16 +174,15 @@ test("decideForward：单播命中 / 未命中 / 自我单播", () => {
   });
 });
 
-test("decideForward：广播扇出排除发送方且稳定排序", () => {
-  const peers = ["3333333333333333", src, "2222222222222222", dst];
+test("decideForward：广播只返回广播决策，由调用方单次遍历扇出", () => {
+  const peers = new Set(["3333333333333333", src, "2222222222222222", dst]);
   const parsed = parseOk(buildFrame({ dstHex: broadcast }));
-  assert.deepEqual(decideForward(parsed, src, peers), {
-    kind: "broadcast",
-    targets: ["2222222222222222", "3333333333333333", dst].sort(),
-  });
+  assert.deepEqual(decideForward(parsed, src, peers), { kind: "broadcast" });
+  // 不再为广播分配/排序 targets 数组（避免 O(n log n) 与瞬时内存）。
+  assert.equal("targets" in decideForward(parsed, src, peers), false);
 
   // 房间只有发送方自己 ⇒ 不产生回声。
-  assert.deepEqual(decideForward(parsed, src, [src]), {
+  assert.deepEqual(decideForward(parsed, src, new Set([src])), {
     kind: "drop",
     reason: "no_members",
   });

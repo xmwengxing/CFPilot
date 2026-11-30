@@ -1243,10 +1243,30 @@ func (c *Client) CreateD1Database(ctx context.Context, accountID, name string) (
 // QueryD1 在 D1 执行一条 SQL（POST .../d1/database/{id}/query，body {sql}）。
 // DDL 幂等（CREATE IF NOT EXISTS），无结果行也正常返回。
 func (c *Client) QueryD1(ctx context.Context, accountID, databaseID, sql string) error {
-	var out []map[string]any
+	_, err := c.QueryD1Rows(ctx, accountID, databaseID, sql)
+	return err
+}
+
+// D1QueryResult 是 D1 /query 返回的单条查询结果（result 数组的一项）。
+// 非 SELECT 语句的 Results 为空，但 Success 仍为 true。
+type D1QueryResult struct {
+	Success bool             `json:"success"`
+	Results []map[string]any `json:"results"`
+}
+
+// QueryD1Rows 执行 SQL 并返回首条查询的结果行（SELECT 用）。
+// 盲中继的 schema 版本检查需要读取行；部署只关心成功/失败时仍可用 QueryD1。
+func (c *Client) QueryD1Rows(ctx context.Context, accountID, databaseID, sql string) ([]map[string]any, error) {
+	var out []D1QueryResult
 	path := fmt.Sprintf("/accounts/%s/d1/database/%s/query",
 		url.PathEscape(accountID), url.PathEscape(databaseID))
-	return c.doJSON(ctx, http.MethodPost, path, map[string]string{"sql": sql}, &out)
+	if err := c.doJSON(ctx, http.MethodPost, path, map[string]string{"sql": sql}, &out); err != nil {
+		return nil, err
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out[0].Results, nil
 }
 
 // DeleteD1Database 删除 D1（清理测试库用）。

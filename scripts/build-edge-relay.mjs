@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 /**
- * 把权威 edge 工程（packages/edge-relay/）编译成 CLI/桌面版内置资产。
+ * 把上游同步副本（packages/edge-relay/，源自 MobiHop/edge）编译成 CLI/桌面版内置资产。
  *
  * 产出（packages/cli/assets/edge-relay/）：
  *   - worker.js      : index.ts + proto.ts 经 esbuild 打包成单文件 ESM（import "./proto.ts" 被内联）
  *   - dashboard.html : 面板原样拷贝（部署时替换 DEFAULT_API 为实际 WorkerUrl）
- *   - schema.sql     : 两份 migrations 合并（供需要 SQL 文本的场景；运行时用 src 常量）
+ *   - schema.sql     : 三份 migrations 合并（供需要 SQL 文本的场景；运行时用 src 常量）
  *
  * 为什么构建期预编译：运行时零编译、零依赖（CLI 零运行时依赖铁律），
  * esbuild 只是 devDependency。
@@ -23,7 +23,7 @@ const outDir = join(repoRoot, 'packages', 'cli', 'assets', 'edge-relay')
 const entry = join(relaySrc, 'src', 'index.ts')
 const dashSrc = join(relaySrc, 'dashboard.html')
 if (!existsSync(entry) || !existsSync(dashSrc)) {
-  throw new Error('[edge-relay] 缺少权威源码，先确认 packages/edge-relay 已同步')
+  throw new Error('[edge-relay] 缺少源文件，先确认 packages/edge-relay 已从 MobiHop/edge 同步')
 }
 
 mkdirSync(outDir, { recursive: true })
@@ -61,7 +61,8 @@ writeFileSync(join(outDir, 'dashboard-worker.js'), dashboardWorker, 'utf8')
 
 const m1 = readFileSync(join(relaySrc, 'migrations', '0001_init.sql'), 'utf8')
 const m2 = readFileSync(join(relaySrc, 'migrations', '0002_auth.sql'), 'utf8')
-writeFileSync(join(outDir, 'schema.sql'), `${m1}\n${m2}\n`, 'utf8')
+const m3 = readFileSync(join(relaySrc, 'migrations', '0003_monitor_v2.sql'), 'utf8')
+writeFileSync(join(outDir, 'schema.sql'), `${m1}\n${m2}\n${m3}\n`, 'utf8')
 
 console.log(
   `[edge-relay] 已生成资产：worker.js ${(code.length / 1024).toFixed(1)}KB / ` +

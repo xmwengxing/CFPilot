@@ -1,18 +1,15 @@
 /**
  * 盲中继 / 云监测台 D1 schema（内置常量）。
  *
- * 来源：packages/edge-relay/cf-worker-relay/migrations/{0001_init.sql,0002_auth.sql}，
+ * 来源：MobiHop edge/cf-worker-relay/migrations/{0001_init.sql,0002_auth.sql,0003_monitor_v2.sql}，
  * 即权威 edge 工程的迁移文件。这里以 TS 常量内置，是为了让部署时**动态建库后
  * 立即初始化**，不依赖 wrangler、不依赖本地 migration 文件、不使用任何硬编码
  * database_id（原 wrangler.toml 里的 f18c66ff-... 是别人账户的库）。
  *
  * 维护约定：改 schema 时必须两处同步 ——
- *   1. packages/edge-relay/.../migrations/*.sql（权威）
+ *   1. MobiHop edge/cf-worker-relay/migrations/*.sql（权威）
  *   2. 本文件的常量字符串
  * 且两处 SQL 语义必须一致（CREATE IF NOT EXISTS 保证重复部署幂等）。
- *
- * 这些 SQL 受 FILELIST.json 之外的保护：edge-relay 的哈希清单覆盖 migrations
- * 文件，本常量由单测断言与 migrations 文件一致（见 edge-relay-schema.test.ts）。
  */
 
 /** devices 表：监测台设备心跳（与 Worker 的 handleHeartbeat / handleDevices 对齐） */
@@ -29,7 +26,7 @@ CREATE TABLE IF NOT EXISTS devices (
 );
 CREATE INDEX IF NOT EXISTS idx_devices_last_seen ON devices(last_seen_ms DESC);`
 
-/** auth / sessions 表：监测台登录鉴权（与 Worker 的 PBKDF2 + Bearer session 对齐） */
+/** auth / sessions 表：监测台登录鉴权（与 Worker 的 PBKDF2 + session 对齐） */
 export const SCHEMA_AUTH_SQL = `-- 云监测台鉴权 D1 schema（来自 edge-relay/migrations/0002_auth.sql）
 CREATE TABLE IF NOT EXISTS auth (
   id INTEGER PRIMARY KEY,
@@ -44,15 +41,70 @@ CREATE TABLE IF NOT EXISTS sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at_ms);`
 
-/** 按顺序执行的完整 schema（先建业务表，再建鉴权表） */
-export const EDGE_RELAY_SCHEMAS: readonly string[] = [SCHEMA_DEVICES_SQL, SCHEMA_AUTH_SQL]
+/** 0003：指标、历史样本、哈希会话、登录限流 */
+export const SCHEMA_MONITOR_V2_SQL = `-- 云监测台 v2（来自 edge-relay/migrations/0003_monitor_v2.sql）
+ALTER TABLE devices ADD COLUMN first_seen_ms INTEGER;
+ALTER TABLE devices ADD COLUMN path_tier TEXT;
+ALTER TABLE devices ADD COLUMN relay_connected INTEGER;
+ALTER TABLE devices ADD COLUMN direct_peers INTEGER;
+ALTER TABLE devices ADD COLUMN relay_peers INTEGER;
+ALTER TABLE devices ADD COLUMN total_peers INTEGER;
+ALTER TABLE devices ADD COLUMN avg_rtt_ms INTEGER;
+ALTER TABLE devices ADD COLUMN p95_rtt_ms INTEGER;
+ALTER TABLE devices ADD COLUMN tx_bytes INTEGER;
+ALTER TABLE devices ADD COLUMN rx_bytes INTEGER;
+ALTER TABLE devices ADD COLUMN uptime_s INTEGER;
+ALTER TABLE devices ADD COLUMN last_sample_bucket INTEGER;
+
+UPDATE devices SET first_seen_ms = last_seen_ms WHERE first_seen_ms IS NULL;
+
+CREATE TABLE IF NOT EXISTS device_samples (
+  node_id TEXT NOT NULL,
+  bucket_ms INTEGER NOT NULL,
+  online INTEGER NOT NULL,
+  path_tier TEXT,
+  relay_connected INTEGER,
+  direct_peers INTEGER,
+  relay_peers INTEGER,
+  avg_rtt_ms INTEGER,
+  p95_rtt_ms INTEGER,
+  tx_bytes INTEGER,
+  rx_bytes INTEGER,
+  PRIMARY KEY (node_id, bucket_ms)
+);
+CREATE INDEX IF NOT EXISTS idx_samples_bucket ON device_samples(bucket_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_devices_online_seen ON devices(online DESC, last_seen_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_devices_path_seen ON devices(path_tier, last_seen_ms DESC);
+
+CREATE TABLE IF NOT EXISTS sessions_v2 (
+  token_hash TEXT PRIMARY KEY,
+  csrf_hash TEXT NOT NULL,
+  created_at_ms INTEGER NOT NULL,
+  expires_at_ms INTEGER NOT NULL
+);
+DROP TABLE IF EXISTS sessions;
+ALTER TABLE sessions_v2 RENAME TO sessions;
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at_ms);
+
+CREATE TABLE IF NOT EXISTS auth_attempts (
+  key TEXT PRIMARY KEY,
+  window_start_ms INTEGER NOT NULL,
+  count INTEGER NOT NULL
+);`
+
+/** 按顺序执行的完整 schema（先建业务表，再建鉴权表，最后升级 v2） */
+export const EDGE_RELAY_SCHEMAS: readonly string[] = [
+  SCHEMA_DEVICES_SQL,
+  SCHEMA_AUTH_SQL,
+  SCHEMA_MONITOR_V2_SQL,
+]
 
 /**
  * 把 schema 拆成逐条 SQL 语句。
  *
  * Cloudflare D1 的 /query 端点一次只执行一条语句（body {sql}），
  * 所以含多条 CREATE 的文件要拆开逐条发送。
- * 简单按分号拆分即可：这些 SQL 里没有字符串字面量包含分号的情况。
+ * 这些 SQL 里没有字符串字面量包含分号，按分号拆分即可。
  */
 export function splitSchemaSql(sql: string): string[] {
   // 先逐行剥掉 `--` 注释，再按分号拆——否则注释会与紧随其后的第一条

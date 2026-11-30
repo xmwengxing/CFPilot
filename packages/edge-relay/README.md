@@ -7,11 +7,10 @@
 ## 权威关系（2026-11-18 起）
 
 ```
-MobiHop/edge/cf-worker-relay/     ← 上游源（协议演进的唯一发生地）
-      │  cfr 拉取（本仓库 scripts/sync-edge-relay.mjs 只做「参照 → 副本」分发）
-      ├──> packages/edge-relay/   受校验参照副本（内容必须与上游逐字节一致）
-      ├──> CFPilot/edge/          同步副本（禁止手改）
-      └──> MobiHop/edge/          上游本体（同步脚本对其为幂等写入）
+MobiHop/edge/cf-worker-relay/     ← 上游源（协议与监测台演进的唯一发生地）
+      │  scripts/sync-edge-relay.mjs（只做「上游 → 下游」单向分发）
+      ├──> packages/edge-relay/   发布/受校验副本（必须与上游逐字节一致）
+      └──> CFPilot/edge/          历史兼容副本（禁止手改）
 ```
 
 - **协议演进只发生在 MobiHop**（ADR-0016 v2 就是这么来的）；CFPilot 拉取后刷新
@@ -22,19 +21,20 @@ MobiHop/edge/cf-worker-relay/     ← 上游源（协议演进的唯一发生地
 
 ## 文件清单与漂移校验
 
-`FILELIST.json` 记录 16 个权威文件的 SHA256。`scripts/check-edge-relay.mjs` 已挂进
-`npm run verify`，校验三处（权威 / CFPilot/edge / MobiHop/edge）逐字节一致。
+`FILELIST.json` 记录 17 个源文件的 SHA256。`scripts/check-edge-relay.mjs` 已挂进
+`npm run verify`，校验下游两处（packages/edge-relay、CFPilot/edge）并与
+MobiHop/edge（存在时）逐字节比对。
 
 ```bash
 node scripts/check-edge-relay.mjs             # 校验（verify 自动跑）
-node scripts/check-edge-relay.mjs --write     # 正式改源码后刷新哈希清单
+node scripts/check-edge-relay.mjs --write     # 从 MobiHop/edge 刷新哈希清单
 
-node scripts/sync-edge-relay.mjs              # 从权威同步到两处副本
+node scripts/sync-edge-relay.mjs              # 从 MobiHop/edge 同步到两处副本
 node scripts/sync-edge-relay.mjs --dry-run    # 预览同步动作
 ```
 
-⚠️ 改权威源码的正确顺序：**先改本目录 → 跑 sync → 跑 `--write` 刷新清单 → `npm run verify`**。
-直接在 `edge/` 副本里改会被 verify 判为漂移而失败。
+⚠️ 改源码的正确顺序：**先改 MobiHop/edge → 跑 sync → 跑 `--write` → `npm run verify`**。
+直接在下游副本里改会被 verify 判为漂移而失败；sync 绝不反向覆盖上游。
 
 ## 参数化
 
@@ -43,11 +43,11 @@ node scripts/sync-edge-relay.mjs --dry-run    # 预览同步动作
 
 ## 工程内容（原样来自 edge/）
 
-- `deploy-cf.ps1`：统一部署向导（Worker 盲中继+监测 API / Pages 面板 / 协议验证）。
-- `deploy-cf-monitor-dashboard.ps1`：监测面板 Pages 部署（`__MONITOR_API__` 占位替换）。
-- `deploy-cloud-console.ps1`：云控制台 SPA 部署（**CFPilot 侧无对应 ui/dist，Phase 2 不植入**）。
-- `cf-worker-relay/`：Worker + Durable Objects（`index.ts` 610 行 / `proto.ts` 267 行 / `cf.d.ts` 82 行），
-  migrations `0001_init.sql`（devices）、`0002_auth.sql`（auth/sessions），`dashboard.html` 面板源。
-- `test/`：proto 与 DO 语义单测（node --test，零依赖）。
+- `deploy-cf.ps1` / `deploy-cf-monitor-dashboard.ps1` / `deploy-cloud-console.ps1`：**已弃用**，
+  仅打印迁移到 `cfpilot edge deploy` 的提示并退出，不再维护第二套 wrangler 逻辑。
+- `cf-worker-relay/`：Worker + Durable Objects + 同源监测台（`index.ts`、`proto.ts`、`cf.d.ts`），
+  migrations `0001_init.sql`（devices）、`0002_auth.sql`（auth/sessions）、`0003_monitor_v2.sql`
+  （遥测样本/metrics v2），`dashboard.html` 面板源。
+- `test/`：proto 与 DO/路由语义单测（node --test，零依赖）。
 
-> 原 `wrangler.toml:24` 硬编码的 D1 ID 是别人账户的库，Phase 1 会改为部署时动态建库并注入。
+> D1 由 `cfpilot edge deploy` 动态创建/复用，并写入部署生成的 `wrangler.toml`；不再依赖硬编码 ID。

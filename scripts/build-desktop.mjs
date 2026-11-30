@@ -185,7 +185,7 @@ if (existsSync(kernelVersionSrc)) {
 
 // ---- 1b-edge. 同步盲中继 / 云监测台资产（go:embed 打进 exe）----
 //
-// 权威源码在 packages/edge-relay/，由 scripts/build-edge-relay.mjs 编译到
+// 上游源在 MobiHop/edge；packages/edge-relay 是同步副本，由 scripts/build-edge-relay.mjs 编译到
 // packages/cli/assets/edge-relay/。桌面版复用同一份产物，避免两边漂移。
 const edgeSrcDir = join(repoRoot, 'packages', 'cli', 'assets', 'edge-relay')
 const edgeDstDir = join(desktopDir, 'internal', 'edge', 'assets')

@@ -12,16 +12,22 @@ compatibility_date = "2026-01-01"
 [durable_objects]
 bindings = [{ name = "MESH_ROOM", class_name = "MeshRoom" }]
 
-# SQLite 后端的 DO 迁移声明。本实现刻意**只用内存状态**（不落盘任何载荷）。
-[[migrations]]
-tag = "v1"
-new_sqlite_classes = ["MeshRoom"]
+# 声明式 DO 导出（Wrangler ≥ 4.107 / 2026-06 后的新流程）。
+# 本实现刻意**只用内存状态**（不落盘任何载荷）；SQLite 仅为类生命周期声明。
+[exports.MeshRoom]
+type = "durable-object"
+storage = "sqlite"
 
-# 监测 D1 绑定（与 cf-monitor 共用 schema / 数据库）。
+# 监测 D1 绑定（独立库，不再与旧 mobihop-monitor 共用）。
 [[d1_databases]]
 binding = "DB"
-database_name = "mobihop-monitor"
-database_id = "f18c66ff-fab0-4b30-b5e5-c2f0c0057906"
+database_name = "mobihop-edge-relay-monitor"
+database_id = "959a5468-3ea9-444b-8df2-74f798d97efe"
+
+# 保留策略：每日 UTC 03:17 清理过期会话、7 天前历史样本、90 天离线设备。
+# 走 Cloudflare Cron Trigger（免费额度内），与 HTTP 请求路径完全隔离。
+[triggers]
+crons = ["17 3 * * *"]
 
 # 默认限速 / 容量（可在 dashboard 或 `wrangler deploy --var` 覆盖）。
 # 与 P2.2 盲中继默认一致：每连接 1 MiB/s、2000 pkt/s。

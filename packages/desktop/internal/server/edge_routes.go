@@ -154,7 +154,8 @@ func (s *Server) handleEdgeDeploy(w http.ResponseWriter, r *http.Request) {
 	s.edge.mu.Unlock()
 
 	client := s.newCFClient(token)
-	withDash := true
+	// 与 CFPilot CLI 对齐：默认 Worker 同源面板 /，仅显式 withDashboard=true 才建 Pages 镜像。
+	withDash := false
 	if req.WithDashboard != nil {
 		withDash = *req.WithDashboard
 	}
@@ -272,7 +273,3 @@ func (s *Server) handleEdgeZones(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"zones": out})
 }
-
-
-
-

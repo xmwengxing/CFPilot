@@ -48,11 +48,11 @@ func TestSplitSchemaAsset(t *testing.T) {
 		t.Fatal(err)
 	}
 	stmts := splitSQL(string(raw))
-	if len(stmts) != 5 {
-		t.Fatalf("内置 schema 应拆出 5 条语句，实际 %d", len(stmts))
+	if len(stmts) != 27 {
+		t.Fatalf("内置 schema 应拆出 27 条语句（0001–0003），实际 %d", len(stmts))
 	}
 	joined := strings.Join(stmts, "\n")
-	for _, want := range []string{"devices", "idx_devices_last_seen", "auth", "sessions", "idx_sessions_expires"} {
+	for _, want := range []string{"devices", "idx_devices_last_seen", "auth", "sessions", "idx_sessions_expires", "device_samples", "auth_attempts"} {
 		if !strings.Contains(joined, want) {
 			t.Errorf("schema 缺少 %s", want)
 		}
@@ -102,11 +102,50 @@ func TestInitializeD1SchemaWaitsForDatabaseAndRetriesTransientSchemaError(t *tes
 	if readinessAttempts != 2 {
 		t.Errorf("readiness attempts = %d, want 2", readinessAttempts)
 	}
-	if schemaAttempts != 2 {
-		t.Errorf("schema attempts = %d, want 2", schemaAttempts)
+	if schemaAttempts < 2 {
+		t.Errorf("schema attempts = %d, want at least 2", schemaAttempts)
 	}
 	if len(progress) < 3 || !strings.Contains(strings.Join(progress, " "), "重试") {
 		t.Errorf("expected readiness and retry progress messages, got %v", progress)
+	}
+}
+
+func TestInitializeD1SchemaSkipsWhenVersionRecorded(t *testing.T) {
+	mainStatementRuns := 0
+	client := d1TestClient(t, func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			SQL string `json:"sql"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("decode query: %v", err)
+			return
+		}
+		if strings.Contains(body.SQL, "CREATE TABLE IF NOT EXISTS devices") {
+			mainStatementRuns++
+		}
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(body.SQL, "SELECT version FROM schema_migrations") {
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"success": true,
+				"result":  []any{map[string]any{"success": true, "results": []any{map[string]any{"version": 3}}}},
+				"errors":  []any{},
+			})
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": []any{}, "errors": []any{}})
+	})
+	var progress []string
+	err := initializeD1Schema(context.Background(), client, "account", "database",
+		[]string{"CREATE TABLE IF NOT EXISTS devices (id INTEGER PRIMARY KEY)"},
+		func(s string) { progress = append(progress, s) })
+	if err != nil {
+		t.Fatalf("initializeD1Schema returned error: %v", err)
+	}
+	if mainStatementRuns != 0 {
+		t.Fatalf("已记录版本时不应重放 schema，实际执行 %d 次", mainStatementRuns)
+	}
+	if !strings.Contains(strings.Join(progress, " "), "跳过") {
+		t.Fatalf("缺少跳过提示：%v", progress)
 	}
 }
 
@@ -150,6 +189,9 @@ func TestSetupMonitorPasswordRetriesUntilWorkerIsReady(t *testing.T) {
 			return
 		}
 		attempts++
+		if got := r.Header.Get("X-Setup-Token"); got != "setup-token-123" {
+			t.Errorf("X-Setup-Token = %q", got)
+		}
 		if attempts == 1 {
 			http.Error(w, "not ready", http.StatusServiceUnavailable)
 			return
@@ -158,7 +200,7 @@ func TestSetupMonitorPasswordRetriesUntilWorkerIsReady(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	alreadySetup, err := setupMonitorPassword(context.Background(), srv.URL, "password123", nil)
+	alreadySetup, err := setupMonitorPassword(context.Background(), srv.URL, "password123", "setup-token-123", nil)
 	if err != nil {
 		t.Fatalf("setupMonitorPassword returned error: %v", err)
 	}
@@ -174,11 +216,14 @@ func TestSetupMonitorPasswordConflictIsIdempotent(t *testing.T) {
 	attempts := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		attempts++
+		if got := r.Header.Get("X-Setup-Token"); got != "setup-token-123" {
+			t.Errorf("X-Setup-Token = %q", got)
+		}
 		w.WriteHeader(http.StatusConflict)
 	}))
 	defer srv.Close()
 
-	alreadySetup, err := setupMonitorPassword(context.Background(), srv.URL, "password123", nil)
+	alreadySetup, err := setupMonitorPassword(context.Background(), srv.URL, "password123", "setup-token-123", nil)
 	if err != nil || !alreadySetup {
 		t.Fatalf("409 should be idempotent success, alreadySetup=%v err=%v", alreadySetup, err)
 	}

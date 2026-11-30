@@ -31,8 +31,17 @@ export const OFF = {
   counter: 24,
 } as const;
 
-/** MobiHop 消息类型白名单（0x01..0x07；未知类型按 Rust `MessageType::try_from` 拒绝）。 */
-export const MESSAGE_TYPES = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07] as const;
+/**
+ * MobiHop 消息类型白名单（0x01..0x08；未知类型按 Rust `MessageType::try_from` 拒绝）。
+ *
+ * ISS-P1-08 ②：`0x08 UdpProbe` 是合法注册类型（mobihop-proto/src/header.rs），
+ * 解析必须与 Rust 侧一致接受；但它**不经中继/多跳**（仅对端直连 UDP），
+ * 转发决策里一律丢弃（见 `decideForward`）。
+ */
+export const MESSAGE_TYPES = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08] as const;
+
+/** `MessageType::UdpProbe`（0x08）：仅对端直连 UDP，中继收到必须丢弃。 */
+export const MSG_TYPE_UDP_PROBE = 0x08;
 
 /** FLAG_RELAYED（bit1）：本帧经过中继。 */
 export const FLAG_RELAYED = 0x02;
@@ -134,6 +143,8 @@ export function parseFrame(input: Uint8Array): ParseResult {
 
 export type DropReason =
   | "ttl_exhausted"
+  | "src_mismatch"
+  | "udp_probe_not_relayed"
   | "self_unicast"
   | "unknown_target"
   | "no_members"
@@ -141,38 +152,51 @@ export type DropReason =
 
 export type ForwardDecision =
   | { kind: "unicast"; target: string }
-  | { kind: "broadcast"; targets: string[] }
+  | { kind: "broadcast" }
   | { kind: "drop"; reason: DropReason };
 
 /**
  * 房间内转发决策（纯函数）：
  * - 单播：`Dst` 必须是房间内**其他** peer 的 peer_id；命中才转发；
- * - 广播（`Dst = 0xFF…`）：发给房间内**除发送方外**全部成员（排序稳定）；
+ * - 广播（`Dst = 0xFF…`）：交给调用方发给房间内**除发送方外**全部成员；
+ *   这里只判断“是否还有其他人”，不在热路径分配目标数组 / 排序；
  * - 自我单播 / 未知目标 / 空房间 / TTL 耗尽 → 丢弃并计数。
+ *
+ * ISS-P1-08 ①：源 `NodeId` 绑定 —— 头部 `Src` 必须等于发送连接的 peer_id，
+ * 否则同一房间内的任何成员都可以伪造别人的源地址（对端按 Src 回包会送达
+ * 被伪造者，或污染其邻居表）。在此处统一校验（单播/广播都覆盖）。
  */
 export function decideForward(
   parsed: ParsedFrame,
   senderPeerId: string,
-  peerIds: readonly string[],
+  peerIds: ReadonlySet<string> | readonly string[],
 ): ForwardDecision {
   if (parsed.ttl <= 1) {
     return { kind: "drop", reason: "ttl_exhausted" };
   }
+  if (parsed.src !== senderPeerId) {
+    // 盲中继无法验证 NodeId 归属，但至少能保证「帧头 Src = 发送连接身份」。
+    return { kind: "drop", reason: "src_mismatch" };
+  }
+  if (parsed.msgType === MSG_TYPE_UDP_PROBE) {
+    // 0x08 UdpProbe 仅对端直连 UDP（mobihop-proto header.rs：中继收到应直接丢弃）。
+    return { kind: "drop", reason: "udp_probe_not_relayed" };
+  }
+  const list = Array.isArray(peerIds) ? (peerIds as readonly string[]) : null;
+  const set = list ? null : (peerIds as ReadonlySet<string>);
+  const count = list ? list.length : set!.size;
+  const has = (peer: string): boolean => (list ? list.includes(peer) : set!.has(peer));
   if (parsed.broadcast) {
-    const targets = peerIds
-      .filter((peer) => peer !== senderPeerId)
-      .slice()
-      .sort();
-    if (targets.length === 0) {
+    if (count <= 1) {
       return { kind: "drop", reason: "no_members" };
     }
-    return { kind: "broadcast", targets };
+    return { kind: "broadcast" };
   }
   if (parsed.dst === senderPeerId) {
     // 绝不反射回源地址（与 P2.2 盲中继「只向已登记成员发包 / 不反射」一致）。
     return { kind: "drop", reason: "self_unicast" };
   }
-  if (!peerIds.includes(parsed.dst)) {
+  if (!has(parsed.dst)) {
     return { kind: "drop", reason: "unknown_target" };
   }
   return { kind: "unicast", target: parsed.dst };
@@ -210,50 +234,106 @@ export type RateResult =
  * 被拒绝的帧**不写入窗口**（与 Rust 中继一致：超限帧不计入已准入流量）。
  */
 export class SlidingWindow {
-  private entries: { ts: number; bytes: number }[] = [];
   private readonly limits: RateLimits;
+  private readonly bucketMs: number;
+  private readonly bucketCount: number;
+  private readonly buckets: Array<{ start: number; bytes: number; packets: number }>;
+  private totalBytes = 0;
+  private totalPackets = 0;
+  private current: { start: number; bytes: number; packets: number } | null = null;
+  private nextExpireAt = 0;
 
   constructor(limits: RateLimits) {
     if (limits.windowMs <= 0 || limits.maxBytes <= 0 || limits.maxPackets <= 0) {
       throw new Error("invalid rate limits");
     }
     this.limits = limits;
+    // 固定时间桶：窗口切成约 10 个桶，维护总量而不是每次遍历所有条目。
+    // 复杂度 O(bucketCount) 且 bucketCount 是常数（默认 11），不会随包数增长。
+    this.bucketMs = Math.max(1, Math.ceil(limits.windowMs / 10));
+    this.bucketCount = Math.ceil(limits.windowMs / this.bucketMs) + 1;
+    this.buckets = Array.from({ length: this.bucketCount }, () => ({ start: 0, bytes: 0, packets: 0 }));
   }
 
-  private prune(nowMs: number): void {
+  private expire(nowMs: number): void {
+    // 同一 100ms 桶内的调用不必重复扫桶：最多多计一个桶，限速只会更保守。
+    if (nowMs < this.nextExpireAt) return;
+    this.nextExpireAt = nowMs + this.bucketMs;
     const cutoff = nowMs - this.limits.windowMs;
-    while (this.entries.length > 0 && (this.entries[0]?.ts ?? nowMs) <= cutoff) {
-      this.entries.shift();
+    for (const bucket of this.buckets) {
+      if (bucket.packets !== 0 && bucket.start <= cutoff) {
+        this.totalBytes -= bucket.bytes;
+        this.totalPackets -= bucket.packets;
+        if (this.current === bucket) this.current = null;
+        bucket.start = 0;
+        bucket.bytes = 0;
+        bucket.packets = 0;
+      }
     }
+  }
+
+  private bucketFor(nowMs: number): { start: number; bytes: number; packets: number } {
+    const start = Math.floor(nowMs / this.bucketMs) * this.bucketMs;
+    if (this.current && this.current.start === start) return this.current;
+    for (const bucket of this.buckets) {
+      if (bucket.start === start) {
+        this.current = bucket;
+        return bucket;
+      }
+    }
+    for (const bucket of this.buckets) {
+      if (bucket.packets === 0) {
+        bucket.start = start;
+        this.current = bucket;
+        return bucket;
+      }
+    }
+    // 所有槽都在窗口内（理论上不会发生，bucketCount 已多留一格）：淘汰最早槽。
+    let oldest = this.buckets[0]!;
+    for (const bucket of this.buckets) {
+      if (bucket.start < oldest.start) oldest = bucket;
+    }
+    this.totalBytes -= oldest.bytes;
+    this.totalPackets -= oldest.packets;
+    oldest.start = start;
+    oldest.bytes = 0;
+    oldest.packets = 0;
+    this.current = oldest;
+    return oldest;
   }
 
   allow(nowMs: number, bytes: number): RateResult {
-    this.prune(nowMs);
-    let usedBytes = 0;
-    for (const entry of this.entries) {
-      usedBytes += entry.bytes;
+    if (!Number.isFinite(nowMs) || !Number.isFinite(bytes) || bytes < 0) {
+      return { allowed: false, reason: "bytes", retryAfterMs: this.limits.windowMs };
     }
-    const oldest = this.entries[0]?.ts;
-    const retryAfterMs =
-      oldest === undefined ? this.limits.windowMs : Math.max(0, oldest + this.limits.windowMs - nowMs);
-    if (usedBytes + bytes > this.limits.maxBytes) {
-      return { allowed: false, reason: "bytes", retryAfterMs };
+    this.expire(nowMs);
+    if (this.totalBytes + bytes > this.limits.maxBytes) {
+      return { allowed: false, reason: "bytes", retryAfterMs: this.retryAfter(nowMs) };
     }
-    if (this.entries.length + 1 > this.limits.maxPackets) {
-      return { allowed: false, reason: "packets", retryAfterMs };
+    if (this.totalPackets + 1 > this.limits.maxPackets) {
+      return { allowed: false, reason: "packets", retryAfterMs: this.retryAfter(nowMs) };
     }
-    this.entries.push({ ts: nowMs, bytes });
+    const bucket = this.bucketFor(nowMs);
+    bucket.bytes += bytes;
+    bucket.packets += 1;
+    this.totalBytes += bytes;
+    this.totalPackets += 1;
     return { allowed: true };
+  }
+
+  private retryAfter(nowMs: number): number {
+    let earliest = Number.POSITIVE_INFINITY;
+    for (const bucket of this.buckets) {
+      if (bucket.packets !== 0 && bucket.start < earliest) earliest = bucket.start;
+    }
+    if (!Number.isFinite(earliest)) return this.limits.windowMs;
+    return Math.max(0, earliest + this.limits.windowMs - nowMs);
   }
 
   /** 窗口内当前用量（观测 / 单测）。 */
   usage(nowMs: number): { bytes: number; packets: number } {
-    this.prune(nowMs);
-    let bytes = 0;
-    for (const entry of this.entries) {
-      bytes += entry.bytes;
-    }
-    return { bytes, packets: this.entries.length };
+    this.expire(nowMs);
+    return { bytes: this.totalBytes, packets: this.totalPackets };
   }
 }
 

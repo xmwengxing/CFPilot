@@ -165,7 +165,7 @@ describe('detectEdgeRelay 主流程', () => {
     expect(ins.dashboardUrl).toBe('https://relay.example.com')
     expect(ins.dashboardReady).toBe(true)
     expect(ins.d1Name).toBe('mobihop-edge-relay-monitor')
-    expect(ins.monitorToken).toBe('monitor-token-abc123456789')
+    expect(ins.monitorToken).toBe('（已隐藏）')
     expect(ins.limits).toEqual({ windowMs: '1000', maxBytes: '1048576', maxPackets: '2000', maxPeers: '512' })
     expect(ins.reachable).toBe(true)
     expect(ins.passwordSet).toBe(true)

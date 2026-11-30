@@ -1,5 +1,5 @@
 {
-  "$comment": "CFPilot edge-relay 权威文件清单（SHA256）。由 scripts/check-edge-relay.mjs --write 生成；校验时对比 CFPilot/edge 与 MobiHop/edge 是否与 packages/edge-relay 逐字节一致。禁止手改本文件的哈希值。",
+  "$comment": "CFPilot edge-relay 文件清单（SHA256）。上游是 MobiHop/edge；由 scripts/check-edge-relay.mjs --write 从上游生成，校验 packages/edge-relay、CFPilot/edge 与上游逐字节一致。禁止手改本文件的哈希值。",
   "version": 1,
   "files": [
     "deploy-cf.ps1",
@@ -13,6 +13,7 @@
     "cf-worker-relay/wrangler.toml",
     "cf-worker-relay/migrations/0001_init.sql",
     "cf-worker-relay/migrations/0002_auth.sql",
+    "cf-worker-relay/migrations/0003_monitor_v2.sql",
     "cf-worker-relay/src/cf.d.ts",
     "cf-worker-relay/src/index.ts",
     "cf-worker-relay/src/proto.ts",
@@ -20,21 +21,22 @@
     "cf-worker-relay/test/proto.test.mjs"
   ],
   "hashes": {
-    "deploy-cf.ps1": "D5CDFAE0D7AFCAAFB7EBF5F79FC51AB0EF02DB3E71E72A88C01BF04F8388F4EB",
-    "deploy-cf-monitor-dashboard.ps1": "556514C20173CA665621E87D441DDAC9081E7120B3D10276F2002A00947F90B1",
-    "deploy-cloud-console.ps1": "6795D690B11CB67C96BDED497E1F86D19058091B30CD4461B7F53F860F832C8F",
-    "cf-worker-relay/README.md": "C323BF985B8515DE059F1E54ED178DDFE7DA8DEB3EE837F4473F407DD9A96743",
-    "cf-worker-relay/dashboard.html": "BE0DC5226DCFB63D97D350269E92ECBA891FC8700318BAB500A4E20EA0D220A5",
+    "deploy-cf.ps1": "A3195EDAA7712EEB0F6E3BA233DCAF685543FADB7DF0EF4458B7FE90599FF887",
+    "deploy-cf-monitor-dashboard.ps1": "5580B0F1EB1940161EA5E037D0A76A22514A9806FC925FADCE8AFB1F950BCB9B",
+    "deploy-cloud-console.ps1": "A92B66E48492C95A7C853D5D25AD17C31A8495F193B1A24B15E2608CCD45782F",
+    "cf-worker-relay/README.md": "E67C56ACC14FA933A6E7CF34589BBF28C6F7C8FC7A05E269D5FAC26D321CA6F3",
+    "cf-worker-relay/dashboard.html": "7A3589F1168CC10FEE4F81E7410CF7E9451B685BE6C23DC7A14623E66776D87D",
     "cf-worker-relay/package.json": "B3AA3981EDDFE0BA8BB377BE0E3730416FDA26F1FC2BDE665EC5ABFC049B16F1",
     "cf-worker-relay/package-lock.json": "2A611EE0BBDC997AA91710CB501894BC5120F04F73B56BC010B1CF3178CFA784",
     "cf-worker-relay/tsconfig.json": "0FFC7C95C96DA55D4F783E298BD486405D912DAA41CBC3E251C8BE374BAE05FC",
-    "cf-worker-relay/wrangler.toml": "D1FDCAEFFFB48864E6597D092B7EC7EC0CAFB47132764FDBC3975B8BF00F643F",
+    "cf-worker-relay/wrangler.toml": "C1601FAB866D6A92F0926A2A0EEDE635062213C1E476FB1A8BBD0C102500C918",
     "cf-worker-relay/migrations/0001_init.sql": "1DADB62034924F94B33B4E8E7794C3073A73ADD9324F7024CC82EA7723492C1A",
     "cf-worker-relay/migrations/0002_auth.sql": "8500F7C245DDAABA708C785F56217391812F822283C625F4801C7608B4A18C96",
-    "cf-worker-relay/src/cf.d.ts": "67EFB6E935D0F611BE3B43BCA3A7E36139E452EA0B1ACEBA67E82AC93050ED13",
-    "cf-worker-relay/src/index.ts": "96DF7CBE2B392A7ED43F3A08EFEBBFEA5C9BF79884239E2E8A8CE3D7E9ADB6F6",
-    "cf-worker-relay/src/proto.ts": "A94E34464D92F1DA7A7D15FCA0965099B93D8A00A9F84B1E1904A5B9138D913B",
-    "cf-worker-relay/test/do.test.mjs": "11C96E2399DF79A8914A6476B3A8C93F894F85230DBBF8333F96F360551FF1E2",
-    "cf-worker-relay/test/proto.test.mjs": "2D24B409ECEC80D5AE741CA7ECD481DB7164BEF72C71D5B45CC17110B1C19A07"
+    "cf-worker-relay/migrations/0003_monitor_v2.sql": "59B953DF74D72601905D49A7ECE05CB27ED26F3028665A1823C32193DE9EE97B",
+    "cf-worker-relay/src/cf.d.ts": "AC9CEAD3E623845D0111F90A9AEFB97CA82EB8A93DFC0B1716A64610CF366DE0",
+    "cf-worker-relay/src/index.ts": "2346D15D181F7CA3B81F4A382A0371A96C510B2DCC034ADB4961CEDF3ECE3BA0",
+    "cf-worker-relay/src/proto.ts": "F7F73B65D043CA9478EA8346267C1F443383ED6B17D07B5D21B958215DDF75A6",
+    "cf-worker-relay/test/do.test.mjs": "5BB17B832DA07B5433B569A5775EE6B66C305FB6B25BDADD44870E93294A9181",
+    "cf-worker-relay/test/proto.test.mjs": "99566FB6733C0DF4292AA30E8317E69992A4D5139DA31E82DF73EB5DBE6F4B11"
   }
 }

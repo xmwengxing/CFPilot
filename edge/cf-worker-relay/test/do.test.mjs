@@ -20,7 +20,7 @@ registerHooks({
   },
 });
 
-const { default: worker, MeshRoom } = await import("../src/index.ts");
+const { default: worker, MeshRoom, resetRateLimits, runRetention } = await import("../src/index.ts");
 import {
   BROADCAST_HEX,
   HEADER_LEN,
@@ -78,6 +78,7 @@ class FakeWebSocket {
   constructor(tag) {
     this.tag = tag;
     this.sent = [];
+    this.bufferedAmount = 0;
     this.closeInfo = null;
   }
 
@@ -149,6 +150,45 @@ test("Worker 根路径返回监测台，默认 API 使用当前域名", async ()
   assert.match(resp.headers.get("Content-Type"), /text\/html/);
   assert.equal(resp.headers.get("Cache-Control"), "no-store");
   assert.match(html, /const DEFAULT_API = location\.origin/);
+  const csp = resp.headers.get("Content-Security-Policy") || "";
+  const nonce = /script-src 'nonce-([^']+)'/.exec(csp)?.[1];
+  assert.ok(nonce, "CSP 必须带 script nonce");
+  assert.equal(/script-src[^;]*unsafe-inline/.test(csp), false, "脚本不得允许 unsafe-inline");
+  assert.ok(html.includes(`nonce="${nonce}"`), "HTML 脚本必须使用同一 nonce");
+  assert.equal(html.includes("__CSP_NONCE__"), false, "CSP 占位符必须已替换");
+});
+
+test("Worker /auth/status 匿名请求返回未认证且不触发 401", async () => {
+  const env = { DB: fakeDb(), EDGE_VERSION: "test-version" };
+  const resp = await worker.fetch(fakeRequest("https://e/auth/status", { method: "GET" }), env);
+  const body = await jsonBody(resp);
+  assert.equal(resp.status, 200);
+  assert.equal(body.authenticated, false);
+  assert.equal(body.setupRequired, true);
+  assert.equal(body.dashboard, true);
+  assert.equal(body.version, "test-version");
+});
+
+test("Worker 路由：同 IP 新建 WSS 超过 120/min 返回 429 + Retry-After", async () => {
+  resetRateLimits();
+  const env = { MESH_ROOM: { idFromName: () => "x", get: () => ({ fetch: async () => new Response("upgraded", { status: 200 }) }) } };
+  const hash = "0123456789abcdef".repeat(4);
+  const req = (ip) => ({
+    method: "GET",
+    url: `https://e/mesh/${hash}?peer_id=0011223344556677`,
+    headers: { get: (name) => name.toLowerCase() === "upgrade" ? "websocket" : name.toLowerCase() === "cf-connecting-ip" ? ip : null },
+  });
+  try {
+    for (let i = 0; i < 120; i += 1) {
+      assert.equal((await worker.fetch(req("203.0.113.7"), env)).status, 200, `第 ${i + 1} 次应放行`);
+    }
+    const blocked = await worker.fetch(req("203.0.113.7"), env);
+    assert.equal(blocked.status, 429);
+    assert.equal(blocked.headers.get("Retry-After"), "60");
+    assert.equal((await worker.fetch(req("203.0.113.8"), env)).status, 200, "其他 IP 不受影响");
+  } finally {
+    resetRateLimits();
+  }
 });
 
 test("Worker 路由：非法 peer_id / 路径 / 非 upgrade 一律拒绝", async () => {
@@ -200,6 +240,357 @@ test("DO 广播：房间内除发送方外全部转发", () => {
   assert.equal(c.sent.length, 1);
 });
 
+test("ISS-P1-08 ①：DO 层拒绝头部 Src 与发送连接身份不符的帧（防伪造源）", () => {
+  const state = new FakeState();
+  const room = makeRoom(state);
+  const a = addPeer(state, "aaaaaaaaaaaaaaaa");
+  const b = addPeer(state, "bbbbbbbbbbbbbbbb");
+  const c = addPeer(state, "cccccccccccccccc");
+  // a 冒充 b 的 NodeId 广播 → 全房间丢弃；合法帧仍能转发。
+  room.webSocketMessage(a, asArrayBuffer(dataFrame({ src: "bbbbbbbbbbbbbbbb", dst: BROADCAST_HEX })));
+  room.webSocketMessage(a, asArrayBuffer(dataFrame({ src: "bbbbbbbbbbbbbbbb", dst: "cccccccccccccccc" })));
+  assert.equal(b.sent.length, 0);
+  assert.equal(c.sent.length, 0);
+  room.webSocketMessage(a, asArrayBuffer(dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: "cccccccccccccccc" })));
+  assert.equal(c.sent.length, 1, "合法 src 应正常转发");
+});
+
+test("ISS-P1-08 ②：0x08 UdpProbe 帧在 DO 内一律丢弃（不经中继）", () => {
+  const state = new FakeState();
+  const room = makeRoom(state);
+  const a = addPeer(state, "aaaaaaaaaaaaaaaa");
+  const b = addPeer(state, "bbbbbbbbbbbbbbbb");
+  const probe = dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: "bbbbbbbbbbbbbbbb" });
+  probe[2] = 0x08; // UdpProbe
+  room.webSocketMessage(a, asArrayBuffer(probe));
+  assert.equal(b.sent.length, 0, "UdpProbe 不得经中继转发");
+  // 合法类型不受影响。
+  room.webSocketMessage(a, asArrayBuffer(dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: "bbbbbbbbbbbbbbbb" })));
+  assert.equal(b.sent.length, 1);
+});
+
+// ---------- 监测台鉴权（fake D1）----------
+
+/** 最小 D1 fake：只覆盖 index.ts 实际用到的 SQL 模式。 */
+function fakeDb(options = {}) {
+  const tables = {
+    auth: new Map(),
+    authAttempts: new Map(),
+    devices: [],
+    sessions: new Map(),
+  };
+  const winnerHash = options.winnerHash ?? "winner-hash";
+  const db = {
+    tables,
+    prepare(sql) {
+      const applyInsert = (args) => {
+        if (sql.includes("INSERT INTO auth (")) {
+          if (options.raceLoss) {
+            // 模拟并发败方：INSERT 被 winner 抢先（DO NOTHING 生效）。
+            tables.auth.set(1, { password_hash: winnerHash, salt: "salt" });
+          } else if (!tables.auth.has(1)) {
+            tables.auth.set(1, { password_hash: args[0], salt: args[1] });
+          }
+          return;
+        }
+        if (sql.includes("INSERT INTO sessions")) {
+          tables.sessions.set(args[0], {
+            token_hash: args[0],
+            csrf_hash: args[1],
+            created_at_ms: args[2],
+            expires_at_ms: args[3],
+          });
+          return;
+        }
+        if (sql.includes("INSERT INTO devices")) {
+          tables.devices.push(args);
+          return;
+        }
+        if (sql.includes("INSERT INTO auth_attempts")) {
+          const previous = tables.authAttempts.get(args[0]);
+          tables.authAttempts.set(args[0], { count: (previous?.count ?? 0) + 1 });
+          return;
+        }
+        if (sql.includes("DELETE FROM sessions")) {
+          if (sql.includes("token_hash<>")) {
+            for (const key of [...tables.sessions.keys()]) {
+              if (key !== args[0]) tables.sessions.delete(key);
+            }
+          } else if (sql.includes("expires_at_ms <")) {
+            for (const [key, row] of [...tables.sessions.entries()]) {
+              if (row.expires_at_ms < args[0]) tables.sessions.delete(key);
+            }
+          } else if (args.length > 0) {
+            tables.sessions.delete(args[0]);
+          } else {
+            tables.sessions.clear();
+          }
+        }
+      };
+      return {
+        bind(...args) {
+          return {
+            run: async () => applyInsert(args),
+            first: async () => {
+              if (sql.includes("INSERT INTO auth_attempts")) applyInsert(args);
+              return db.__query(sql, args);
+            },
+            all: async () => ({
+              results: tables.devices.map((d) => ({
+                node_id: d[0], alias: d[1], virtual_ipv4: d[2], version: d[3],
+                last_ip: d[4], online: d[5], last_seen_ms: d[6],
+              })),
+            }),
+          };
+        },
+        run: async () => applyInsert([]),
+        first: async () => db.__query(sql, []),
+        all: async () => ({ results: tables.devices.map((d) => ({
+          node_id: d[0], alias: d[1], virtual_ipv4: d[2], version: d[3],
+          last_ip: d[4], online: d[5], last_seen_ms: d[6],
+        })) }),
+      };
+    },
+    __query(sql, _args) {
+      if (sql.includes("FROM auth WHERE id=1") && sql.includes("salt")) {
+        const row = tables.auth.get(1);
+        return row ? { password_hash: row.password_hash, salt: row.salt } : null;
+      }
+      if (sql.includes("FROM auth WHERE id=1")) {
+        const row = tables.auth.get(1);
+        return row ? { password_hash: row.password_hash } : null;
+      }
+      if (sql.includes("FROM sessions WHERE token_hash")) {
+        const row = tables.sessions.get(_args[0]);
+        return row ?? null;
+      }
+      if (sql.includes("RETURNING count")) {
+        return { count: tables.authAttempts.get(_args[0])?.count ?? 1 };
+      }
+      return null;
+    },
+  };
+  return db;
+}
+
+function fakeRequest(url, { method = "POST", headers = {}, body = null } = {}) {
+  const lower = {};
+  for (const [k, v] of Object.entries(headers)) lower[k.toLowerCase()] = v;
+  return {
+    method,
+    url,
+    headers: { get: (name) => lower[name.toLowerCase()] ?? null },
+    json: async () => body,
+  };
+}
+
+const jsonBody = async (resp) => JSON.parse(await resp.text());
+
+function setCookies(resp) {
+  const headers = resp.headers;
+  if (typeof headers.getSetCookie === "function") return headers.getSetCookie();
+  const raw = headers.get("set-cookie");
+  return raw ? [raw] : [];
+}
+
+async function setupMonitor(env, password = "longpassword") {
+  const resp = await worker.fetch(
+    fakeRequest("https://e/auth/setup", {
+      body: { password },
+      headers: { "X-Setup-Token": env.MONITOR_SETUP_TOKEN ?? "setup-token-123" },
+    }),
+    env,
+  );
+  assert.equal(resp.status, 200);
+}
+
+function cookieHeaderFrom(resp) {
+  return setCookies(resp)
+    .map((cookie) => cookie.split(";")[0])
+    .join("; ");
+}
+
+function cookieValue(resp, name) {
+  const found = setCookies(resp).find((cookie) => cookie.startsWith(name + "="));
+  return found ? decodeURIComponent(found.slice(name.length + 1).split(";")[0]) : "";
+}
+
+test("监测台：setup 必须带初始化令牌，未配置时明确 503", async () => {
+  const noToken = { DB: fakeDb() };
+  const missing = await worker.fetch(
+    fakeRequest("https://e/auth/setup", { body: { password: "longpassword" } }),
+    noToken,
+  );
+  assert.equal(missing.status, 503);
+  assert.equal((await jsonBody(missing)).code, "setup_token_missing");
+
+  const env = { DB: fakeDb(), MONITOR_SETUP_TOKEN: "setup-token-123" };
+  const wrong = await worker.fetch(
+    fakeRequest("https://e/auth/setup", {
+      body: { password: "longpassword" },
+      headers: { "X-Setup-Token": "wrong-token" },
+    }),
+    env,
+  );
+  assert.equal(wrong.status, 401);
+  await setupMonitor(env);
+  assert.equal(env.DB.tables.auth.size, 1);
+});
+
+test("监测台：HttpOnly 会话 + CSRF 双提交，D1 只存 token 哈希", async () => {
+  const env = { DB: fakeDb(), MONITOR_SETUP_TOKEN: "setup-token-123" };
+  await setupMonitor(env);
+  const resp = await worker.fetch(
+    fakeRequest("https://e/auth/login", {
+      body: { password: "longpassword" },
+      headers: { "CF-Connecting-IP": "203.0.113.10" },
+    }),
+    env,
+  );
+  assert.equal(resp.status, 200, JSON.stringify(await resp.clone().json()));
+  const cookies = setCookies(resp);
+  assert.equal(cookies.length, 2);
+  const sessionCookie = cookies.find((cookie) => cookie.startsWith("__Host-mh_session="));
+  assert.ok(sessionCookie, "必须设置 __Host 会话 cookie");
+  assert.match(sessionCookie, /HttpOnly/i);
+  assert.match(sessionCookie, /Secure/i);
+  assert.match(sessionCookie, /SameSite=Strict/i);
+  const token = cookieValue(resp, "__Host-mh_session");
+  assert.equal(token.length, 64);
+  assert.equal(env.DB.tables.sessions.has(token), false, "D1 不得存明文 token");
+  assert.equal(env.DB.tables.sessions.has(await sha256HexForTest(token)), true);
+
+  const cookie = cookieHeaderFrom(resp);
+  const devices = await worker.fetch(
+    fakeRequest("https://e/devices", { method: "GET", headers: { Cookie: cookie } }),
+    env,
+  );
+  assert.equal(devices.status, 200);
+
+  const blocked = await worker.fetch(
+    fakeRequest("https://e/auth/change-password", {
+      body: { oldPassword: "longpassword", newPassword: "longpassword2" },
+      headers: { Cookie: cookie },
+    }),
+    env,
+  );
+  assert.equal(blocked.status, 403);
+  assert.equal((await jsonBody(blocked)).code, "csrf");
+});
+
+test("监测台：Bearer 自动化令牌可读设备，且登录 429 不伪造 Set-Cookie", async () => {
+  const env = { DB: fakeDb(), MONITOR_SETUP_TOKEN: "setup-token-123" };
+  await setupMonitor(env);
+  const issued = await worker.fetch(
+    fakeRequest("https://e/auth/token", {
+      body: { password: "longpassword" },
+      headers: { "CF-Connecting-IP": "203.0.113.11" },
+    }),
+    env,
+  );
+  assert.equal(issued.status, 200);
+  const token = (await jsonBody(issued)).token;
+  assert.equal(setCookies(issued).length, 0, "Bearer 签发不得设置浏览器 cookie");
+
+  const devices = await worker.fetch(
+    fakeRequest("https://e/devices", {
+      method: "GET",
+      headers: { Authorization: "Bearer " + token },
+    }),
+    env,
+  );
+  assert.equal(devices.status, 200);
+
+  let limited = null;
+  for (let i = 0; i < 12; i += 1) {
+    limited = await worker.fetch(
+      fakeRequest("https://e/auth/login", {
+        body: { password: "wrong-password" },
+        headers: { "CF-Connecting-IP": "203.0.113.12" },
+      }),
+      env,
+    );
+    if (limited.status === 429) break;
+  }
+  assert.equal(limited.status, 429);
+  assert.equal(setCookies(limited).length, 0, "429 只能带 Retry-After，不能带 Set-Cookie");
+  assert.equal(limited.headers.get("retry-after"), "60");
+});
+
+test("监测台：根路径 CSP nonce 与安全头生效", async () => {
+  const env = { MESH_ROOM: { idFromName: () => "x", get: () => ({ fetch: async () => new Response("") }) } };
+  const resp = await worker.fetch(fakeRequest("https://edge.example.com/", { method: "GET" }), env);
+  assert.equal(resp.status, 200);
+  const csp = resp.headers.get("content-security-policy") ?? "";
+  assert.match(csp, /script-src 'nonce-[A-Za-z0-9+/=]+'/);
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.equal(resp.headers.get("x-frame-options"), "DENY");
+  const html = await resp.text();
+  assert.equal(html.includes("__CSP_NONCE__"), false, "nonce 占位符必须被替换");
+  assert.match(html, new RegExp("nonce=\"" + csp.match(/nonce-([^']+)/)[1] + "\""));
+});
+
+async function sha256HexForTest(value) {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+
+test("ISS-P1-08 ③：auth setup 并发败方返回 409 而非伪 ok", async () => {
+  // 正常首初始化：200。
+  const env1 = { DB: fakeDb(), MONITOR_SETUP_TOKEN: "setup-token-123" };
+  const ok = await worker.fetch(
+    fakeRequest("https://e/auth/setup", {
+      body: { password: "longpassword" },
+      headers: { "X-Setup-Token": "setup-token-123" },
+    }),
+    env1,
+  );
+  assert.equal(ok.status, 200);
+  assert.equal((await jsonBody(ok)).ok, true);
+
+  // 并发败方：INSERT 被 winner 抢先 ⇒ 库里的哈希不是本次请求的哈希 ⇒ 409。
+  const env2 = { DB: fakeDb({ raceLoss: true }), MONITOR_SETUP_TOKEN: "setup-token-123" };
+  const conflict = await worker.fetch(
+    fakeRequest("https://e/auth/setup", {
+      body: { password: "anotherpassword" },
+      headers: { "X-Setup-Token": "setup-token-123" },
+    }),
+    env2,
+  );
+  assert.equal(conflict.status, 409, "败方不得返回 200 ok");
+  assert.equal((await jsonBody(conflict)).code, "conflict");
+});
+
+test("ISS-P1-08 ④：X-Monitor-Token 错误 → 401，正确 → 入库成功", async () => {
+  const env = { DB: fakeDb(), MONITOR_TOKEN: "secret-token-123" };
+  const bad = await worker.fetch(
+    fakeRequest("https://e/heartbeat", {
+      headers: { "X-Monitor-Token": "secret-token-124" },
+      body: { node_id: "0123456789abcdef" },
+    }),
+    env,
+  );
+  assert.equal(bad.status, 401);
+  assert.equal(env.DB.tables.devices.length, 0);
+
+  const good = await worker.fetch(
+    fakeRequest("https://e/heartbeat", {
+      headers: { "X-Monitor-Token": "secret-token-123" },
+      body: { node_id: "0123456789abcdef", alias: "dev", online: true },
+    }),
+    env,
+  );
+  assert.equal(good.status, 200);
+  assert.equal(env.DB.tables.devices.length, 1);
+
+  const missing = await worker.fetch(
+    fakeRequest("https://e/heartbeat", { body: { node_id: "0123456789abcdef" } }),
+    env,
+  );
+  assert.equal(missing.status, 401, "未带令牌也必须拒绝");
+});
+
 test("DO 丢弃未知目标 / 自我单播 / 畸形帧", () => {
   const state = new FakeState();
   const room = makeRoom(state);
@@ -231,6 +622,30 @@ test("DO 丢弃未知目标 / 自我单播 / 畸形帧", () => {
   }
 });
 
+test("DO 慢消费者：bufferedAmount 超阈值时关闭 1013，不继续堆积", () => {
+  const state = new FakeState();
+  const room = makeRoom(state);
+  const a = addPeer(state, "aaaaaaaaaaaaaaaa");
+  const b = addPeer(state, "bbbbbbbbbbbbbbbb");
+  b.bufferedAmount = 600 * 1024;
+
+  room.webSocketMessage(a, asArrayBuffer(dataFrame({
+    src: "aaaaaaaaaaaaaaaa",
+    dst: "bbbbbbbbbbbbbbbb",
+  })));
+
+  assert.equal(b.sent.length, 0);
+  assert.deepEqual(b.closeInfo, { code: 1013, reason: "slow peer" });
+  assert.equal(room.dropped, 1);
+
+  // 关闭后从索引移除，后续单播直接 target_gone，不会重复计数为成功。
+  room.webSocketMessage(a, asArrayBuffer(dataFrame({
+    src: "aaaaaaaaaaaaaaaa",
+    dst: "bbbbbbbbbbbbbbbb",
+  })));
+  assert.equal(room.forwarded, 0);
+});
+
 test("DO 限速：每连接包数上限触发后丢弃并计数（不再转发）", () => {
   const state = new FakeState();
   const room = makeRoom(state, { MAX_PACKETS_PER_WINDOW: "2" });
@@ -252,6 +667,42 @@ test("DO 限速：每连接包数上限触发后丢弃并计数（不再转发�
   assert.ok(logs.some((line) => line.includes("rate_limited")), "限速必须计数并有节流日志");
 });
 
+test("DO 重复 peer 替换后，旧连接迟到的 close 不得删除新连接", async () => {
+  const state = new FakeState();
+  const room = makeRoom(state);
+  const old = addPeer(state, "aaaaaaaaaaaaaaaa");
+  addPeer(state, "bbbbbbbbbbbbbbbb");
+  globalThis.WebSocketPair = class {
+    constructor() {
+      this[0] = new FakeWebSocket("client");
+      this[1] = new FakeWebSocket("server");
+    }
+  };
+  const req = {
+    method: "GET",
+    url: "https://edge.example.com/mesh/01234567?peer_id=aaaaaaaaaaaaaaaa",
+    headers: { get: (name) => (name.toLowerCase() === "upgrade" ? "websocket" : null) },
+  };
+  const NativeResponse = globalThis.Response;
+  globalThis.Response = class extends NativeResponse {
+    constructor(body, init) {
+      super(body, init && init.status === 101 ? { ...init, status: 200 } : init);
+    }
+  };
+  let resp;
+  try {
+    resp = await room.fetch(req);
+  } finally {
+    globalThis.Response = NativeResponse;
+  }
+  assert.equal(resp.status, 200);
+  const fresh = state.getWebSockets("aaaaaaaaaaaaaaaa").find((ws) => ws !== old);
+  assert.ok(fresh, "新连接必须已注册");
+  room.webSocketClose(old, 1000, "late close", true);
+  assert.ok(room.peers.has("aaaaaaaaaaaaaaaa"), "旧 close 不得移除新 peer");
+  assert.equal(room.sockets.get("aaaaaaaaaaaaaaaa"), fresh);
+});
+
 test("DO 单房间连接上限由 env 控制（fetch 路径）", async () => {
   // 用 fake Request + fake WebSocketPair 验证容量拒绝（不依赖 workerd）。
   const state = new FakeState();
@@ -271,3 +722,88 @@ test("DO 单房间连接上限由 env 控制（fetch 路径）", async () => {
   const resp = await room.fetch(req);
   assert.equal(resp.status, 503, "超过单房间连接上限必须拒绝");
 });
+
+// ---------- 保留策略（Cron） ----------
+
+/** 记录 DELETE 语句的假 D1：按 SQL 前缀匹配并返回删除行数。 */
+function makeFakeDb(deleteCounts) {
+  const executed = [];
+  const db = {
+    prepare(sql) {
+      const stmt = {
+        bind: () => stmt,
+        first: async () => null,
+        all: async () => ({ results: [], success: true, meta: {} }),
+        run: async () => {
+          executed.push(sql);
+          for (const [prefix, changes] of Object.entries(deleteCounts)) {
+            if (sql.startsWith(prefix)) {
+              return { success: true, results: [], meta: { changes } };
+            }
+          }
+          return { success: true, results: [], meta: { changes: 0 } };
+        },
+      };
+      return stmt;
+    },
+  };
+  return { db, executed };
+}
+
+test("保留策略：过期会话 / 历史样本 / 离线设备 / 登录计数都被清理", async () => {
+  const { db, executed } = makeFakeDb({
+    "DELETE FROM sessions": 3,
+    "DELETE FROM device_samples": 17,
+    "DELETE FROM devices": 2,
+    "DELETE FROM auth_attempts": 5,
+  });
+  const deleted = await runRetention({ DB: db }, 1_800_000_000_000);
+  assert.equal(deleted.sessions, 3);
+  assert.equal(deleted.samples, 17);
+  assert.equal(deleted.devices, 2);
+  assert.equal(deleted.authAttempts, 5);
+  assert.equal(executed.length, 4, "四条保留语句都执行了");
+});
+
+test("保留策略：旧表缺失时不抛错，逐条降级", async () => {
+  // 所有 DELETE 都失败（模拟未迁移的旧库），仍然要返回计数而不是抛异常。
+  const db = {
+    prepare() {
+      const stmt = {
+        bind: () => stmt,
+        first: async () => null,
+        all: async () => ({ results: [], success: true, meta: {} }),
+        run: async () => {
+          throw new Error("no such table");
+        },
+      };
+      return stmt;
+    },
+  };
+  const deleted = await runRetention({ DB: db }, Date.now());
+  assert.deepEqual(deleted, { sessions: 0, samples: 0, devices: 0, authAttempts: 0 });
+});
+
+test("保留策略：Worker scheduled 入口会触发清理并写日志", async () => {
+  const { db, executed } = makeFakeDb({ "DELETE FROM sessions": 1 });
+  const waited = [];
+  const ctx = { waitUntil: (p) => waited.push(p) };
+  const logs = [];
+  const originalLog = console.log;
+  console.log = (...args) => logs.push(args.join(" "));
+  try {
+    await worker.scheduled(
+      { cron: "17 3 * * *", scheduledTime: Date.now(), noRetry: () => {} },
+      { DB: db },
+      ctx,
+    );
+    assert.equal(waited.length, 1, "清理必须在 waitUntil 里执行");
+    // 必须等后台任务真正结束，否则日志还没打出来就恢复了 console.log。
+    await Promise.all(waited);
+  } finally {
+    console.log = originalLog;
+  }
+  assert.ok(executed.some((sql) => sql.startsWith("DELETE FROM sessions")), "确实执行了清理");
+  assert.ok(logs.some((line) => line.includes("[mh-edge] retention")), "记录了保留策略日志");
+});
+

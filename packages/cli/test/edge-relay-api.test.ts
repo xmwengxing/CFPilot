@@ -11,10 +11,12 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { CloudflareClient } from '../src/deploy/cf-api'
 import {
   SCHEMA_DEVICES_SQL,
   SCHEMA_AUTH_SQL,
+  SCHEMA_MONITOR_V2_SQL,
   EDGE_RELAY_SCHEMAS,
   splitSchemaSql,
 } from '../src/deploy/edge-relay-schema'
@@ -158,12 +160,12 @@ describe('uploadScript metadata 绑定与 DO 声明', () => {
 })
 
 describe('内置 schema 常量', () => {
-  const repoRoot = resolve(process.cwd())
-  const migrationsDir = resolve(repoRoot, 'packages/edge-relay/cf-worker-relay/migrations')
+  const migrationsDir = fileURLToPath(new URL('../../edge-relay/cf-worker-relay/migrations/', import.meta.url))
 
-  it('与权威 migrations 文件语义一致（含关键建表语句）', () => {
+  it('与权威 migrations 文件语义一致（含关键建表/迁移语句）', () => {
     const init = readFileSync(resolve(migrationsDir, '0001_init.sql'), 'utf8')
     const auth = readFileSync(resolve(migrationsDir, '0002_auth.sql'), 'utf8')
+    const v2 = readFileSync(resolve(migrationsDir, '0003_monitor_v2.sql'), 'utf8')
     for (const table of ['CREATE TABLE IF NOT EXISTS devices', 'idx_devices_last_seen']) {
       expect(SCHEMA_DEVICES_SQL).toContain(table)
       expect(init).toContain(table)
@@ -171,6 +173,10 @@ describe('内置 schema 常量', () => {
     for (const table of ['CREATE TABLE IF NOT EXISTS auth', 'CREATE TABLE IF NOT EXISTS sessions', 'idx_sessions_expires']) {
       expect(SCHEMA_AUTH_SQL).toContain(table)
       expect(auth).toContain(table)
+    }
+    for (const table of ['ALTER TABLE devices ADD COLUMN path_tier', 'CREATE TABLE IF NOT EXISTS device_samples', 'sessions_v2']) {
+      expect(SCHEMA_MONITOR_V2_SQL).toContain(table)
+      expect(v2).toContain(table)
     }
   })
 
@@ -182,9 +188,10 @@ describe('内置 schema 常量', () => {
     expect(stmts[1]).toContain('CREATE INDEX IF NOT EXISTS idx_devices_last_seen')
   })
 
-  it('两份 schema 共拆出 5 条可执行 SQL', () => {
+  it('三份 schema 共拆出 27 条可执行 SQL，且 v2 覆盖会话重建与索引', () => {
     const all = EDGE_RELAY_SCHEMAS.flatMap(splitSchemaSql)
-    expect(all).toHaveLength(5)
-    for (const s of all) expect(s).toMatch(/^(CREATE TABLE|CREATE INDEX)/)
+    expect(all).toHaveLength(27)
+    for (const s of all) expect(s).not.toContain('--')
+    expect(all.some((s) => s.includes('sessions_v2'))).toBe(true)
   })
 })

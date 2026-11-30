@@ -48,6 +48,19 @@ interface DurableObjectId {
   toString(): string;
 }
 
+/** Cron 定时触发事件（`[triggers] crons`）。 */
+interface ScheduledEvent {
+  readonly cron: string;
+  readonly scheduledTime: number;
+  readonly noRetry: () => void;
+}
+
+/** Worker 执行上下文；`waitUntil` 让后台任务在响应后继续跑。 */
+interface ExecutionContext {
+  waitUntil(promise: Promise<unknown>): void;
+  passThroughOnException(): void;
+}
+
 /** `state.id` 可选（本项目不依赖它，仅用于日志时避免 any）。 */
 interface DurableObjectState {
   readonly id?: DurableObjectId;

@@ -2,7 +2,7 @@
 //
 // 产物是独立资源，不碰 CFPilot 代理内核：
 //
-//	D1 → Worker(DO migration + D1 绑定) → 域名 → /auth/setup → Pages 面板。
+//	D1 → Worker(DO migration + D1/secret 绑定) → 域名 → /auth/setup（setup token）→ 可选 Pages 镜像。
 //
 // 真机约束（2026-11-17 实测）：
 //   - D1 建库/query 正常；
@@ -39,20 +39,25 @@ const (
 	d1RetryInitialDelay = 500 * time.Millisecond
 	d1RetryMaximumDelay = 5 * time.Second
 	monitorSetupTimeout = 90 * time.Second
+	// edgeSchemaVersion 对应 migrations/000N；与 CLI 的 schema_migrations 记录保持一致。
+	edgeSchemaVersion = 3
 )
 
 var transientD1ProvisioningRe = regexp.MustCompile(`(?i)(?:d1|database).*(?:not found|not ready|not available|unavailable|provision)`)
 
 // Options 是部署参数（与 CLI EdgeDeployOptions 对齐）。
 type Options struct {
-	AccountID        string
-	Domain           string
-	WorkerName       string
-	MonitorPassword  string
-	MonitorToken     string
-	DashboardProject string
-	WithDashboard    bool
-	ZoneID           string
+	AccountID       string
+	Domain          string
+	WorkerName      string
+	MonitorPassword string
+	MonitorToken    string
+	// MonitorSetupToken 为空时自动生成；与 CLI 一样以 secret_text 上传，
+	// 并作为 X-Setup-Token 传给 /auth/setup。
+	MonitorSetupToken string
+	DashboardProject  string
+	WithDashboard     bool
+	ZoneID            string
 	// AutoDNS：绑定失败（409/100117，同名主机名已有「外部管理」的 DNS 记录）时，
 	// 清理**我们自己的旧占位记录**（已代理 AAAA 100:: / CNAME→workers.dev|pages.dev）
 	// 后重试绑定。注意：Worker 自定义域名应由 Workers 自动创建 DNS 记录，
@@ -261,7 +266,7 @@ func waitD1Retry(ctx context.Context, delay time.Duration) error {
 	}
 }
 
-func queryD1WithRetry(ctx context.Context, client *cfapi.Client, accountID, databaseID, sql string, deadline time.Time, operation string, report func(string)) error {
+func retryD1(ctx context.Context, deadline time.Time, operation string, report func(string), run func(context.Context) error) error {
 	delay := d1RetryInitialDelay
 	attempts := 0
 	for {
@@ -273,7 +278,7 @@ func queryD1WithRetry(ctx context.Context, client *cfapi.Client, accountID, data
 		}
 		attempts++
 		requestCtx, cancel := context.WithDeadline(ctx, deadline)
-		err := client.QueryD1(requestCtx, accountID, databaseID, sql)
+		err := run(requestCtx)
 		cancel()
 		if err == nil {
 			return nil
@@ -307,6 +312,22 @@ func queryD1WithRetry(ctx context.Context, client *cfapi.Client, accountID, data
 	}
 }
 
+func queryD1WithRetry(ctx context.Context, client *cfapi.Client, accountID, databaseID, sql string, deadline time.Time, operation string, report func(string)) error {
+	return retryD1(ctx, deadline, operation, report, func(runCtx context.Context) error {
+		return client.QueryD1(runCtx, accountID, databaseID, sql)
+	})
+}
+
+func queryD1RowsWithRetry(ctx context.Context, client *cfapi.Client, accountID, databaseID, sql string, deadline time.Time, operation string, report func(string)) ([]map[string]any, error) {
+	var rows []map[string]any
+	err := retryD1(ctx, deadline, operation, report, func(runCtx context.Context) error {
+		var err error
+		rows, err = client.QueryD1Rows(runCtx, accountID, databaseID, sql)
+		return err
+	})
+	return rows, err
+}
+
 func initializeD1Schema(ctx context.Context, client *cfapi.Client, accountID, databaseID string, statements []string, report func(string)) error {
 	deadline := time.Now().Add(d1ReadyTimeout)
 	workCtx, cancel := context.WithDeadline(ctx, deadline)
@@ -318,12 +339,38 @@ func initializeD1Schema(ctx context.Context, client *cfapi.Client, accountID, da
 		return err
 	}
 	if report != nil {
-		report("D1 已就绪，开始初始化 schema")
+		report("D1 已就绪，检查 schema 版本")
+	}
+	// 0003 含 ALTER TABLE，不能无条件重放；用 schema_migrations 记录已应用版本。
+	if err := queryD1WithRetry(workCtx, client, accountID, databaseID,
+		"CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT (datetime('now')))",
+		deadline, "创建 schema_migrations 失败", report); err != nil {
+		return err
+	}
+	rows, err := queryD1RowsWithRetry(workCtx, client, accountID, databaseID,
+		fmt.Sprintf("SELECT version FROM schema_migrations WHERE version = %d LIMIT 1", edgeSchemaVersion),
+		deadline, "读取 schema 版本失败", report)
+	if err != nil {
+		return err
+	}
+	if len(rows) > 0 {
+		if report != nil {
+			report(fmt.Sprintf("schema 已是 v%d，跳过初始化", edgeSchemaVersion))
+		}
+		return nil
+	}
+	if report != nil {
+		report(fmt.Sprintf("初始化 schema v%d（%d 条语句）", edgeSchemaVersion, len(statements)))
 	}
 	for _, sql := range statements {
 		if err := queryD1WithRetry(workCtx, client, accountID, databaseID, sql, deadline, fmt.Sprintf("D1 schema 初始化失败（%s…）", firstN(sql, 40)), report); err != nil {
 			return err
 		}
+	}
+	if err := queryD1WithRetry(workCtx, client, accountID, databaseID,
+		fmt.Sprintf("INSERT INTO schema_migrations (version) VALUES (%d) ON CONFLICT(version) DO NOTHING", edgeSchemaVersion),
+		deadline, "写入 schema 版本失败", report); err != nil {
+		return err
 	}
 	return nil
 }
@@ -357,6 +404,10 @@ func Deploy(ctx context.Context, client *cfapi.Client, raw Options) (*Result, er
 	monitorToken := opt.MonitorToken
 	if monitorToken == "" {
 		monitorToken = randomHex(24)
+	}
+	monitorSetupToken := opt.MonitorSetupToken
+	if monitorSetupToken == "" {
+		monitorSetupToken = randomHex(24)
 	}
 	d1Name := opt.WorkerName + "-monitor"
 
@@ -393,7 +444,8 @@ func Deploy(ctx context.Context, client *cfapi.Client, raw Options) (*Result, er
 	bindings := []cfapi.WorkerBinding{
 		{"type": "d1", "name": "DB", "id": db.UUID},
 		{"type": "durable_object_namespace", "name": "MESH_ROOM", "class_name": doClassName},
-		{"type": "plain_text", "name": "MONITOR_TOKEN", "text": monitorToken},
+		{"type": "secret_text", "name": "MONITOR_TOKEN", "text": monitorToken},
+		{"type": "secret_text", "name": "MONITOR_SETUP_TOKEN", "text": monitorSetupToken},
 		{"type": "plain_text", "name": "WINDOW_MS", "text": opt.WindowMs},
 		{"type": "plain_text", "name": "MAX_BYTES_PER_WINDOW", "text": opt.MaxBytesPerWindow},
 		{"type": "plain_text", "name": "MAX_PACKETS_PER_WINDOW", "text": opt.MaxPackets},
@@ -453,7 +505,7 @@ func Deploy(ctx context.Context, client *cfapi.Client, raw Options) (*Result, er
 
 	// 4. /auth/setup
 	opt.Progress("步骤 4/5：设置监测台初始密码")
-	if _, err := setupMonitorPassword(ctx, workerURL, opt.MonitorPassword, opt.Progress); err != nil {
+	if _, err := setupMonitorPassword(ctx, workerURL, opt.MonitorPassword, monitorSetupToken, opt.Progress); err != nil {
 		return nil, err
 	}
 
@@ -545,7 +597,7 @@ func probeWorkerReachable(ctx context.Context, workerURL string, report func(str
 	}
 	return false
 }
-func setupMonitorPassword(ctx context.Context, workerURL, password string, report func(string)) (bool, error) {
+func setupMonitorPassword(ctx context.Context, workerURL, password, setupToken string, report func(string)) (bool, error) {
 	body, _ := json.Marshal(map[string]string{"password": password})
 	client := &http.Client{Timeout: 15 * time.Second}
 	deadline := time.Now().Add(monitorSetupTimeout)
@@ -564,6 +616,9 @@ func setupMonitorPassword(ctx context.Context, workerURL, password string, repor
 			return false, err
 		}
 		req.Header.Set("Content-Type", "application/json")
+		if setupToken != "" {
+			req.Header.Set("X-Setup-Token", setupToken)
+		}
 		resp, err := client.Do(req)
 		if err == nil {
 			// 保留响应体：失败时它就是唯一能指认原因的东西

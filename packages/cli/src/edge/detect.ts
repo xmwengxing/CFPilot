@@ -12,9 +12,10 @@
  * ## 识别规则
  *
  * 部署产物是「独立资源」，账号里没有可用的清单键可读，因此按**脚本绑定特征**识别：
- *   1. 脚本 settings 的 bindings 里有名为 MONITOR_TOKEN 的绑定（plain_text 或 secret_text）；
- *   2. 且至少满足其一：durable_object_namespace 且 class_name = MeshRoom、
- *      或 d1 绑定且 name = DB。
+ *   1. 有 `MESH_ROOM` 且 class_name = MeshRoom；或
+ *   2. 有 `DB`（d1）且同时有 MONITOR_TOKEN（plain_text / secret_text）。
+ * 旧实例可能缺少 MONITOR_TOKEN（历史部署 bug）；只要仍有 MeshRoom 就应被
+ * status 看见并标记为 degraded，而不是从列表里消失。
  * 名字里带 edge-relay / mobihop / relay 的脚本优先探测，其余随后（总量封顶）。
  */
 
@@ -94,16 +95,15 @@ export interface EdgeDetectResult {
 
 /** 该脚本的 bindings 是否属于盲中继 Worker。 */
 export function isEdgeRelayBindings(bindings: ScriptBinding[]): boolean {
-  // 令牌既可能是 plain_text（部署默认），也可能被人改成 secret_text（值不可读）——
-  // 两种都算「我们的脚本」，只是后者回填不了令牌（见 readPlainText 的调用点）。
+  // 令牌既可能是 plain_text（历史默认），也可能被人改成 secret_text（值不可读）。
   const hasToken = bindings.some(
     (b) => b.name === 'MONITOR_TOKEN' && (b.type === 'plain_text' || bindingType(b) === 'secret_text')
   )
-  const hasRoom =
-    bindings.some(
-      (b) => b.type === 'durable_object_namespace' && (b.name === 'MESH_ROOM' || b.class_name === DO_CLASS)
-    ) || bindings.some((b) => b.type === 'd1' && b.name === 'DB')
-  return hasToken && hasRoom
+  const hasRoom = bindings.some(
+    (b) => b.type === 'durable_object_namespace' && (b.name === 'MESH_ROOM' || b.class_name === DO_CLASS)
+  )
+  // 只有 DB 的 Worker 不足以证明是中继；加 token 才认，避免把普通数据库 Worker 误判。
+  return hasRoom || (hasToken && bindings.some((b) => b.type === 'd1' && b.name === 'DB'))
 }
 
 /** 取绑定的 type 字段（ScriptBinding 的联合类型没覆盖 secret_text）。 */
@@ -177,9 +177,12 @@ export function pickDashboardProject(
 }
 
 /** 探测优先级：域名匹配最优先，其次名字像盲中继，最后其它。 */
-export function rankScriptNames(names: string[], workerName: string): string[] {
+export function rankScriptNames(names: Array<string | { id?: string; name?: string }>, workerName: string): string[] {
   const wanted = (workerName || '').trim()
-  return [...names].sort((a, b) => {
+  const normalized = names
+    .map((item) => (typeof item === 'string' ? item : item?.id || item?.name || ''))
+    .filter((name): name is string => typeof name === 'string' && name.length > 0)
+  return [...normalized].sort((a, b) => {
     const score = (n: string): number => {
       if (wanted && n === wanted) return 0
       if (looksLikeRelayScript(n)) return 1
@@ -317,9 +320,9 @@ export async function detectEdgeRelay(
     const d1 = d1List.find((db) => db.uuid === d1ID) ?? d1List.find((db) => db.name === `${name}-monitor`)
     if (!d1) w.push('没找到监测数据库（D1），监测台可能不可用')
 
-    const monitorToken = readPlainText(bindings, 'MONITOR_TOKEN')
-    if (!monitorToken) {
-      w.push('上报令牌以 secret 存储或已被移除，无法回填 —— 请到 Worker 端核对 MONITOR_TOKEN')
+    const hasMonitorToken = !!readPlainText(bindings, 'MONITOR_TOKEN')
+    if (!hasMonitorToken) {
+      w.push('上报令牌以 secret 存储或已被移除，无法回填（secret 不可读，不会输出明文）—— 请到 Worker 端核对 MONITOR_TOKEN')
     }
 
     let workerUrl = domain ? `https://${domain}` : ''
@@ -360,7 +363,8 @@ export async function detectEdgeRelay(
       d1Name: d1?.name || '',
       d1Uuid: d1?.uuid || '',
       doClass: DO_CLASS,
-      monitorToken,
+      // 即便历史部署把令牌存成 plain_text，也绝不把明文交给 UI/JSON。
+      monitorToken: hasMonitorToken ? '（已隐藏）' : '',
       limits: {
         windowMs: readPlainText(bindings, 'WINDOW_MS'),
         maxBytes: readPlainText(bindings, 'MAX_BYTES_PER_WINDOW'),
@@ -400,8 +404,8 @@ export function formatEdgeDetectSummary(result: EdgeDetectResult): string {
     lines.push(`检测到 ${result.instances.length} 个盲中继实例：`)
     result.instances.forEach((ins, i) => {
       const token = ins.monitorToken
-        ? `${ins.monitorToken.slice(0, 8)}…（${ins.monitorToken.length} 位）`
-        : '（不可读取）'
+        ? '（已隐藏）'
+        : '（不可读取 / 未绑定）'
       lines.push('')
       lines.push(`[${i + 1}] ${ins.workerName}`)
       lines.push(`  域名:        ${ins.domain || '（未绑定自定义域名）'}`)

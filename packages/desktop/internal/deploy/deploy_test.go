@@ -1169,6 +1169,49 @@ func TestDeployKeepsProjectNameAndDomain(t *testing.T) {
 	}
 }
 
+// Pages 更新时，节点域名可能来自另一个账号的 CNAME 绑定；
+// 已绑定在当前项目上的域名不能被 Zone 预检拒掉。
+func TestDeployReusesExistingPagesDomainOutsideZone(t *testing.T) {
+	withReadyDomain(t)
+	f := newFakeCF()
+	f.pagesDomains["olddata"] = "data.insidew.ccwu.cc"
+	f.kvSeed["CFP_DEPLOY_MANIFEST"] = `{
+"v": 1,
+"kvNamespaceId": "kv1",
+"controlProject": "mycontrol",
+"dataProject": "olddata",
+"controlSubdomain": "mycontrol.pages.dev",
+"dataSubdomain": "olddata.pages.dev",
+"dataCustomDomain": "data.insidew.ccwu.cc",
+"build": "old-build",
+"at": "2026-10-20T00:00:00.000Z",
+"credentials": {"uuid":"u","wsPath":"/ws","panelPath":"p","panelPassword":"pw","trojanPassword":"tp"}
+}`
+
+	d, _ := newTestDeployer(t, f, func(o *Options) {
+		o.ControlProject = "mycontrol"
+		o.DataProject = "olddata"
+		o.DataHost = "data.insidew.ccwu.cc"
+		o.LocalBuild = "test-build"
+		o.WaitTimeout = 2 * time.Second
+		o.WaitInterval = 10 * time.Millisecond
+	})
+
+	res, err := d.Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.DataHost != "data.insidew.ccwu.cc" {
+		t.Fatalf("应复用已有域名，实际 %q", res.DataHost)
+	}
+	for _, op := range f.domainOps {
+		if strings.HasPrefix(op, "bind:") || strings.HasPrefix(op, "unbind:") {
+			t.Errorf("复用已有绑定不应重新绑定域名，实际操作：%v", f.domainOps)
+			break
+		}
+	}
+}
+
 func TestSkipSameVersion(t *testing.T) {
 	f := newFakeCF()
 	f.kvSeed["CFP_DEPLOY_MANIFEST"] = `{

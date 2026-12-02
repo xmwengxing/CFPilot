@@ -165,18 +165,13 @@ func (d *Deployer) deployWorkersDataPlane(
 		d.log("· 复用已上传的 Workers 脚本，只做域名确认")
 	}
 
-	// 绑定前先匹配 Zone：失败要在写绑定之前给出可读原因。
-	zoneID := ""
-	if zone, zerr := ResolveDataHostZone(ctx, d.client, host); zerr != nil {
-		return "", nil, zerr
-	} else {
-		zoneID = zone.ID
-	}
-
-	binding, err := EnsureWorkerDomainBinding(ctx, d.client, d.opt.AccountID, host, name, zoneID)
+	// 绑定函数会先查已有绑定；只有需要新建绑定时才读取 Zone。
+	// 跨账号遗留的绑定在更新时应直接复用，不能因为 Zone 不在当前账号而失败。
+	binding, err := EnsureWorkerDomainBinding(ctx, d.client, d.opt.AccountID, host, name, "")
 	if err != nil {
 		return "", nil, err
 	}
+	zoneID := binding.ZoneID
 	if binding.Attached {
 		d.log("✅ 已提交 Worker 自定义域名绑定：" + host)
 	} else {

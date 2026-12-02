@@ -484,14 +484,21 @@ func (d *Deployer) Run(ctx context.Context) (*Result, error) {
 	}
 
 	// 域名归属 / Zone 预检也在创建任何资源之前。
+	//
+	// 已经绑定到当前数据面的域名必须直接复用：Pages 支持跨账号 CNAME，
+	// 这类域名不在当前账号的 Zone 列表里，但更新部署不需要重新绑定。
 	dataZoneID := ""
 	if d.opt.DataHost != "" {
-		zone, zerr := ResolveDataHostZone(ctx, d.client, d.opt.DataHost)
-		if zerr != nil {
-			d.result.Success = false
-			return nil, zerr
+		if d.dataHostAlreadyBound(ctx, dataMode, dataName, d.opt.DataHost) {
+			d.log("· 节点域名已绑定到当前数据面，复用现有绑定")
+		} else {
+			zone, zerr := ResolveDataHostZone(ctx, d.client, d.opt.DataHost)
+			if zerr != nil {
+				d.result.Success = false
+				return nil, zerr
+			}
+			dataZoneID = zone.ID
 		}
-		dataZoneID = zone.ID
 		if oerr := d.checkNodeHostOwnership(ctx, dataName, d.opt.DataHost); oerr != nil {
 			d.result.Success = false
 			return nil, oerr
@@ -723,6 +730,41 @@ func (d *Deployer) Run(ctx context.Context) (*Result, error) {
 	}
 
 	return &d.result, nil
+}
+
+// dataHostAlreadyBound 判断 host 是否已经绑定到当前数据面。
+//
+// 更新部署时，Pages 的跨账号 CNAME 与历史 Worker 绑定都可能不在当前账号的
+// Zone 列表里；这时应复用绑定，而不是在预检阶段要求重新解析 Zone。
+func (d *Deployer) dataHostAlreadyBound(ctx context.Context, dataMode, dataName, host string) bool {
+	host = strings.ToLower(strings.TrimSpace(host))
+	name := strings.TrimSpace(dataName)
+	if host == "" || name == "" {
+		return false
+	}
+	switch dataMode {
+	case "pages":
+		domains, err := d.client.ListPagesDomains(ctx, d.opt.AccountID, name)
+		if err != nil {
+			return false
+		}
+		for _, dm := range domains {
+			if strings.EqualFold(strings.TrimSpace(dm.Name), host) {
+				return true
+			}
+		}
+	case "workers":
+		domains, err := d.client.ListWorkerDomains(ctx, d.opt.AccountID)
+		if err != nil {
+			return false
+		}
+		for _, dm := range domains {
+			if dm.Service == name && strings.EqualFold(strings.TrimSpace(dm.Hostname), host) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // ---------- 内部实现 ----------

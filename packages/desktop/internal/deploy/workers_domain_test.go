@@ -103,6 +103,31 @@ func TestWorkersDataPlaneBindsAndClosesWorkersDev(t *testing.T) {
 	}
 }
 
+// 更新时已有绑定不在当前账号的 Zone 列表里，也应直接复用。
+func TestWorkersDataPlaneReusesExistingDomainOutsideZone(t *testing.T) {
+	withReadyDomain(t)
+	f := newFakeCF()
+	f.workerDomains = append(f.workerDomains, struct {
+		service  string
+		hostname string
+	}{"aytwi20y", "data.insidew.ccwu.cc"})
+	d := newWorkersDeployer(t, f, "data.insidew.ccwu.cc")
+
+	host, readiness, err := d.deployWorkersDataPlane(context.Background(), "aytwi20y", effective{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host != "data.insidew.ccwu.cc" || readiness == nil || !readiness.OK {
+		t.Fatalf("应复用已有绑定并确认成功，host=%q readiness=%+v", host, readiness)
+	}
+	for _, op := range f.workerDomainOps {
+		if strings.HasPrefix(op, "attach:") {
+			t.Errorf("复用已有绑定不应重新绑定，实际操作：%v", f.workerDomainOps)
+			break
+		}
+	}
+}
+
 // 域名与数据面已绑定的对不上 → 必须拒绝（真机事故的根因）。
 func TestWorkersDataPlaneRejectsMismatchedHost(t *testing.T) {
 	f := newFakeCF()

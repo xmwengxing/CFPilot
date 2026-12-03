@@ -214,6 +214,139 @@ func TestHandlePunchRequestReplies(t *testing.T) {
 	}
 }
 
+// 同一条 PunchRequest 经 UDP 观察通道与房间（WSS）链路双路径到达时只回一次
+// （对齐 MobiHop punch_runtime.rs `seen_req`）：重复回包会让双方把对方的重复
+// 请求当成新一轮探测。
+func TestHandlePunchRequestDedupedByNonce(t *testing.T) {
+	lc := &meshLifecycle{
+		cfg:    Config{NodeID: NodeID{1}, Listen: "0.0.0.0:51820"},
+		links:  make(map[NodeID]PeerLink),
+		runCtx: context.Background(),
+	}
+	peer := NodeID{2}
+	setupPunchSession(lc, peer)
+	link := &fakeRelayLink{relayed: true}
+	lc.links[peer] = link
+	req := &PunchMessage{PunchReq: &PunchRequest{From: peer, Nonce: 11, Candidates: []Candidate{
+		{Addr: NewV4Addr([4]byte{10, 0, 0, 1}, 51820), Kind: CandidateHost},
+	}}}
+	raw, err := (&meshLifecycle{cfg: Config{NodeID: peer}}).encodePunchFrame(lc.cfg.NodeID, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lc.handlePunch(peer, parsed, nil)
+	if len(link.sent) != 1 {
+		t.Fatalf("首个请求应回 1 条，实际 %d", len(link.sent))
+	}
+	lc.handlePunch(peer, parsed, nil)
+	if len(link.sent) != 1 {
+		t.Fatalf("同 nonce 的重复请求不应再回包，实际 %d 条", len(link.sent))
+	}
+	// 换 nonce 是真正的新一轮，必须照常回包。
+	next := &PunchMessage{PunchReq: &PunchRequest{From: peer, Nonce: 12, Candidates: req.PunchReq.Candidates}}
+	raw, err = (&meshLifecycle{cfg: Config{NodeID: peer}}).encodePunchFrame(lc.cfg.NodeID, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err = Decode(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lc.handlePunch(peer, parsed, nil)
+	if len(link.sent) != 2 {
+		t.Fatalf("新 nonce 应再回 1 条，实际 %d 条", len(link.sent))
+	}
+}
+
+// 候选表超出信令预算时，反射候选必须留下、Host 候选先丢
+// （对齐 MobiHop punch_runtime.rs `encode_punch_payload`）。
+func TestEncodePunchMessageCappedKeepsReflexive(t *testing.T) {
+	cands := make([]Candidate, 0, 64)
+	for i := 0; i < 60; i++ {
+		cands = append(cands, Candidate{
+			Addr: NewV4Addr([4]byte{192, 168, byte(i / 250), byte(i % 250)}, 51820),
+			Kind: CandidateHost,
+		})
+	}
+	ref := Candidate{Addr: NewV4Addr([4]byte{203, 0, 113, 5}, 51820), Kind: CandidateServerReflexive}
+	cands = append(cands, ref)
+	msg := &PunchMessage{PunchReply: &PunchReply{From: NodeID{1}, Candidates: cands, Nonce: 3}}
+	raw, err := EncodePunchMessageCapped(msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) > MaxPunchPayload {
+		t.Fatalf("载荷应裁到 %d 字节以内，实际 %d", MaxPunchPayload, len(raw))
+	}
+	got, err := DecodePunchMessage(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.PunchReply == nil || len(got.PunchReply.Candidates) >= len(cands) {
+		t.Fatalf("超大候选表应被裁剪，实际 %+v", got.PunchReply)
+	}
+	found := false
+	for _, c := range got.PunchReply.Candidates {
+		if c.Kind == CandidateServerReflexive {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("反射候选不能被裁掉：%+v", got.PunchReply.Candidates)
+	}
+	if len(msg.PunchReply.Candidates) != len(cands) {
+		t.Fatal("编码不能改动调用方的候选表（随后还要按它发探测）")
+	}
+}
+
+// 探测顺序：反射候选必须排在 Host 前（对齐 MobiHop punch.rs `probe_targets`）。
+func TestProbeTargetsReflexiveFirst(t *testing.T) {
+	host := Candidate{Addr: NewV4Addr([4]byte{192, 168, 1, 2}, 51820), Kind: CandidateHost}
+	host2 := Candidate{Addr: NewV4Addr([4]byte{192, 168, 1, 3}, 51820), Kind: CandidateHost}
+	ref := Candidate{Addr: NewV4Addr([4]byte{203, 0, 113, 5}, 51820), Kind: CandidateServerReflexive}
+	relay := Candidate{Addr: NewV4Addr([4]byte{198, 51, 100, 7}, 51820), Kind: CandidateRelayed}
+	got := probeTargets([]Candidate{host, relay, ref, host2})
+	if len(got) != 3 {
+		t.Fatalf("应保留 1 个反射 + 2 个 Host、去重去中继，实际 %d 个: %+v", len(got), got)
+	}
+	if got[0].Kind != CandidateServerReflexive {
+		t.Fatalf("反射候选应排第一，实际 %s", got[0].Kind)
+	}
+}
+
+// 本机是对称 NAT 时只打对端反射地址：打 Host 会白耗下一批外部端口，
+// 把两端的端口偏移一起推走（对齐 MobiHop punch.rs `direct_probe_targets`）。
+func TestDirectProbeTargetsExcludesHost(t *testing.T) {
+	host := Candidate{Addr: NewV4Addr([4]byte{192, 168, 1, 2}, 51820), Kind: CandidateHost}
+	ref := Candidate{Addr: NewV4Addr([4]byte{203, 0, 113, 5}, 51820), Kind: CandidateServerReflexive}
+	got := directProbeTargets([]Candidate{host, ref})
+	if len(got) != 1 || got[0].Kind != CandidateServerReflexive {
+		t.Fatalf("对称 NAT 下应只探测反射候选，实际 %+v", got)
+	}
+}
+
+// IPv6 单台服务器回包也要作为反射候选（对齐 MobiHop `inject_v6_reflexive` 的 A2 回退）。
+func TestV6ReflexiveFallsBackToFirstObservation(t *testing.T) {
+	nat := NatAssessment{Type: "NAT6-varies", Observations: []StunMapping{
+		{Server: "stun.example:3478", Address: "[240e::1]:51820"},
+		{Server: "stun.example2:3478", Address: "[240e::2]:51820"},
+	}}
+	if got := v6Reflexive(nat); got != "[240e::1]:51820" {
+		t.Fatalf("应回退到首条成功观测，实际 %q", got)
+	}
+	consistent := NatAssessment{Type: "Public", Reflexive6: "[240e::9]:51820", Observations: nat.Observations}
+	if got := v6Reflexive(consistent); got != "[240e::9]:51820" {
+		t.Fatalf("一致的映射应优先，实际 %q", got)
+	}
+	if got := v6Reflexive(NatAssessment{Type: "Unknown"}); got != "" {
+		t.Fatalf("没有观测时应为空，实际 %q", got)
+	}
+}
+
 func TestInvitedPeerReportsProbeAndCancels(t *testing.T) {
 	listener, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {

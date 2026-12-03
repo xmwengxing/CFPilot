@@ -293,6 +293,22 @@ func randomTxID() [12]byte {
 	return t
 }
 
+// v6Reflexive 从 IPv6 轮探测结果里取反射地址（MobiHop A2）。
+//
+// IPv6 没有 NAT：**一台**服务器回包就足以确定本机真实出站全局 IPv6
+// （Windows 上它选中的正是可入站的隐私地址）。IPv6 分支要求「多服务器映射一致」
+// 才写入 `Reflexive6`，单台成功会被直接丢掉，这里回退到首条成功观测
+// （对齐 MobiHop punch_runtime.rs `inject_v6_reflexive` 的 A2 回退）。
+func v6Reflexive(nat NatAssessment) string {
+	if nat.Reflexive6 != "" {
+		return nat.Reflexive6
+	}
+	if len(nat.Observations) > 0 {
+		return nat.Observations[0].Address
+	}
+	return ""
+}
+
 // classifyMappings 按映射一致性保守判定 NAT 形态。
 func classifyMappings(ms []StunMapping, family int) NatAssessment {
 	out := NatAssessment{Observations: ms}

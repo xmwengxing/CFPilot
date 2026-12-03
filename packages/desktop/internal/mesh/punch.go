@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"fmt"
+	"net"
 
 	"github.com/vmihailenco/msgpack/v5"
 )
@@ -186,6 +187,47 @@ func NewV6Addr(ip [16]byte, port uint16) CandidateAddr {
 	return CandidateAddr{V6: &V6Addr{IP: ip, Port: port}}
 }
 
+// CandidateAddrFromUDP 把 UDP 地址转为候选（与 SocketAddr::from(CandidateAddr) 互逆）。
+// 非 IP 地址返回 false。
+func CandidateAddrFromUDP(a *net.UDPAddr) (CandidateAddr, bool) {
+	if a == nil {
+		return CandidateAddr{}, false
+	}
+	if v4 := a.IP.To4(); v4 != nil {
+		var ip [4]byte
+		copy(ip[:], v4)
+		return NewV4Addr(ip, uint16(a.Port)), true
+	}
+	if v6 := a.IP.To16(); v6 != nil {
+		var ip [16]byte
+		copy(ip[:], v6)
+		return NewV6Addr(ip, uint16(a.Port)), true
+	}
+	return CandidateAddr{}, false
+}
+
+// UDPAddr 把候选地址转成 UDP 地址（v4 / v6 都支持）。
+func (a CandidateAddr) UDPAddr() *net.UDPAddr {
+	switch {
+	case a.V4 != nil:
+		return &net.UDPAddr{IP: net.IPv4(a.V4.IP[0], a.V4.IP[1], a.V4.IP[2], a.V4.IP[3]), Port: int(a.V4.Port)}
+	case a.V6 != nil:
+		ip := make(net.IP, net.IPv6len)
+		copy(ip, a.V6.IP[:])
+		return &net.UDPAddr{IP: ip, Port: int(a.V6.Port)}
+	default:
+		return nil
+	}
+}
+
+// String 返回便于日志记录的 "ip:port" 形式。
+func (a CandidateAddr) String() string {
+	if u := a.UDPAddr(); u != nil {
+		return u.String()
+	}
+	return "<empty>"
+}
+
 // Candidate 是打洞候选（契约 §4.3，control.rs:146-170）。
 type Candidate struct {
 	Addr     CandidateAddr `msgpack:"addr"`
@@ -272,6 +314,97 @@ func DecodePunchMessage(b []byte) (*PunchMessage, error) {
 		return nil, fmt.Errorf("mesh punch: 解码失败: %w", err)
 	}
 	return &m, nil
+}
+
+// EncodePunchMessageCapped 编码打洞消息，候选列表超预算时按「先丢非反射候选」裁剪
+// （对齐 MobiHop punch_runtime.rs `encode_punch_payload`）。
+//
+// 一条 UDP 打洞信令必须装进一个 32B 头的报文（帧体上限 MaxPayload），
+// 对称 NAT 的端口喷洒很容易把候选表撑爆，所以本仓库给候选列表留 512B
+// （`MaxPunchPayload`）。裁剪顺序决定打洞成败：
+// - `ServerReflexive` 候选是打洞的**唯一有效目标**，必须最后才丢；
+// - Host 候选直连几乎打不通，被裁掉只是少一条尝试；
+// - 如果从尾部逐个 pop，会先吃掉**真正的反射地址**，只留下永远打不通的局域网地址，
+// 所以从尾部反向找第一个非反射候选删掉，删不动（全是反射）才 pop 最后一个。
+// - 因此从尾部反向找第一个非反射候选删掉，删不动（全是反射）才 pop 最后一个。
+func EncodePunchMessageCapped(m *PunchMessage) ([]byte, error) {
+	b, err := EncodePunchMessage(m)
+	if err != nil || len(b) <= MaxPunchPayload || m == nil {
+		return b, err
+	}
+	// 只在候选列表存在时才裁剪；其他变体（Probe/Ack/Stun*）本身很小，超预算只能原样返回。
+	// 复制一份再改：调用方随后还要按原列表发探测，不能把它的候选悄悄改短。
+	switch {
+	case m.PunchReq != nil:
+		cloned := *m
+		req := *m.PunchReq
+		req.Candidates = cappedCandidates(req.Candidates, func(cands []Candidate) (*PunchMessage, error) {
+			return &PunchMessage{PunchReq: &PunchRequest{From: req.From, Candidates: cands, PunchAtMS: req.PunchAtMS, Nonce: req.Nonce}}, nil
+		})
+		cloned.PunchReq = &req
+		return EncodePunchMessage(&cloned)
+	case m.PunchReply != nil:
+		cloned := *m
+		reply := *m.PunchReply
+		reply.Candidates = cappedCandidates(reply.Candidates, func(cands []Candidate) (*PunchMessage, error) {
+			return &PunchMessage{PunchReply: &PunchReply{From: reply.From, Candidates: cands, Nonce: reply.Nonce}}, nil
+		})
+		cloned.PunchReply = &reply
+		return EncodePunchMessage(&cloned)
+	default:
+		return b, nil
+	}
+}
+
+// cappedCandidates 把候选列表裁到 `MaxPunchPayload` 以内，供发信令前调用：
+//
+//	kept := cappedCandidates(m.localCandidates(), func(cands []Candidate) (*PunchMessage, error) {
+//		return &PunchMessage{PunchReply: &PunchReply{... Candidates: cands}}, nil
+//	})
+//
+// 先按原样编码，不超预算就原样返回（绝大多数情况）；调用方拿到的始终是新切片，
+// 不会被后续流程改到。
+func cappedCandidates(cands []Candidate, wrap func([]Candidate) (*PunchMessage, error)) []Candidate {
+	if msg, err := wrap(cands); err == nil {
+		if b, err := EncodePunchMessage(msg); err == nil && len(b) <= MaxPunchPayload {
+			out := make([]Candidate, len(cands))
+			copy(out, cands)
+			return out
+		}
+	}
+	return trimCandidates(cands, wrap)
+}
+
+// trimCandidates 按「非反射优先删除」的顺序把候选列表裁到预算内。
+//
+// 每删一项都用**同一个变体**重新编码量字节数（PunchRequest / PunchReply 的键名长度
+// 不同，用别的变体估算会把预算算松或算紧）。
+func trimCandidates(cands []Candidate, wrap func([]Candidate) (*PunchMessage, error)) []Candidate {
+	kept := make([]Candidate, len(cands))
+	copy(kept, cands)
+	for len(kept) > 0 {
+		small := false
+		if msg, err := wrap(kept); err == nil {
+			if b, err := EncodePunchMessage(msg); err == nil {
+				small = len(b) <= MaxPunchPayload
+			}
+		}
+		if small {
+			return kept
+		}
+		removed := false
+		for i := len(kept) - 1; i >= 0; i-- {
+			if kept[i].Kind != CandidateServerReflexive {
+				kept = append(kept[:i], kept[i+1:]...)
+				removed = true
+				break
+			}
+		}
+		if !removed {
+			kept = kept[:len(kept)-1]
+		}
+	}
+	return kept
 }
 
 // RelayMessage 是 0x06 RelayMgmt 帧的控制面载荷（契约 §4.6，control.rs:276-323）。

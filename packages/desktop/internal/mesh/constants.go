@@ -103,6 +103,16 @@ const (
 	PriorityIPv6Bonus       uint64 = 10_000    // control.rs:62
 )
 
+// ---- 打洞信令预算 ----
+
+const (
+	// MaxPunchPayload 是打洞信令帧的载荷预算（MobiHop punch_runtime.rs `MAX_PUNCH_PAYLOAD`）。
+	//
+	// 32B 头 + 帧体受 1400B 隧道 MTU 约束，中继还要逐跳封装；候选列表超过这个值后
+	// 只能裁剪，而裁剪位置一旦落在反射候选上，对端就再也打不到本端。
+	MaxPunchPayload = 512
+)
+
 // ---- 选路（契约 §5）----
 
 const (

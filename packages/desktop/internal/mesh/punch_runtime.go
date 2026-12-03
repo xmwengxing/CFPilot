@@ -347,9 +347,85 @@ func (m *meshLifecycle) shouldProbeBack(peer NodeID, nonce uint64) bool {
 	return true
 }
 
+// probeTargets 决定向对端候选发探测的顺序（对齐 MobiHop punch.rs `probe_targets`）。
+//
+// 反射候选必须排在 Host 前面，并保持对端通告的相对顺序：先打 Host 会额外消耗
+// 对称 NAT 的下一批外部端口，把整组端口预测整体推后一位，双方偏移仍然相同，
+// 于是「存在固定点」的前提再次消失。中继候选不参与直连探测。
+func probeTargets(cands []Candidate) []Candidate {
+	return orderedPunchCandidates(cands, true)
+}
+
+// directProbeTargets 是「本机是对称 NAT」时唯一有意义的探测目标：
+// 只有打对端的公网反射地址才可能命中端口预测的固定点；打对端的私网 Host 地址
+// 只会白白消耗本端的下一批外部端口，把两端的端口偏移一起推走
+// （对齐 MobiHop punch.rs `direct_probe_targets`）。
+func directProbeTargets(cands []Candidate) []Candidate {
+	return orderedPunchCandidates(cands, false)
+}
+
+// orderedPunchCandidates 按「反射在前、Host 在后、去掉重复与中继」重排候选。
+func orderedPunchCandidates(cands []Candidate, allowHost bool) []Candidate {
+	reflexives := make([]Candidate, 0, len(cands))
+	hosts := make([]Candidate, 0, len(cands))
+	seen := make(map[string]struct{}, len(cands))
+	add := func(dst []Candidate, c Candidate) []Candidate {
+		if k := candidateKey(c); k != "" {
+			if _, ok := seen[k]; ok {
+				return dst
+			}
+			seen[k] = struct{}{}
+		}
+		return append(dst, c)
+	}
+	for _, c := range cands {
+		switch c.Kind {
+		case CandidateServerReflexive:
+			reflexives = add(reflexives, c)
+		case CandidateHost:
+			if allowHost {
+				hosts = add(hosts, c)
+			}
+		}
+	}
+	return append(reflexives, hosts...)
+}
+
+// markPunchSeen 报告 (peer, nonce) 是否是本轮首次见到（对齐 MobiHop punch_runtime.rs
+// `seen_req` / `seen_reply`）。
+//
+// 同一条 PunchRequest/PunchReply 可能同时从 UDP 观察通道与房间（WSS）链路到达：
+// 重复处理会重复回包（探测风暴）并把打洞计数刷成假象。每个对端只保留最近一个
+// nonce —— 条目数上界就是对端数，不需要额外淘汰。
+func (m *meshLifecycle) markPunchSeen(request bool, peer NodeID, nonce uint64) bool {
+	m.punchMu.Lock()
+	defer m.punchMu.Unlock()
+	if request {
+		if m.seenPunchReq == nil {
+			m.seenPunchReq = make(map[NodeID]uint64)
+		}
+		if v, ok := m.seenPunchReq[peer]; ok && v == nonce {
+			return false
+		}
+		m.seenPunchReq[peer] = nonce
+		return true
+	}
+	if m.seenPunchReply == nil {
+		m.seenPunchReply = make(map[NodeID]uint64)
+	}
+	if v, ok := m.seenPunchReply[peer]; ok && v == nonce {
+		return false
+	}
+	m.seenPunchReply[peer] = nonce
+	return true
+}
+
 // encodePunchFrame 封装 0x05 PunchMessage 帧。
+//
+// 载荷按 `MaxPunchPayload` 裁剪且**优先保留反射候选**（见 EncodePunchMessageCapped）：
+// 反射候选是唯一可能打通的直连目标，被裁掉对端就再也打不到本端。
 func (m *meshLifecycle) encodePunchFrame(dst NodeID, msg *PunchMessage) ([]byte, error) {
-	payload, err := EncodePunchMessage(msg)
+	payload, err := EncodePunchMessageCapped(msg)
 	if err != nil {
 		return nil, err
 	}
@@ -444,6 +520,9 @@ func (m *meshLifecycle) punchOnce(ctx context.Context, peer NodeID, via PeerLink
 	run.retryKind = punchKindForCandidates(cands)
 	m.punchMu.Unlock()
 
+	// encodePunchFrame 会按 MaxPunchPayload 裁剪，且优先丢 Host 候选：
+	// 反射地址是唯一可能打通的直连目标，被裁掉对端就再也打不到本端。
+	// `cands` 本身保持原样，本轮探测与统计仍按完整候选表走。
 	msg := &PunchMessage{PunchReq: &PunchRequest{From: m.cfg.NodeID, Candidates: cands, Nonce: nonce}}
 	frame, err := m.encodePunchFrame(peer, msg)
 	if err != nil {
@@ -555,6 +634,11 @@ func (m *meshLifecycle) handlePunch(peer NodeID, parsed *Frame, remote *net.UDPA
 		if req.From != peer || !replyLink.IsRelayed() || !isRelayedPunchSignal(hub, remote) {
 			return
 		}
+		// 同一 (peer, nonce) 只回一次：经 UDP 中继 + 房间双路径到达的重复帧
+		// 若各自回包，双方会互相把对方的重复请求当成新一轮探测。
+		if !m.markPunchSeen(true, peer, req.Nonce) {
+			return
+		}
 		reply := &PunchMessage{PunchReply: &PunchReply{
 			From: m.cfg.NodeID, Candidates: m.localCandidates(), Nonce: req.Nonce,
 		}}
@@ -565,6 +649,9 @@ func (m *meshLifecycle) handlePunch(peer NodeID, parsed *Frame, remote *net.UDPA
 	case msg.PunchReply != nil:
 		reply := msg.PunchReply
 		if reply.From != peer || !replyLink.IsRelayed() || !isRelayedPunchSignal(hub, remote) || !m.punchNonceMatches(peer, reply.Nonce, false) {
+			return
+		}
+		if !m.markPunchSeen(false, peer, reply.Nonce) {
 			return
 		}
 		m.beginProbe(peer, reply.Candidates, reply.Nonce)
@@ -616,7 +703,15 @@ func isDirectPunchSource(hub *UdpHub, remote *net.UDPAddr) bool {
 func (m *meshLifecycle) beginProbe(peer NodeID, cands []Candidate, nonce uint64) {
 	usable := make([]Candidate, 0, len(cands))
 	targets := make([]*net.UDPAddr, 0, len(cands))
-	for _, c := range cands {
+	hardSym := m.isSymmetricNat()
+	// 反射候选先打（见 probeTargets）：对端通告顺序不可信，尤其是优先级排序后
+	// Host 会排在最前，照抄顺序会把对称 NAT 的端口预测整体推后一位。
+	// 本机是对称 NAT 时连 Host 也不打（见 directProbeTargets）。
+	ordered := probeTargets(cands)
+	if hardSym {
+		ordered = directProbeTargets(cands)
+	}
+	for _, c := range ordered {
 		if a := candidateUDP(c); a != nil {
 			// 虚拟 IP 候选一律不打：探针会被本机 TUN 送回对端隧道口，
 			// 制造出「已直连」的假象（见 isVirtualMeshIP）。
@@ -632,7 +727,6 @@ func (m *meshLifecycle) beginProbe(peer NodeID, cands []Candidate, nonce uint64)
 	if len(targets) == 0 {
 		return
 	}
-	hardSym := m.isSymmetricNat()
 	msg := &PunchMessage{PunchProbe: &PunchProbe{From: m.cfg.NodeID, Nonce: nonce}}
 	frame, err := m.encodePunchFrame(peer, msg)
 	if err != nil {

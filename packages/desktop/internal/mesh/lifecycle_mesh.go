@@ -70,6 +70,12 @@ type meshLifecycle struct {
 	// probeBackSent 记录已回发过 probe-back 的 (peer|nonce)：
 	// 两端互探必须去重，否则形成探测风暴。
 	probeBackSent map[string]struct{}
+	// seenPunchReq / seenPunchReply 记录每个对端最近一次处理过的打洞信令 nonce：
+	// 同一条 PunchRequest/PunchReply 可能同时经 UdpHub 观察通道与房间（WSS）
+	// 链路到达，重复处理会重复回包并把打洞计数刷成假象
+	// （对齐 MobiHop punch_runtime.rs `seen_req` / `seen_reply`）。
+	seenPunchReq   map[NodeID]uint64
+	seenPunchReply map[NodeID]uint64
 	// hardSymCursor 是硬对称洗牌扫描的游标（每对端一份，跨轮推进、不重复端口）。
 	hardSymCursor map[NodeID]uint32
 
@@ -322,6 +328,8 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 	m.punch = make(map[NodeID]*punchRun)
 	m.relayEndpoints = make(map[string]*relayEndpoint)
 	m.probeBackSent = make(map[string]struct{})
+	m.seenPunchReq = make(map[NodeID]uint64)
+	m.seenPunchReply = make(map[NodeID]uint64)
 	m.hardSymCursor = make(map[NodeID]uint32)
 	m.fsm = NewHandshakeFSM(m.cfg.NodeID, network, psk, tunnel)
 	m.fsm.SetWireVersions(m.wireVersions)
@@ -515,8 +523,8 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 		// 第二轮 IPv6：只为了拿反射地址（无 NAT 即本机全球地址），
 		// 它是「免端口映射直连」的直接依据。失败不降级也不报错。
 		nat6 := DiscoverNatFamily(runCtx, m.hub, m.cfg.StunServers, timeout, 6)
-		if nat6.Reflexive6 != "" {
-			nat4.Reflexive6 = nat6.Reflexive6
+		if v6 := v6Reflexive(nat6); v6 != "" {
+			nat4.Reflexive6 = v6
 		}
 		m.natMu.Lock()
 		m.nat = nat4

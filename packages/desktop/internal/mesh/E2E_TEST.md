@@ -260,20 +260,117 @@ mobihop-relay 能正常收包的部署环境，或排查该 mobihop-relay 二进
 2. 这要求 `ConnectIP` 支持端口（已修），否则这些入口根本填不进去。
 3. 第三方清单只提供候选，**必须实测 101** 才能用；清单里的地区标注是第三方声称，不是实测。
 
+### 6.9 真机打洞验收（跨运营商、两端 CGNAT，2026-12-04 实测）
+
+目的：证明「两端都没有可直连的公网 IPv4、只有盲中继信令可用」时，Punch 能把
+已建立的 wss 中继链路升级成真实 UDP 直连，并给出可复现步骤与判据。
+
+拓扑：
+
+```
+A（家宽 CPE）                  B（手机热点）
+IPv4 100.64.0.0/10（CGNAT）    IPv4 172.20.x.x → 运营商 CGNAT
+IPv6 240e:...（公网可入）      IPv6 240e:...（公网可入）
+          └──── 盲中继 WSS 房间：信令 ────┘
+                      打洞升级后 → UDP/IPv6 直连
+```
+
+#### 前置条件（缺一不可）
+
+1. 中继健康：`curl -s https://<中继域名>/` 返回 `{"ok":true,...}`；房间名用 8–64 位小写 hex，
+   两端 `networkName`/`psk` 一致（房间哈希由 PSK 派生，PSK 不同就是两个房间）。
+2. 两端都放行 UDP 51820 入站。Windows 默认拦截，且 `cfpilot0` 这类新适配器会落在
+   Public 配置文件上，必须显式加规则（见「拓扑」一节），不能只看 ICMP 是否通。
+3. 两端都要有**公网可入的 IPv6**（RA 前缀 + `SuffixOrigin=Random`）。若用的是临时地址，
+   STUN 反射地址与监听地址会不一致，候选池直接失配。
+4. **不要用覆盖网承载组网流量**。easytier / Tailscale 只作 SSH 控制通道；
+   本节的配置特意把静态对端地址写成不可达占位地址（见下），
+   这样 `via=udp6` 只能来自打洞，不能来自覆盖网。
+5. Windows 需要 `wintun.dll` 与 exe 同目录（SHA256 见 `tun_windows.go` 的 `wintunDLLSHA`）。
+
+#### 生成配置
+
+```bash
+cd packages/desktop
+go run ./cmd/mesh-e2e-gen -dir ../../e2e \
+  -relay-domain <中继域名> -relay-room <房间> -relay-only
+```
+
+`-relay-only` 把 `peers[].addr` 写成 RFC 5737 文档段 `192.0.2.1:51820`（不可达），
+强制「先进中继房间握手、再由 Punch 升级」这条路径；否则两端公网 IPv6 本来就可达，
+直连会先建立，打洞根本不会触发。
+
+副作用要知道：UDP 探针仍会有一半发往这个占位地址，所以 `lossRate≈0.5`、`health=red`
+属于本配置的预期现象，**判据不看这两个字段**（看 `via`/`punchState` 与真实 ping）。
+
+#### 启动与下发
+
+同 §2、§3：两端各自 `cfpilot-meshd --console`，再 `POST /api/mesh/start` 各自那份 JSON。
+两端下发的先后顺序无关：先起来的一端按 2s→30s 退避重试，窗口上限 5 分钟。
+
+#### 判据（三层都要满足）
+
+| 层 | 检查 | 通过标准 |
+|---|---|---|
+| 控制面 | `GET /api/mesh/status`（两端） | `peers[].online=true`、`handshakeOk≥1`、`via=udp6`、`punchState=direct`、`punchKind=ipv6`、`rttMs` 有真实数值 |
+| 日志 | meshd 日志 | 「经中继向 <peer> 发起打洞（第 1 轮，候选 N 个，对称NAT=<bool>）」→「打洞成功：<peer> 升级为直连 [v6]:51820」 |
+| 数据面 | 双向 `ping -n 20 <对端虚拟 IP>`（Linux 用 `-c 20`） | 0% 丢包；升级后 `txDirect` 增长而 `txRelayed` 不增长（`rxRelayed` 保留握手期的少量帧属正常） |
+
+#### 2026-12-04 实测
+
+| 项 | A 侧 | B 侧 |
+|---|---|---|
+| STUN | `nat=NAT3`，v4 反射地址可用、v6 反射可用 | `nat=NAT4`（对称），v4 无反射、v6 反射可用 |
+| 打洞计划 | 候选 6 个，`对称NAT=false` | 候选 5 个，`对称NAT=true` |
+| 升级耗时 | 发起打洞 → 升级直连 ≈0.31s | 发起打洞 → 收到 PunchAck ≈0.52s |
+| 链路结果 | `via=udp6`、`punchState=direct`、`punchKind=ipv6` | 同左 |
+| A→B | 20/20，0% 丢包，RTT 9–13ms | — |
+| B→A | — | 10/10，0% 丢包，RTT 9–14ms |
+| 计数 | `txDirect` 随 ping 增长、`txRelayed=0` | 同左 |
+| 稳定期 | 连续观测 ≥5 分钟，`via` 未回落到 wss | 同左 |
+
+结论：
+
+1. 中继高可用 + 打洞升级在真实跨运营商网络上成立：房间握手走 wss，数据在 ~0.5s 内转直连，
+   之后不再经过中继。
+2. 两端 `候选 N 个` 之差（6 vs 5）来自 B 侧 `nat=NAT4` 且 v4 反射地址为空（少一路 STUN 候选）；
+   对称 NAT 一侧在喷洒阶段走 `directProbeTargets`（不打 host 一类），仍能升级。
+升级后的直连地址是 IPv6（日志 `升级为直连 [240e:...]:51820`），与候选表里有 IPv6 路一致。
+3. 同一 `PunchRequest` 会同时从「房间链路」与「UDP 观察通道」到达，真机只触发一次升级，
+   没有重复的「打洞成功」日志。
+
+边界（如实记录）：
+
+- **IPv4 打洞未验收**。两端 IPv4 都在 CGNAT 后（B 还是对称 NAT），没有可直连的 v4 映射，
+  本轮直连建立在两端公网 IPv6 上。要验收 v4 打洞，需要至少一端是锥形 NAT 且 STUN 反射端口
+  可预测的公网 IPv4 环境。
+- IPv6 没有端口改写，`reflexive6` 与监听地址相同，所以本轮**无法区分**命中的是 Host 还是
+  Reflexive 候选；两侧候选数不同（6 vs 5）只能说明对称 NAT 侧少规划了一路。
+
+#### 清理
+
+```powershell
+Invoke-RestMethod -Method Post http://127.0.0.1:19727/api/mesh/stop  # 两端各执行一次
+Get-NetFirewallRule -DisplayName 'cfpilot-punch-e2e-udp' | Remove-NetFirewallRule
+Remove-Item C:\mobihop\cfpilot-meshd.exe, C:\mobihop\mesh-*.json, C:\mobihop\mesh.log
+```
+
+用过的房间名、设备公网地址、实测截图都不进仓库。
+
 ## 7. 已知限制（不是 bug）
 
 - 握手窗口内的第一个 IP 包会被丢弃（未实现拨号期排队），表现为新建会话时首包丢失。
 - 暂不支持子网网关 / 广播转发；虚拟网段广播包被静默忽略。
 - WSS 降级路径（EnableDegrade）不在本手册覆盖范围，需要另配盲中继后单独验证。
-- **NAT 穿透正在补齐**：P2 已实现 STUN 探测（复用 UdpHub 同一 socket、
+- **NAT 穿透**：P2 已实现 STUN 探测（复用 UdpHub 同一 socket、
   XOR-MAPPED-ADDRESS、映射一致性判定 NAT3/NAT4，保守不做 CHANGE-REQUEST 细分）；
-  Punch 编排（P3）已补最小子集：经中继会话建立后自动发 PunchRequest/Reply、
-  双方按 100ms 向候选喷洒 PunchProbe、收到 PunchAck 才升级直连；
-  失败保持中继。**尚未在真实 NAT 环境验收**（缺两台去覆盖网的机器）。
-  当前可用形态：对端地址本身可达时直连；跨 NAT 走中继（WSS）；打洞是尽力而为的升级。
-  （同一局域网、公网 IP+端口映射、或覆盖网）时才能直连。通过 easytier 跑通不等于有 P2P
-  能力 —— 那是覆盖网提供了可达地址。要验证真实 P2P，必须去掉覆盖网，
-  在两台真实机器上测试（同 LAN 或公网端口映射）。
+  P3 已实现打洞编排（经中继会话建立后发 PunchRequest/Reply、
+  按 100ms 向候选喷洒 PunchProbe、收到 PunchAck 才升级，失败保持中继）。
+  **跨 NAT 升级已在真实跨运营商 IPv6 环境验收**（§6.9：wss → udp6，双向 0% 丢包）；
+**IPv4 打洞仍未验收**，缺「至少一端锥形 NAT + 公网可预测 IPv4 映射」的环境。
+当前可用形态：对端地址本身可达时直连；跨 NAT 走中继（WSS）；打洞是尽力而为的升级。
+通过 easytier 跑通不等于有 P2P 能力——那是覆盖网提供了可达地址；
+要验证真实 P2P，必须让组网流量不经过覆盖网（见 §6.9 前置条件）。
 
 
 

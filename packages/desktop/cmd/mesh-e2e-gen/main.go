@@ -7,6 +7,9 @@
 // 用法：
 //   go run ./cmd/mesh-e2e-gen -dir ../../e2e -addr-a <A 的可达 IP> -addr-b <B 的可达 IP>
 //
+// 跨 NAT 打洞验收再加两个参数（见 internal/mesh/E2E_TEST.md「真机打洞验收」）：
+// go run ./cmd/mesh-e2e-gen -dir ../../e2e -relay-domain <中继域名> -relay-only
+//
 // 然后分别在两台机器上：
 //   cfpilot-meshd --console          # Windows 调试模式（或安装为服务）
 //   sudo ./cfpilot-meshd             # Linux
@@ -41,7 +44,16 @@ func main() {
 	vipB := flag.String("vip-b", "10.97.0.2", "B 的虚拟 IP")
 	network := flag.String("network", "e2e-net", "网络名")
 	psk := flag.String("psk", "e2e-psk-1234567890", "PSK")
+	// 跨 NAT 打洞验收：两端先进同一个盲中继房间，再靠 Punch 升级直连。
+	// -relay-only 把静态对端地址换成 RFC 5737 文档段（不可达），
+	// 强制「先中继、后打洞」这条路径，避免直连可达时打洞根本不触发。
+	relayDomain := flag.String("relay-domain", "", "盲中继域名（留空 = 不用中继，只直连）")
+	relayRoom := flag.String("relay-room", "c0ffee1234abcd", "盲中继房间名（8-64 位小写 hex）")
+	relayOnly := flag.Bool("relay-only", false, "静态对端地址填不可达占位地址，强制走中继+打洞")
 	flag.Parse()
+	if *relayOnly && *relayDomain == "" {
+		panic("-relay-only 需要同时给 -relay-domain")
+	}
 
 	idA, err := mesh.IdentityFromSeeds(fill(0x01), fill(0x11))
 	if err != nil {
@@ -53,6 +65,10 @@ func main() {
 	}
 
 	base := func(self *mesh.Identity, vip string, peer *mesh.Identity, peerVIP, peerAddr string) mesh.Config {
+		if *relayOnly {
+			// 192.0.2.0/24 是 RFC 5737 文档段，只作「这里本来就不该连通」的占位。
+			peerAddr = "192.0.2.1"
+		}
 		return mesh.Config{
 			NodeID:        self.NodeID,
 			NetworkName:   *network,
@@ -63,6 +79,8 @@ func main() {
 			Listen:        "0.0.0.0:51820",
 			MTU:           1400,
 			Verbose:       true,
+			RelayDomain:   *relayDomain,
+			RelayRoom:     *relayRoom,
 			Peers: []mesh.PeerConfig{{
 				NodeID:    peer.NodeID,
 				Addr:      peerAddr + ":51820",
@@ -95,6 +113,6 @@ func main() {
 		}
 		fmt.Printf("已写出 %s\n", path)
 	}
-	fmt.Printf("A nodeId=%s vip=%s peer=%s\n", idA.NodeID.Hex(), *vipA, *addrB)
-	fmt.Printf("B nodeId=%s vip=%s peer=%s\n", idB.NodeID.Hex(), *vipB, *addrA)
+	fmt.Printf("A nodeId=%s vip=%s peer=%s relay=%s\n", idA.NodeID.Hex(), *vipA, *addrB, *relayDomain)
+	fmt.Printf("B nodeId=%s vip=%s peer=%s relay=%s\n", idB.NodeID.Hex(), *vipB, *addrA, *relayDomain)
 }

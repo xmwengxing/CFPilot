@@ -40,8 +40,10 @@ export interface RelayGuardInput {
   port: number
   /** 用户是否显式配置了落地代理或 ProxyIP */
   userProxyConfigured: boolean
+  /** 目标域名是否命中 `域名=noredial` 策略（初始兜底与假活重拨共用） */
+  noRedial?: boolean
   /** 激进模式：放开通道与端口限制 */
-  aggressive: boolean
+  aggressive?: boolean
 }
 
 export interface RelayGuardVerdict {
@@ -62,6 +64,10 @@ export function canSwitchToBuiltinRelay(input: RelayGuardInput): RelayGuardVerdi
     // ProxyIP 的 `via` 也是 direct，无法从出口类型区分；
     // 配置本身是「用户指定了出口」的明确信号，按保守原则处理。
     return { allowed: false, reason: '已配置落地代理或 ProxyIP，不自动切换出口' }
+  }
+  // 初始建连失败后的兜底与假活重拨共用这条策略：用户明确禁止时只报错，绝不静默换出口。
+  if (input.noRedial) {
+    return { allowed: false, reason: '按域名策略禁止自动切换反代入口（noredial）' }
   }
   if (!RELAY_CAPABLE_PORTS.includes(input.port)) {
     return { allowed: false, reason: `目标端口 ${input.port} 不支持反代 SNI 转发` }

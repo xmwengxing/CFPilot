@@ -20,7 +20,7 @@
 import type { UserConfig } from '../types'
 import type { DialOptions } from './dial'
 import type { ProxyEndpoint } from './proxy-pool'
-import { pinnedIpsFor, pinnedRelaysFor } from './pinned'
+import { hostPolicyFor, pinnedIpsFor, pinnedRelaysFor } from './pinned'
 
 export interface DialTarget {
   hostname: string
@@ -40,6 +40,9 @@ export function buildDialOptions(
   proxies: ProxyEndpoint[],
   extra: Partial<DialOptions> = {}
 ): DialOptions {
+  const hostPolicy = config.pinnedHosts
+    ? hostPolicyFor(config.pinnedHosts, target.hostname)
+    : undefined
   return {
     hostname: target.hostname,
     port: target.port,
@@ -63,6 +66,10 @@ export function buildDialOptions(
     pinnedRelays: config.pinnedHosts
       ? pinnedRelaysFor(config.pinnedHosts, target.hostname, target.port)
       : undefined,
+    // `域名=noredial`：初始建连失败后同样不得自动改走反代入口
+    // （见 dial.ts 的 dialRelayAfterDirectFailure）
+    noRedial: hostPolicy?.noRedial === true,
+    aggressiveRedial: config.aggressiveRedial,
     ...extra,
   }
 }

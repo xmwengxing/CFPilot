@@ -405,7 +405,12 @@ export function mergeConfig(base: UserConfig, override: Partial<UserConfig>): Us
       merged.pinnedHosts = mergePinnedHosts(DEFAULT_CONFIG.pinnedHosts, String(value ?? ''))
     } else if (key === 'relayPool') {
       // 反代入口池**按行合并**（2026-11-15）：同上，兜底只认纯出厂清单。
-      merged.relayPool = mergeLineList(DEFAULT_CONFIG.relayPool, String(value ?? ''))
+      //
+      // ⚠️ 内置表关闭时不再补出厂入口（2026-11-30 用户实测）：合并结果会被
+      // collectRelayEndpoints 当成 userEntries，即使 useBuiltin=false 也照用。
+      merged.relayPool = bool(override.useBuiltinRelay ?? base.useBuiltinRelay, false)
+        ? mergeLineList(DEFAULT_CONFIG.relayPool, String(value ?? ''))
+        : String(value ?? '')
     } else if (key === 'udpDns') {
       ;(merged as unknown as Record<string, string>)[key] = normalizeUdpDns(String(value))
     } else {

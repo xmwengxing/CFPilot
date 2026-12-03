@@ -35,6 +35,7 @@ import {
   TargetRejectedError,
 } from './proxy-health'
 import { isIpv4 } from '../protocols/address'
+import { canSwitchToBuiltinRelay } from '../protocols/relay-guard'
 import { resolveEndpointIps } from './doh'
 import {
   collectRelayEndpoints,
@@ -144,6 +145,15 @@ export interface DialOptions {
    * 被单拨 —— 用于固定实测最快的入口（如 cloudflare.com）。
    */
   pinnedRelays?: Array<{ ip: string; port: number }>
+  /**
+   * 该目标域名是否禁止「自动改走反代入口」（`pinnedHosts` 的 `域名=noredial`）。
+   *
+   * 初始建连失败后的反代池兜底与连上后的假活重拨共用这条策略：
+   * 用户明确禁止时只报错，绝不静默换出口。
+   */
+  noRedial?: boolean
+  /** 激进模式（`config.aggressiveRedial`）：放开初始兜底与重拨的端口 / noredial 限制 */
+  aggressiveRedial?: boolean
   /**
    * 是否允许自动做 DoH 解析以获得优选 IP 候选。
    *
@@ -1369,6 +1379,24 @@ export async function dial(options: DialOptions): Promise<DialResult> {
     }
   }
 
+  /**
+   * 初始建连阶段「直连 / 代理全失败 → 反代入口」的兜底。
+   *
+   * 2026-11-30 真机定位：早前这里无条件回退反代池。目标是非 80/443 端口
+   * （例如 SS 落地 `host:14000`）时，直连抖动一次就会被送到内置入口的 443；
+   * `域名=noredial` 也被绕过。现在与假活重拨共用 canSwitchToBuiltinRelay。
+   */
+  const dialRelayAfterDirectFailure = async (): Promise<DialResult | null> =>
+    canSwitchToBuiltinRelay({
+      via: 'direct',
+      port: options.port,
+      userProxyConfigured: false,
+      noRedial: options.noRedial,
+      aggressive: options.aggressiveRedial,
+    }).allowed
+      ? await dialRelay()
+      : null
+
   /** 降权候选（CF 网段）：顺序尝试 */
   const dialFallback = async (): Promise<DialResult | null> => {
     for (const candidate of fallback) {
@@ -1390,7 +1418,7 @@ export async function dial(options: DialOptions): Promise<DialResult> {
     try {
       return await dialDirectGroup()
     } catch (err) {
-      const viaRelay = await dialRelay()
+      const viaRelay = await dialRelayAfterDirectFailure()
       if (viaRelay) return viaRelay
       const viaFallback = await dialFallback()
       if (viaFallback) return viaFallback
@@ -1420,7 +1448,7 @@ export async function dial(options: DialOptions): Promise<DialResult> {
     try {
       return await dialProxyChain()
     } catch (err) {
-      const viaRelay = await dialRelay()
+      const viaRelay = await dialRelayAfterDirectFailure()
       if (viaRelay) return viaRelay
       const viaFallback = await dialFallback()
       if (viaFallback) return viaFallback
@@ -1443,7 +1471,7 @@ export async function dial(options: DialOptions): Promise<DialResult> {
           /* 继续往下 */
         }
       }
-      const viaRelay = await dialRelay()
+      const viaRelay = await dialRelayAfterDirectFailure()
       if (viaRelay) return viaRelay
       const viaFallback = await dialFallback()
       if (viaFallback) return viaFallback
@@ -1462,7 +1490,7 @@ export async function dial(options: DialOptions): Promise<DialResult> {
     } catch {
       /* 继续往下 */
     }
-    const viaRelay = await dialRelay()
+    const viaRelay = await dialRelayAfterDirectFailure()
     if (viaRelay) return viaRelay
     const viaFallback = await dialFallback()
     if (viaFallback) return viaFallback

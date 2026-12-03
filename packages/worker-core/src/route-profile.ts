@@ -55,8 +55,8 @@ export interface RouteRule {
  * 缺了 Clash 报 `rule set [X] not found` 并**让整份订阅加载失败**。
  * 远端 ruleset 一律忽略（见 `renderRouteProfile` 的说明）。
  *
- * 用「空格分隔的字符串」而不是数组字面量：内核体积预算紧张，
- * 少几个引号和逗号都是字节。
+ * 用「空格分隔的字符串」而不是数组字面量：规则类型集中在一行，
+ * 增删只改这一处，不会漏逗号。
  */
 const YAML_RULE_TYPES = new Set(
   'GEOSITE GEOIP GEOIP-CIDR DOMAIN DOMAIN-SUFFIX DOMAIN-KEYWORD IP-CIDR IP-CIDR6 SRC-IP-CIDR DST-PORT SRC-PORT PROCESS-NAME MATCH'.split(

@@ -273,7 +273,7 @@ export const COUNTRY_NAMES: Record<string, string> = {
  *
  * 内核产物要过静态脱敏：含中文的字面量会被整段 base64 编码（体积 ×1.33）。
  * 写成 `HKG香港,TPE台北,…` 只有一份字面量，比 66 个 `CODE: '城市',`
- * 少掉全部引号、冒号与换行，实测省约 0.6KB —— 控制面的 80KB 预算就靠这种地方抠。
+ * 少掉全部引号、冒号与换行，实测省约 0.6KB。
  */
 const COLO_CITY_RAW =
   'HKG香港,TPE台北,NRT东京,KIX大阪,ICN首尔,SIN新加坡,KUL吉隆坡,BKK曼谷,SGN胡志明市,MNL马尼拉,' +

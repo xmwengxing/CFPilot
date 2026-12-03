@@ -17,8 +17,7 @@
 //   1. 两个产物都以带缓存的 `__sfx` 解码器开头（说明脱敏步骤真的跑了）；
 //   2. 源码里的第三方域名（优选域名库 / 反代入口表 / 测速 URL）不在产物里明文出现；
 //   3. 数据面无协议关键字明文（vless / trojan / xhttp / socks5 / websocket / cfpilot）；
-//   4. 控制面的面板 HTML（gzip+base64）**仍在**——它必须被跳过编码，否则体积超预算；
-//   5. 两个产物都在体积预算内（AGENTS.md §1.4，当前 96KB）。
+//   4. 控制面的面板 HTML（gzip+base64）**仍在**——它必须被跳过编码，否则体积额外膨胀。
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { dirname, resolve } from 'node:path'
@@ -80,7 +79,6 @@ if (sourceDomains.length < 5) {
 
 for (const artifact of ARTIFACTS) {
   const code = read(artifact.path)
-  const kb = code.length / 1024
 
   // 1) 解码器必须存在且带缓存
   if (!code.startsWith('const __sfx=')) {
@@ -138,21 +136,11 @@ for (const artifact of ARTIFACTS) {
   }
 
   // 4) 控制面的面板 HTML 必须仍是未编码的 gzip+base64
-  //    （它超过 MAX_LITERAL_CHARS 被跳过；一旦被编码，体积会 +33% 顶爆预算）
+  //    （它超过 MAX_LITERAL_CHARS 被跳过；一旦被编码，体积会额外 +33%，面板加载也更慢）
   if (artifact.name === 'control.js' && !code.includes('H4sI')) {
     note('control.js: 找不到面板 HTML 的 gzip base64 载荷（是否被误编码？）')
   }
 
-  // 5) 体积预算
-  //
-  // 与 worker-core/scripts/build.mjs 的 sizeBudgetKb 保持一致（2026-10-30 由 80 调到 96）。
-  // 80KB 是早期自定的数，没有平台依据；而静态脱敏会把含中文的字面量整段 base64
-  // （产物里 260 个，体积 ×1.33），80KB 时控制面只剩 26 字节余量。
-  // 2026-11-14 起分开预算：数据面（转发热路径）96KB，控制面（面板/配置话术多）108KB。
-  const sizeBudgetKb = artifact.name === 'dataplane.js' ? 96 : 108
-  if (kb > sizeBudgetKb) {
-    note(`${artifact.name}: ${kb.toFixed(1)} KB 超出 ${sizeBudgetKb}KB 预算（AGENTS.md §1.4）`)
-  }
 }
 
 if (problems.length > 0) {

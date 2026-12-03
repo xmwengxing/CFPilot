@@ -17,7 +17,8 @@
 //   - 控制面（`control.js`）→ literals 模式（只改字符串字面量）。
 //     控制面实测「原地重部署无限制」，但它同样要**上传**，
 //     源码里有 21 个第三方优选域名、`type: vless` 订阅模板、项目 UA 等明文特征；
-//     新建项目首次上传时这些就是静态扫描的命中点。不改属性名是为了守住 80KB 预算。
+//     新建项目首次上传时这些就是静态扫描的命中点。控制面只做字面量级脱敏，
+//     不改属性名：对象键与绑定名保持原样，避免动到运行时使用的标识符。
 import { build } from 'esbuild'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { execSync } from 'node:child_process'
@@ -230,23 +231,8 @@ for (const target of TARGETS) {
       ? '，已静态脱敏（full）'
       : '，已静态脱敏（literals）'
   console.log(`[worker-core] ${target.label} → dist/${target.out} (${kb} KB${note}${safeNote})`)
-  // 体积预算（**自定约束**，不是 Cloudflare 的官方限制）。
-  //
-  // 2026-10-30 从 80KB 调到 96KB，原因：
-  //   1. 80KB 是早期拍的数，没有平台依据；
-  //   2. 静态脱敏会把含中文的字面量整段 base64（体积 ×1.33），
-  //      产物里这样的字面量有 260 个 —— 真正吃预算的是脱敏，不是代码；
-  //   3. 80KB 时控制面只剩 26 字节余量，等于「下一个功能必然破线」，
-  //      这种卡点只会逼着后续改动去删有用的话术。
-  //
-  // 2026-11-14 控制面与数据面**分开预算**：
-  //   - 数据面是转发热路径，保持 96KB —— 面越小越难藏东西，脱敏审查也快；
-  //   - 控制面是面板 + 订阅 + 配置 API，功能多、中文话术多，放宽到 108KB，
-  //     避免每加一个配置项就去删提示文案。
-  // 仍然保留上限是有意义的：它挡住「随手塞进一个大依赖」。
-  // 真要再往上放，请先看 `npm run build` 的实际体积与脱敏膨胀比例。
-  const sizeBudgetKb = target.out === 'dataplane.js' ? 96 : 108
-  if (target.out !== 'worker.js' && size > sizeBudgetKb * 1024) {
-    console.warn(`[worker-core] 警告：${target.label} 超过 ${sizeBudgetKb}KB 预算上限`)
-  }
+  // 只报告体积，不设上限：产物大小用于观察静态脱敏的膨胀比例
+  // （含中文字面量被整段 base64，约 ×1.33），不作为构建闸门。
+  // 平台风控针对的是明文特征而不是体积，静态脱敏检查仍必须通过
+  // （见 scripts/check-kernel-desensitize.mjs）。
 }

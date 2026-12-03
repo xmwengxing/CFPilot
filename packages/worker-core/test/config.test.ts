@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { DEFAULT_CONFIG, configFromEnv, loadConfig, mergeConfig, saveConfig } from '../src/config'
 import { MemoryStore } from '../src/store'
 import type { Env } from '../src/types'
+import { normalizeClientFingerprint, normalizeNat64 } from '../src/config-values'
 
 describe('configFromEnv', () => {
   it('环境变量覆盖默认值', () => {
@@ -136,5 +137,30 @@ describe('mergeConfig 的反代入口池', () => {
     expect(fromEnv.useBuiltinRelay).toBe(false)
     const merged = mergeConfig(fromEnv, { relayPool: '' })
     expect(merged.relayPool).toBe('')
+  })
+})
+
+describe('配置值归一化', () => {
+  it('dataBudgetMB 留空回落到 512，显式 0 才是不限制', () => {
+    const base = configFromEnv({} as Env)
+    expect(mergeConfig(base, { dataBudgetMB: '' as unknown as number }).dataBudgetMB).toBe(512)
+    expect(mergeConfig(base, { dataBudgetMB: 0 }).dataBudgetMB).toBe(0)
+    expect(mergeConfig(base, { dataBudgetMB: 'abc' as unknown as number }).dataBudgetMB).toBe(512)
+    expect(mergeConfig(base, { dataBudgetMB: 999999 }).dataBudgetMB).toBe(102400)
+  })
+
+  it('指纹只保留两个客户端都认的枚举，未知值回落 chrome', () => {
+    expect(normalizeClientFingerprint('firefox')).toBe('firefox')
+    expect(normalizeClientFingerprint('randomized', 'chrome')).toBe('chrome')
+    expect(normalizeClientFingerprint('', 'chrome')).toBe('')
+    expect(mergeConfig(configFromEnv({} as Env), { clientFingerprint: 'bad-value' }).clientFingerprint).toBe('chrome')
+  })
+
+  it('NAT64 接受 /96 写法并剥掉后缀，非法前缀归零', () => {
+    expect(normalizeNat64('64:ff9b::/96')).toBe('64:ff9b::')
+    expect(normalizeNat64('2a00:1450:4001:82f::')).toBe('2a00:1450:4001:82f::')
+    expect(normalizeNat64('64:ff9b::1')).toBe('')
+    expect(normalizeNat64('10.0.0.1')).toBe('')
+    expect(mergeConfig(configFromEnv({} as Env), { nat64: '64:ff9b::/96' }).nat64).toBe('64:ff9b::')
   })
 })

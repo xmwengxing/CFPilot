@@ -47,4 +47,36 @@ describe('条数上限', () => {
     expect(validateConfigPatch({ socks5: lines(20) })).toHaveLength(0)
     expect(validateConfigPatch({ httpProxy: lines(21) }).length).toBeGreaterThan(0)
   })
+
+  it('代理条目必须带合法端口与允许的 scheme', () => {
+    expect(validateConfigPatch({ socks5: '1.2.3.4' }).length).toBeGreaterThan(0)
+    expect(validateConfigPatch({ socks5: '1.2.3.4:99999' }).length).toBeGreaterThan(0)
+    expect(validateConfigPatch({ socks5: 'ftp://1.2.3.4:1080' }).length).toBeGreaterThan(0)
+    expect(validateConfigPatch({ httpProxy: 'https://1.2.3.4:8443' })).toEqual([])
+    expect(validateConfigPatch({ proxyIp: '1.2.3.4' }).length).toBeGreaterThan(0)
+    expect(validateConfigPatch({ proxyIp: 'direct://1.2.3.4:443' })).toEqual([])
+    expect(validateConfigPatch({ proxyIp: 'socks5://1.2.3.4:1080' })).toEqual([])
+  })
+
+  it('反代入口池：裸域名 / 端口 / IPv6 合法，scheme 与非法端口拒绝', () => {
+    expect(validateConfigPatch({ relayPool: 'relay.example.com' })).toEqual([])
+    expect(validateConfigPatch({ relayPool: 'relay.example.com:8443' })).toEqual([])
+    expect(validateConfigPatch({ relayPool: '[2606:4700::1]:443' })).toEqual([])
+    expect(validateConfigPatch({ relayPool: '2606:4700::1' })).toEqual([])
+    expect(validateConfigPatch({ relayPool: 'socks5://1.2.3.4:1080' }).length).toBeGreaterThan(0)
+    expect(validateConfigPatch({ relayPool: 'relay.example.com:99999' }).length).toBeGreaterThan(0)
+    expect(validateConfigPatch({ relayPool: '[2606:4700::1]' }).length).toBeGreaterThan(0)
+  })
+
+  it('指纹 / NAT64 / ECH 字段只接受可下发的值', () => {
+    expect(validateConfigPatch({ clientFingerprint: 'chrome' })).toEqual([])
+    expect(validateConfigPatch({ clientFingerprint: 'randomized' }).length).toBeGreaterThan(0)
+    expect(validateConfigPatch({ nat64: '64:ff9b::' })).toEqual([])
+    expect(validateConfigPatch({ nat64: '64:ff9b::/96' })).toEqual([])
+    expect(validateConfigPatch({ nat64: '64:ff9b::1' }).length).toBeGreaterThan(0)
+    expect(validateConfigPatch({ echHost: 'cloudflare-ech.com' })).toEqual([])
+    expect(validateConfigPatch({ echHost: 'https://cloudflare-ech.com' }).length).toBeGreaterThan(0)
+    expect(validateConfigPatch({ echDns: 'https://223.5.5.5/dns-query' })).toEqual([])
+    expect(validateConfigPatch({ echDns: 'http://223.5.5.5/dns-query' }).length).toBeGreaterThan(0)
+  })
 })

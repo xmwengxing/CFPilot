@@ -32,6 +32,8 @@ export interface Env {
   XHTTP?: string
   /** 数据面实现（仅 `self`，纯自研） */
   DATAPLANE?: string
+  /** 客户端 TLS 指纹（uTLS 枚举；留空 = 不伪装） */
+  CLIENT_FINGERPRINT?: string
   /** 是否在订阅节点里启用 ECH（客户端侧能力） */
   ECH?: string
   /** ECH 查询用服务器名（留空用 cloudflare-ech.com） */

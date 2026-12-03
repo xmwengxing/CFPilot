@@ -767,8 +767,8 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
             </div>
             <div class="field">
               <label>客户端 TLS 指纹伪装</label>
-              <input id="cfgFingerprint" class="mono" placeholder="chrome" />
-              <p class="tip">uTLS Fingerprint 指纹名。</p>
+              <select id="cfgFingerprint"><option value="">无（不伪装）</option><option value="chrome" selected>chrome</option><option value="firefox">firefox</option><option value="safari">safari</option><option value="ios">ios</option><option value="android">android</option><option value="edge">edge</option><option value="360">360</option><option value="qq">qq</option><option value="random">random</option></select>
+              <p class="tip">uTLS 指纹名；与 ECH 互斥（开启 ECH 时不下发）。</p>
             </div>
           </div>
         </div>
@@ -794,8 +794,7 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
           <label>固定落地 IP / 固定反代入口</label>
           <textarea id="cfgPinnedHosts" class="mono" rows="3" placeholder="example.com=203.0.113.10&#10;cloudflare.com=r:198.51.100.7"></textarea>
           <p class="tip">按域名固定落地 IP，<code>r:</code> 前缀 = 固定反代入口（按 SNI 转发，只对 Cloudflare 承载的域名有效）。<b>默认不固定任何域名</b>：留空时按常规选路（DoH 优选 + 内置反代池）。建议先用反代优选确认可用再填写。</p>
-          <button class="ghost" type="button" id="btnPinnedSuggest">预设参考值</button>
-        </div>
+                  </div>
       </div>
 
       <!--
@@ -876,7 +875,7 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
         </div>
         <div class="field">
           <label>无响应换入口上限（1-8，默认 2）</label>
-          <input id="cfgRelayRedial" type="number" min="1" max="8" step="1" placeholder="2" />
+          <select id="cfgRelayRedial"><option value="1">1</option><option value="2" selected>2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option></select>
           <p class="tip">
             直连能连上、但收不到数据时，切换到反代入口重试的次数上限。
             每次重试 = 解析 + 建连竞速，会叠加延迟与 CPU。
@@ -885,21 +884,9 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
         </div>
         <div class="field">
           <label>ECH 公共引导域名</label>
-          <input id="cfgEchHost" class="mono" placeholder="cloudflare-ech.com" /><p class="tip">留空使用默认域名。客户端从这个域名的 HTTPS 记录里取 ECH 配置。</p>
+          <input id="cfgEchHost" class="mono" placeholder="cloudflare-ech.com" disabled /><p class="tip">留空使用默认域名。客户端从这个域名的 HTTPS 记录里取 ECH 配置。</p>
         </div>
-        <div class="field"><label>ECH DoH 查询地址</label><input id="cfgEchDns" class="mono" placeholder="https://223.5.5.5/dns-query" /><p class="tip">留空最稳。填了但该 DoH 连不上时，mihomo 会因查不到 ECH 配置而拒绝连接（表现为所有节点失效），不确定请勿填写。</p></div>
-      </div>
-
-      <!--
-        隐藏同步复选框
-
-        保留旧版 DOM ID（#cfgTrojanOn / #cfgXhttpOn）以维持 100% 兼容，
-        但不再作为用户可操作控件 —— 真正的开关只有「入站配置」页那一份，
-        这里单向跟随它（见 bind() 里的 change 监听）。
-      -->
-      <div class="hidden">
-        <input type="checkbox" id="cfgTrojanOn" />
-        <input type="checkbox" id="cfgXhttpOn" />
+        <div class="field"><label>ECH DoH 查询地址</label><input id="cfgEchDns" class="mono" placeholder="https://223.5.5.5/dns-query" disabled /><p class="tip">留空最稳。填了但该 DoH 连不上时，mihomo 会因查不到 ECH 配置而拒绝连接（表现为所有节点失效），不确定请勿填写。</p></div>
       </div>
 
       <div class="row end" style="margin-top:12px"><button class="primary" id="btnSaveAdvanced">保存出站与高级配置</button></div>
@@ -1286,8 +1273,6 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
     var xhttpEnabled = c.enableXhttp !== false;
     $('cfgEnableTrojan').checked = trojanEnabled;
     $('cfgEnableXhttp').checked = xhttpEnabled;
-    $('cfgTrojanOn').checked = trojanEnabled;
-    $('cfgXhttpOn').checked = xhttpEnabled;
 
     $('cfgAdd').value = c.add || '';
     $('cfgAddApi').value = c.addApi || '';
@@ -1301,15 +1286,20 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
     // 代理调度模式：读不懂的值一律回落 'only'（与后端 normalizeProxyMode 一致）
     $('cfgProxyMode').value = c.proxyMode || 'only';
     $('cfgBuiltinRelay').checked = c.useBuiltinRelay !== false;
-    $('cfgFingerprint').value = c.clientFingerprint || 'chrome';
+    var fpSelect = $('cfgFingerprint');
+    var fp = c.clientFingerprint == null ? 'chrome' : String(c.clientFingerprint).trim().toLowerCase();
+    var fpKnown = Array.prototype.map.call(fpSelect.options, function (o) { return o.value; });
+    fpSelect.value = fpKnown.indexOf(fp) >= 0 ? fp : 'chrome';
     $('cfgEchOn').checked = !!c.ech;
     $('cfgEchHost').value = c.echHost || 'cloudflare-ech.com';
     $('cfgEchDns').value = c.echDns || '';
-    $('cfgConcurrent').checked = !!c.concurrentDial;
+    syncEchFields();
+    $('cfgConcurrent').checked = c.concurrentDial !== false;
     $('cfgResolvePreferred').checked = c.resolvePreferred !== false;
     $('cfgAggressiveRedial').checked = !!c.aggressiveRedial;
-    $('cfgDataBudget').value = c.dataBudgetMB || 0;
-    $('cfgRelayRedial').value = c.relayRedialMax || 2;
+    $('cfgDataBudget').value = c.dataBudgetMB == null ? 512 : c.dataBudgetMB;
+    var relayRedial = Number(c.relayRedialMax);
+    $('cfgRelayRedial').value = String(Number.isFinite(relayRedial) ? Math.min(8, Math.max(1, Math.round(relayRedial))) : 2);
 
     $('poolOfficial').checked = !!c.poolOfficial;
     $('poolDomain').checked = !!c.poolDomain;
@@ -1317,6 +1307,12 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
     $('officialCount').value = c.officialCount || 20;
     $('domainCount').value = c.domainCount || 10;
     syncSourceCards();
+  }
+
+  function syncEchFields() {
+    var on = $('cfgEchOn').checked;
+    $('cfgEchHost').disabled = !on;
+    $('cfgEchDns').disabled = !on;
   }
 
   function syncSourceCards() {
@@ -1534,14 +1530,14 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
       pinnedHosts: $('cfgPinnedHosts').value.trim(),
       proxyMode: $('cfgProxyMode').value,
       useBuiltinRelay: $('cfgBuiltinRelay').checked,
-      clientFingerprint: $('cfgFingerprint').value.trim() || 'chrome',
+      clientFingerprint: $('cfgFingerprint').value,
       resolvePreferred: $('cfgResolvePreferred').checked,
       aggressiveRedial: $('cfgAggressiveRedial').checked,
       ech: $('cfgEchOn').checked,
       echHost: $('cfgEchHost').value.trim() || 'cloudflare-ech.com',
       echDns: $('cfgEchDns').value.trim(),
       concurrentDial: $('cfgConcurrent').checked,
-      dataBudgetMB: Math.max(0, Number($('cfgDataBudget').value) || 0),
+      dataBudgetMB: (function () { var raw = $('cfgDataBudget').value.trim(); if (!raw) return 512; var n = Math.round(Number(raw)); return Number.isFinite(n) ? Math.min(102400, Math.max(0, n)) : 512; })(),
       // 1-8 与 config-validate 同口径：面板先夹紧，后端再校验一次。
       relayRedialMax: Math.min(8, Math.max(1, Number($('cfgRelayRedial').value) || 2)),
       enableTrojan: $('cfgEnableTrojan').checked,
@@ -1570,22 +1566,6 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
     });
 
     $('btnRefresh').addEventListener('click', function () { loadAll(); toast('状态已刷新'); });
-// 固定入口建议值（**默认不生效**）：与 packages/worker-core/src/config.ts 的
-// SUGGESTED_PINNED_HOSTS 保持一致 —— 改一处必须同步另一处。
-// 只放 CF 承载的域名：pbs.twimg.com 在 Fastly，r: 转发给 CF 不可能生效。
-;(function bindPinnedSuggest() {
-  const btn = $('btnPinnedSuggest');
-  const SUGGESTED_PINNED_HOSTS =
-    '*.x.com=r:155.248.181.189\n*.twitter.com=r:155.248.181.189';
-  if (!btn) return;
-  btn.addEventListener('click', function () {
-    const el = $('cfgPinnedHosts');
-    if (!el) return;
-    el.value = el.value.trim()
-      ? el.value.trim() + '\n' + SUGGESTED_PINNED_HOSTS
-      : SUGGESTED_PINNED_HOSTS;
-  });
-})();
     $('btnLogout').addEventListener('click', function () {
       api('/api/v1/logout', { method: 'POST' }).finally(function () { showLogin(); });
     });
@@ -1648,12 +1628,7 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
 
     // 入站协议开关：收敛到「入站配置」页的唯一入口
     //
-    // #cfgTrojanOn / #cfgXhttpOn 是旧版「高级」页里的同义开关，
-    // 与本页的 #cfgEnableTrojan / #cfgEnableXhttp 状态不同步会互相覆盖。
-    // 现在它们退化为隐藏的同步影子：**单向**跟随本页开关，
-    // 保存时也只读本页开关（见 saveAllAdvancedAndRemote）。
-    $('cfgEnableTrojan').addEventListener('change', function () { $('cfgTrojanOn').checked = this.checked; });
-    $('cfgEnableXhttp').addEventListener('change', function () { $('cfgXhttpOn').checked = this.checked; });
+    $('cfgEchOn').addEventListener('change', syncEchFields);
 
     // 随机生成 UUID 按钮
     $('btnGenUuid').addEventListener('click', function () {

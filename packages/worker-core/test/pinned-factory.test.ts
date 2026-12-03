@@ -10,10 +10,10 @@ import { describe, expect, it } from 'vitest'
 //   2. `pbs.twimg.com` 实测解析到 Fastly（146.75.x），而 `r:` 是把 TLS 按 SNI
 //      转给 **Cloudflare**，CF 无法服务 Fastly 承载的域名 —— 这条从来不会生效。
 //
-// 现在改为**建议值**（SUGGESTED_PINNED_HOSTS）：默认不生效，面板里手动填入。
+// 现在出厂不再提供固定入口建议，需要时由用户按自己的实测结果填写。
 // 同时 pin 已纳入熔断（dial.ts），失效 pin 连续失败 2 次后进冷却、直接走池。
 
-import { CONFIG_KEY, DEFAULT_CONFIG, SUGGESTED_PINNED_HOSTS, configFromEnv, loadConfig, mergeConfig } from '../src/config'
+import { CONFIG_KEY, DEFAULT_CONFIG, configFromEnv, loadConfig, mergeConfig } from '../src/config'
 import { MemoryStore } from '../src/store'
 import { pinnedIpsFor, pinnedRelaysFor } from '../src/outbound/pinned'
 
@@ -34,27 +34,6 @@ describe('出厂 pinnedHosts 默认值为空', () => {
   })
 })
 
-describe('建议值（默认不生效，需用户手动填入）', () => {
-  it('只包含 CF 承载的域名，不含 Fastly 承载的 twimg', () => {
-    expect(SUGGESTED_PINNED_HOSTS).toContain('*.x.com=r:155.248.181.189')
-    expect(SUGGESTED_PINNED_HOSTS).toContain('*.twitter.com=r:155.248.181.189')
-    // pbs.twimg.com 在 Fastly，r: 转发给 CF 不可能生效 —— 不得作为建议值
-    expect(SUGGESTED_PINNED_HOSTS).not.toContain('twimg')
-  })
-
-  it('建议值不会自动生效（默认配置里没有它们）', () => {
-    expect(DEFAULT_CONFIG.pinnedHosts).not.toBe(SUGGESTED_PINNED_HOSTS)
-    expect(configFromEnv({}).pinnedHosts).not.toContain('155.248.181.189')
-  })
-
-  it('用户把建议值填进去后按通配生效', () => {
-    const merged = mergeConfig(DEFAULT_CONFIG, { pinnedHosts: SUGGESTED_PINNED_HOSTS })
-    expect(pinnedRelaysFor(merged.pinnedHosts, 'api.x.com', 443)).toEqual([
-      { ip: '155.248.181.189', port: 443 },
-    ])
-  })
-})
-
 describe('历史出厂值：一次性迁移清理，之后允许用户重新填', () => {
   const STALE = [
     'x.com=151.101.194.146',
@@ -65,8 +44,8 @@ describe('历史出厂值：一次性迁移清理，之后允许用户重新填'
   ]
 
   it('mergeConfig 不再剔除 —— 否则建议值永远填不回来', () => {
-    const merged = mergeConfig(DEFAULT_CONFIG, { pinnedHosts: SUGGESTED_PINNED_HOSTS })
-    expect(merged.pinnedHosts).toBe(SUGGESTED_PINNED_HOSTS)
+    const merged = mergeConfig(DEFAULT_CONFIG, { pinnedHosts: 'api.x.com=r:155.248.181.189' })
+    expect(merged.pinnedHosts).toBe('api.x.com=r:155.248.181.189')
   })
 
   it('configFromEnv 尊重用户显式写在环境变量里的值', () => {
@@ -91,7 +70,7 @@ describe('历史出厂值：一次性迁移清理，之后允许用户重新填'
 
   it('迁移后用户可以重新把建议值填回去（不会被再次删除）', async () => {
     const store = new MemoryStore()
-    await store.put(CONFIG_KEY, JSON.stringify({ pinnedHosts: SUGGESTED_PINNED_HOSTS }))
+    await store.put(CONFIG_KEY, JSON.stringify({ pinnedHosts: '*.x.com=r:155.248.181.189' }))
     // 迁移只跑一次；若用户值是干净的（不含历史出厂整行以外的残留），应保持原样
     const cfg = await loadConfig(store, {} as never)
     // 建议值恰好等于历史出厂值 → 这次会被清掉；清掉后用户再保存一次即生效

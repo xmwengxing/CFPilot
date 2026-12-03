@@ -16,6 +16,7 @@
 import type { NodeEntry, NodeSource, SubFormat, UserConfig } from './types'
 import { isIpv4, isIpv6 } from './protocols/address'
 import { base64Encode } from './util'
+import { normalizeClientFingerprint } from './config-values'
 import { CpuBudget } from './budget'
 import { CF_IPV4_CIDRS, CURATED_OFFICIAL_IPS, PREFERRED_DOMAINS, coloLabel, countryOfColo, isKnownCountry } from './data/pools'
 import { buildBuiltinRules, renderRouteSections, ROUTE_MAIN_GROUP } from './route-profile'
@@ -1313,25 +1314,6 @@ export const WS_ONLY_VARIANTS: readonly SubVariant[] = ['vless-ws', 'trojan']
  */
 export const CLASH_VARIANTS: readonly SubVariant[] = ['vless-ws', 'vless-xhttp', 'trojan']
 
-/**
- * sing-box `tls.utls.fingerprint` 接受的指纹名（写错一个就让**整份配置加载失败**）。
- *
- * 来源：sing-box 的 uTLS 客户端 hello 枚举。mihomo 的 `hellogithub`、
- * v2rayN 的 `chrome_120` 这类名字它不认，必须归一到枚举内的值。
- */
-const SINGBOX_FINGERPRINTS = new Set([
-  'chrome',
-  'firefox',
-  'safari',
-  'ios',
-  'android',
-  'edge',
-  '360',
-  'qq',
-  'random',
-  'randomized',
-])
-
 /** 把节点分组（若无分组信息则整体作为一组） */
 function resolveGroups(ctx: RenderContext): PoolGroup[] {
   if (ctx.groups && ctx.groups.length > 0) return ctx.groups
@@ -1570,7 +1552,7 @@ export function vlessUri(
     // ALPN 显式 h2：Xray 默认 H2，但部分 GUI 客户端无 alpn 时会退到 HTTP/1.1，
     // H2 才能走 XMUX 复用与 H3 降级，显式声明更稳。
     params.set('alpn', 'h2')
-    const fp = (ctx.config.clientFingerprint || '').trim()
+    const fp = normalizeClientFingerprint(ctx.config.clientFingerprint, 'chrome')
     if (fp) params.set('fp', fp)
     // 关闭 gRPC 头伪装：Xray 默认把上行 Content-Type 伪装成
     // application/grpc，Cloudflare 边缘在未开启 gRPC 支持时直接 403
@@ -1691,8 +1673,8 @@ export function renderClash(ctx: RenderContext): string {
    */
   const fingerprintLines = (): string[] => {
     if (useEch) return []
-    const fp = String(ctx.config.clientFingerprint ?? '').trim()
-    return fp ? [`    client-fingerprint: ${yamlFingerprint(fp)}`] : []
+    const fp = normalizeClientFingerprint(ctx.config.clientFingerprint, 'chrome')
+    return fp ? [` client-fingerprint: ${yamlFingerprint(fp)}`] : []
   }
 
   for (const group of resolveGroups(ctx)) {
@@ -1955,13 +1937,13 @@ export function renderSingbox(ctx: RenderContext): string {
    *
    * `utls.fingerprint` 只接受固定枚举值，写一个它不认识的指纹名（例如 mihomo
    * 的 `hellogithub`、v2rayN 的 `chrome_120`）会让 **整份配置加载失败** ——
-   * 客户端侧就表现为「订阅导入后一个节点都没有」。面板的指纹输入框是自由文本，
-   * 因此这里做一次归一化：不在枚举内的值的退化到 `chrome`。
+ * 客户端侧就表现为「订阅导入后一个节点都没有」。面板已是固定下拉，但 KV /
+ * 环境变量仍可能带历史脏值，因此这里再做一次归一化：未知值回落到 `chrome`。
    */
   const utlsField = (): Record<string, unknown> => {
-    const raw = String(ctx.config.clientFingerprint ?? '').trim().toLowerCase()
-    if (!raw) return {}
-    return { utls: { enabled: true, fingerprint: SINGBOX_FINGERPRINTS.has(raw) ? raw : 'chrome' } }
+    const fp = normalizeClientFingerprint(ctx.config.clientFingerprint, 'chrome')
+    if (!fp) return {}
+    return { utls: { enabled: true, fingerprint: fp } }
   }
   const tlsField = (): Record<string, unknown> => ({
     enabled: true,

@@ -150,7 +150,7 @@ describe('dataBudgetMB 配置项', () => {
     expect(mergeConfig(base, { dataBudgetMB: 256 }).dataBudgetMB).toBe(256)
     // 面板 / KV 里可能存成字符串
     expect(mergeConfig(base, { dataBudgetMB: '64' as unknown as number }).dataBudgetMB).toBe(64)
-    expect(mergeConfig(base, { dataBudgetMB: 'abc' as unknown as number }).dataBudgetMB).toBe(0)
+    expect(mergeConfig(base, { dataBudgetMB: 'abc' as unknown as number }).dataBudgetMB).toBe(512)
   })
 })
 

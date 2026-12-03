@@ -1380,13 +1380,13 @@ export async function dial(options: DialOptions): Promise<DialResult> {
   }
 
   /**
-   * 初始建连阶段「直连 / 代理全失败 → 反代入口」的兜底。
+   * 初始建连阶段「直连失败 → 反代入口」的兜底。
    *
-   * 2026-11-30 真机定位：早前这里无条件回退反代池。目标是非 80/443 端口
-   * （例如 SS 落地 `host:14000`）时，直连抖动一次就会被送到内置入口的 443；
-   * `域名=noredial` 也被绕过。现在与假活重拨共用 canSwitchToBuiltinRelay。
+   * 这里传 userProxyConfigured: false 是刻意的：此时用户配置的代理还没试过，
+   * 不能因为「配了代理」就把反代入口这条路提前关掉。走完代理仍全部失败
+   * 之后的重拨由 dialRelay 内部逻辑负责，与这里不是同一层。
    */
-  const dialRelayAfterDirectFailure = async (): Promise<DialResult | null> =>
+  const dialRelayFallback = async (): Promise<DialResult | null> =>
     canSwitchToBuiltinRelay({
       via: 'direct',
       port: options.port,
@@ -1418,7 +1418,7 @@ export async function dial(options: DialOptions): Promise<DialResult> {
     try {
       return await dialDirectGroup()
     } catch (err) {
-      const viaRelay = await dialRelayAfterDirectFailure()
+      const viaRelay = await dialRelayFallback()
       if (viaRelay) return viaRelay
       const viaFallback = await dialFallback()
       if (viaFallback) return viaFallback
@@ -1448,7 +1448,7 @@ export async function dial(options: DialOptions): Promise<DialResult> {
     try {
       return await dialProxyChain()
     } catch (err) {
-      const viaRelay = await dialRelayAfterDirectFailure()
+      const viaRelay = await dialRelayFallback()
       if (viaRelay) return viaRelay
       const viaFallback = await dialFallback()
       if (viaFallback) return viaFallback
@@ -1471,7 +1471,7 @@ export async function dial(options: DialOptions): Promise<DialResult> {
           /* 继续往下 */
         }
       }
-      const viaRelay = await dialRelayAfterDirectFailure()
+      const viaRelay = await dialRelayFallback()
       if (viaRelay) return viaRelay
       const viaFallback = await dialFallback()
       if (viaFallback) return viaFallback
@@ -1490,7 +1490,7 @@ export async function dial(options: DialOptions): Promise<DialResult> {
     } catch {
       /* 继续往下 */
     }
-    const viaRelay = await dialRelayAfterDirectFailure()
+    const viaRelay = await dialRelayFallback()
     if (viaRelay) return viaRelay
     const viaFallback = await dialFallback()
     if (viaFallback) return viaFallback

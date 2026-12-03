@@ -67,7 +67,7 @@ export function buildDialOptions(
       ? pinnedRelaysFor(config.pinnedHosts, target.hostname, target.port)
       : undefined,
     // `域名=noredial`：初始建连失败后同样不得自动改走反代入口
-    // （见 dial.ts 的 dialRelayAfterDirectFailure）
+    // （见 dial.ts 的 dialRelayFallback）
     noRedial: hostPolicy?.noRedial === true,
     aggressiveRedial: config.aggressiveRedial,
     ...extra,

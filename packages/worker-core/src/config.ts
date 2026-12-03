@@ -5,6 +5,7 @@ import type { Env, UserConfig, ProxyMode
 } from './types'
 import { randomUuid } from './util'
 import { parsePinnedHosts } from './outbound/pinned'
+import { normalizeClientFingerprint, normalizeNat64 } from './config-values'
 import type { Store } from './store'
 import { KvStore } from './store'
 
@@ -87,9 +88,8 @@ export const DEFAULT_CONFIG: UserConfig = {
   //      （146.75.x），而 `r:` 是把 TLS 按 SNI 转给 **Cloudflare**，
   //      CF 无法服务 Fastly 承载的域名 —— 这条 pin 无论如何都不会生效。
   //
-  // 现在改为**建议值**（见 SUGGESTED_PINNED_HOSTS）：默认不生效，
-  // 面板里作为可选推荐展示，用户确认后才写入。这样失效只影响
-  // 「自己填了这条」的用户，且随时可删。
+  // 出厂不内置任何固定落地 / 固定反代入口：用户只为自己确认可用的域名填写，
+  // 失效时也只影响这条 pin（连续失败 2 次后进入冷却，直接走池）。
   //
   // 另外，pin 现在已纳入熔断（dial.ts）：即使填了失效的 pin，
   // 连续失败 2 次后进入冷却、直接走池，冷却到期自动半开重试。
@@ -220,14 +220,14 @@ export function configFromEnv(env: Env): UserConfig {
     socks5: text(env.SOCKS5, ''),
     httpProxy: text(env.HTTP_PROXY, ''),
     proxyMode: normalizeProxyMode(text(env.PROXY_MODE, '')),
-    nat64: text(env.NAT64, ''),
+    nat64: normalizeNat64(text(env.NAT64, '')),
     concurrentDial: bool(env.TCP_CONCURRENT_DIAL, true),
-    dataBudgetMB: num(env.DATA_BUDGET_MB, DEFAULT_CONFIG.dataBudgetMB),
+    dataBudgetMB: clampNum(env.DATA_BUDGET_MB, DEFAULT_CONFIG.dataBudgetMB, 0, 102400),
     dialConnectMs: num(env.DIAL_CONNECT_MS, DEFAULT_CONFIG.dialConnectMs),
     dialBudgetMs: num(env.DIAL_BUDGET_MS, DEFAULT_CONFIG.dialBudgetMs),
     dohBudgetMs: num(env.DOH_BUDGET_MS, DEFAULT_CONFIG.dohBudgetMs),
     dialStallMs: num(env.DIAL_STALL_MS, DEFAULT_CONFIG.dialStallMs),
-    relayRedialMax: num(env.RELAY_REDIAL_MAX, DEFAULT_CONFIG.relayRedialMax),
+    relayRedialMax: clampNum(env.RELAY_REDIAL_MAX, DEFAULT_CONFIG.relayRedialMax, 1, 8),
     resolvePreferred: bool(env.RESOLVE_PREFERRED, DEFAULT_CONFIG.resolvePreferred),
     aggressiveRedial: bool(env.AGGRESSIVE_REDIAL, DEFAULT_CONFIG.aggressiveRedial),
     relayPool: text(env.RELAY_POOL, ''),
@@ -241,7 +241,10 @@ export function configFromEnv(env: Env): UserConfig {
     subVariants: text(env.SUB_VARIANTS, DEFAULT_CONFIG.subVariants),
     subName: text(env.SUB_NAME, DEFAULT_CONFIG.subName).trim() || DEFAULT_CONFIG.subName,
     subPorts: text(env.SUB_PORTS, DEFAULT_CONFIG.subPorts),
-    clientFingerprint: DEFAULT_CONFIG.clientFingerprint,
+    clientFingerprint: normalizeClientFingerprint(
+    text(env.CLIENT_FINGERPRINT, '').trim() || DEFAULT_CONFIG.clientFingerprint,
+    DEFAULT_CONFIG.clientFingerprint
+  ),
     ech: bool(env.ECH, DEFAULT_CONFIG.ech),
     echHost: text(env.ECH_HOST, DEFAULT_CONFIG.echHost),
     echDns: text(env.ECH_DNS, DEFAULT_CONFIG.echDns),
@@ -294,18 +297,6 @@ const STALE_FACTORY_PINS = new Set([
   '*.twimg.com=r:155.248.181.189',
 ])
 
-/**
- * 建议值（**默认不生效**）：面板里作为可选推荐展示，用户确认后才写入。
- *
- * 为什么不做出厂默认：固定入口是单点，IP 失效即全网受影响，且客户端
- * 每次请求都要先等一次 pin 超时（表现为 app 一直转圈）。
- * 实测（2026-11-19）：`pbs.twimg.com` 解析到 Fastly，而 `r:` 只能把 TLS
- * 按 SNI 转给 Cloudflare，这条对 twimg 的建议本身不成立，只适合
- * **CF 承载**的域名（如 api.x.com）。
- */
-export const SUGGESTED_PINNED_HOSTS =
-  '*.x.com=r:155.248.181.189\n*.twitter.com=r:155.248.181.189'
-
 function dropStaleFactoryPins(text: string): string {
   return String(text ?? '')
     .split(/\r?\n/)
@@ -346,7 +337,6 @@ export function mergeConfig(base: UserConfig, override: Partial<UserConfig>): Us
       key === 'maxNodes' ||
       key === 'officialCount' ||
       key === 'domainCount' ||
-      key === 'dataBudgetMB' ||
       key === 'subTokenTtlDays'
     ) {
       ;(merged as unknown as Record<string, number>)[key] = num(value, 0)
@@ -383,6 +373,15 @@ export function mergeConfig(base: UserConfig, override: Partial<UserConfig>): Us
       key === 'unlockProbe'
     ) {
       ;(merged as unknown as Record<string, boolean>)[key] = bool(value, false)
+    } else if (key === 'dataBudgetMB') {
+      // 留空 → 出厂 512；只有显式填 0 才表示「不限制」。
+      // 早前走 num(value, 0)：Number('') 得 0，用户清空输入框点保存
+      // 就静默关掉了单连接熔断，与面板「默认 512」的语义相反。
+      ;(merged as unknown as Record<string, number>)[key] = clampNum(value, DEFAULT_CONFIG.dataBudgetMB, 0, 102400)
+    } else if (key === 'nat64') {
+      ;(merged as unknown as Record<string, string>)[key] = normalizeNat64(value)
+    } else if (key === 'clientFingerprint') {
+      ;(merged as unknown as Record<string, string>)[key] = normalizeClientFingerprint(value, DEFAULT_CONFIG.clientFingerprint)
     } else if (key === 'proxyMode') {
       ;(merged as unknown as Record<string, string>)[key] = normalizeProxyMode(String(value))
     } else if (key === 'subProtocol') {

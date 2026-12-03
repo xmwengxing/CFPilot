@@ -24,6 +24,10 @@
 
 import { cleanIpLine } from './sub-engine'
 import { validatePinnedHosts } from './outbound/pinned'
+import { isIpv6 } from './protocols/address'
+import { parseProxyEntry } from './outbound/proxy-pool'
+import type { ProxyKind } from './types'
+import { normalizeClientFingerprint, normalizeNat64 } from './config-values'
 
 /** 单字段校验结果 */
 export interface FieldError {
@@ -79,8 +83,6 @@ export function validateIpList(text: string): string {
   return `手动指定 IP 有 ${bad.length} 行无法识别（${shown}${rest}）`
 }
 
-/** 代理条目：允许 `scheme://[user:pass@]host[:port]`，也允许裸 `host[:port]` */
-const PROXY_LINE = /^(?:(?:socks5|socks|socks5h|http|https):\/\/)?(?:[^\s@/]+@)?(?:\[[0-9a-fA-F:]+\]|[A-Za-z0-9._-]+)(?::\d{1,5})?$/
 
 /** 路径：必须以 / 开头，不含空白与控制字符 */
 function checkPath(value: string, field: string, errors: FieldError[]): void {
@@ -138,21 +140,86 @@ const MAX_RELAY_POOL = 200
 /** 手动指定 IP 列表的条数上限。 */
 const MAX_MANUAL_IPS = 2000
 
-/** 逐行解析的代理池（空行忽略） */
+type ProxyPoolMode = 'proxyIp' | 'socks5' | 'httpProxy' | 'relayPool'
+
+/** 各字段允许的 scheme；裸 host:port 走字段默认类型 */
+const PROXY_SCHEMES: Record<Exclude<ProxyPoolMode, 'relayPool'>, readonly string[]> = {
+  proxyIp: ['direct', 'socks5', 'socks', 'socks5h', 'http', 'https'],
+  socks5: ['socks5', 'socks', 'socks5h'],
+  httpProxy: ['http', 'https'],
+}
+
+const PROXY_DEFAULT_KIND: Record<Exclude<ProxyPoolMode, 'relayPool'>, ProxyKind> = {
+  proxyIp: 'direct',
+  socks5: 'socks5',
+  httpProxy: 'http',
+}
+
+/** 端口必须是 1~65535（与 parseProxyEntry 的判据一致） */
+function isUsablePort(text: string): boolean {
+  const n = Number(text)
+  return Number.isInteger(n) && n >= 1 && n <= 65535
+}
+
+/**
+ * 反代入口池单行格式：`host` / `host:port` / 裸 IPv6 / `[IPv6]:port`。
+ *
+ * 这里刻意不接受 scheme：resolveRelayEntry 会把 `socks5://...` 整体当域名
+ * 做 DoH，解析必然失败；放行会让用户看到「保存成功」但入口池一条都进不去。
+ */
+function isRelayEntry(line: string): boolean {
+  if (!line || line.length > 300 || /[\s@#/]/.test(line)) return false
+  if (line.startsWith('[')) {
+    const m = /^\[([0-9a-fA-F:.]+)\](?::(\d{1,5}))?$/.exec(line)
+    if (!m) return false
+    if (!isIpv6(m[1]!)) return false
+    // 端口组为空时，IPv6 字面量没有端口，运行时无法建连
+    return !!m[2] && isUsablePort(m[2])
+  }
+  const colonCount = (line.match(/:/g) ?? []).length
+  if (colonCount === 0) return line.length <= 253 && /^[A-Za-z0-9._-]+$/.test(line)
+  if (colonCount === 1) {
+    const m = /^([A-Za-z0-9._-]+):(\d{1,5})$/.exec(line)
+    return !!m && isUsablePort(m[2]!)
+  }
+  // 多个冒号只能是裸 IPv6（带端口必须写 [addr]:port）
+  return isIpv6(line)
+}
+
+/**
+ * 代理池逐行校验。
+ *
+ * 不用一条宽松正则：parseProxyEntry 对端口是硬要求（1~65535），
+ * 旧正则却放行 `host`（无端口）与 `host:99999`，保存成功但出站必然失败。
+ */
 function checkProxyPool(
   value: string,
   field: string,
   errors: FieldError[],
+  mode: ProxyPoolMode,
   max = MAX_PROXY_POOL
 ): void {
-  const lines = value.split(/\r?\n|,/).map((l) => l.trim()).filter(Boolean)
+  const lines = value.split(/[\r\n,;]+/).map((l) => l.trim()).filter(Boolean)
   if (lines.length > max) {
     errors.push({ field, message: `${field} 最多 ${max} 条（当前 ${lines.length}）` })
     return
   }
-  for (const line of lines) {
-    if (!PROXY_LINE.test(line)) {
-      errors.push({ field, message: `${field} 里有无法识别的条目：${line.slice(0, 40)}` })
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    if (mode === 'relayPool') {
+      if (!isRelayEntry(line)) {
+        errors.push({ field, message: `${field} 第 ${i + 1} 行不是合法的反代入口（host[:port]，端口 1~65535，不接受 scheme）` })
+        return
+      }
+      continue
+    }
+    const scheme = /^([A-Za-z0-9+.-]+):\/\//i.exec(line)
+    if (scheme && !PROXY_SCHEMES[mode].includes(scheme[1]!.toLowerCase())) {
+      errors.push({ field, message: `${field} 第 ${i + 1} 行用了不支持的 scheme：${scheme[1]!}` })
+      return
+    }
+    if (!parseProxyEntry(line, PROXY_DEFAULT_KIND[mode])) {
+      errors.push({ field, message: `${field} 第 ${i + 1} 行不是合法的代理地址（需要 host:port，端口 1~65535）` })
       return
     }
   }
@@ -227,9 +294,31 @@ export function validateConfigPatch(patch: Record<string, unknown>): FieldError[
   }
 
   if (has('clientFingerprint')) {
-    const fingerprint = String(patch.clientFingerprint ?? '').trim()
-    if (fingerprint.length > 32 || !/^[A-Za-z0-9._-]*$/.test(fingerprint)) {
-      errors.push({ field: 'clientFingerprint', message: 'clientFingerprint 值无效' })
+    const fingerprint = String(patch.clientFingerprint ?? '').trim().toLowerCase()
+    // 空串是合法的（显式「不伪装」）；其它值必须落在两个客户端的交集枚举里
+    if (fingerprint && !normalizeClientFingerprint(fingerprint, '')) {
+      errors.push({ field: 'clientFingerprint', message: 'clientFingerprint 必须是受支持的 uTLS 指纹名（或留空）' })
+    }
+  }
+
+  if (has('nat64')) {
+    const raw = String(patch.nat64 ?? '').trim()
+    if (raw && !normalizeNat64(raw)) {
+      errors.push({ field: 'nat64', message: 'nat64 必须是 /96 IPv6 前缀（如 64:ff9b:: 或 64:ff9b::/96）' })
+    }
+  }
+
+  if (has('echHost')) {
+    const host = String(patch.echHost ?? '').trim()
+    if (host && (!HOSTNAME.test(host) || !host.includes('.'))) {
+      errors.push({ field: 'echHost', message: 'echHost 必须是合法域名（不含协议与路径）' })
+    }
+  }
+
+  if (has('echDns')) {
+    const dns = String(patch.echDns ?? '').trim()
+    if (dns && !/^https:\/\/[^\s"'\\]+$/i.test(dns)) {
+      errors.push({ field: 'echDns', message: 'echDns 必须是 https:// 开头的 DoH 地址' })
     }
   }
 
@@ -241,11 +330,11 @@ export function validateConfigPatch(patch: Record<string, unknown>): FieldError[
     }
   }
 
-  if (has('proxyIp')) checkProxyPool(String(patch.proxyIp ?? ''), 'proxyIp', errors)
-  if (has('socks5')) checkProxyPool(String(patch.socks5 ?? ''), 'socks5', errors)
-  if (has('httpProxy')) checkProxyPool(String(patch.httpProxy ?? ''), 'httpProxy', errors)
+  if (has('proxyIp')) checkProxyPool(String(patch.proxyIp ?? ''), 'proxyIp', errors, 'proxyIp')
+  if (has('socks5')) checkProxyPool(String(patch.socks5 ?? ''), 'socks5', errors, 'socks5')
+  if (has('httpProxy')) checkProxyPool(String(patch.httpProxy ?? ''), 'httpProxy', errors, 'httpProxy')
   if (has('relayPool')) {
-    checkProxyPool(String(patch.relayPool ?? ''), 'relayPool', errors, MAX_RELAY_POOL)
+    checkProxyPool(String(patch.relayPool ?? ''), 'relayPool', errors, 'relayPool', MAX_RELAY_POOL)
   }
   if (has('pinnedHosts')) {
     const bad = validatePinnedHosts(String(patch.pinnedHosts ?? ''))

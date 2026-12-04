@@ -1,5 +1,29 @@
 # CFPilot
 
+> [!NOTE]
+> **UI 美化分支声明 & 致谢原作者**
+>
+> 本仓库是基于原作者 [@xmwengxing](https://github.com/xmwengxing) 的开源项目 **[xmwengxing/CFPilot](https://github.com/xmwengxing/CFPilot)** 制作的 **桌面客户端 UI 美化分支**（当前已同步至上游 `v0.72.1`，继续遵循原项目 `AGPL-3.0-only` 协议）。
+>
+> - **完整保留原功能**：全部代理内核、部署流程、真连接优选、盲中继 / 云监测台、异地组网（+mesh）及后端逻辑均原样来自上游仓库。
+> - **仅改动 UI 与 Windows 窗口细节**：
+>   - 桌面端改为左侧导航轨 + 深海丝绒蓝/暮紫烟熏玻璃暗色主题 & 淡雾浅色主题 + 淡化边框磨砂胶囊按钮体系（`packages/ui/src/index.html`、`packages/ui/src/mesh-topology.ts`、`packages/desktop/webui/adapter.js`）。
+>   - 修复 Windows 无边框窗口顶边常驻白线（`WM_NCCALCSIZE` + `DWMWA_BORDER_COLOR`）与拖动缩放底边闪白（`WM_ERASEBKGND` / `WM_PAINT` 深色画刷 + `WS_CLIPCHILDREN`）（`packages/desktop/internal/shell/shell_windows.go`）。
+> - 如需官方原版或反馈核心功能问题，请前往原仓库：[xmwengxing/CFPilot](https://github.com/xmwengxing/CFPilot)。
+>
+> <details>
+> <summary>查看新版桌面客户端界面预览（暗色 / 亮色）</summary>
+>
+> **暗色主题（深海烟熏玻璃）**
+>
+> ![CFPilot Dark UI](docs/images/ui-preview-dark.png)
+>
+> **亮色主题（淡雾浅蓝紫）**
+>
+> ![CFPilot Light UI](docs/images/ui-preview-light.png)
+>
+> </details>
+
 > Cloudflare 代理微内核 · 真连接优选面板 · 盲中继与云监测台 · 异地组网（+mesh）
 > AGPL-3.0 License · 控制面+数据面完全自研（无第三方内核依赖）
 

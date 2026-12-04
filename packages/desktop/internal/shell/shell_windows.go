@@ -21,24 +21,34 @@ import (
 // 数值取自 WinUser.h；这里只列本包真正用到的部分，
 // 常量名与头文件一致，便于对照。
 const (
+	wmPaint         = 0x000F
 	wmClose         = 0x0010
+	wmEraseBkgnd    = 0x0014
 	wmGetMinMaxInfo = 0x0024
+	wmNCCalcSize    = 0x0083
+	wmNCHitTest     = 0x0084
 	wmNCLButtonDown = 0x00A1
 	wmAppActivate   = 0x8000 + 1 // 自定义：另一个实例请求唤醒窗口
 
 	// MONITOR_DEFAULTTONEAREST：取离窗口最近的显示器（多显示器 + 负坐标场景必需）。
 	monitorDefaultToNearest = 0x00000002
 
-	htCaption = 2
+	htCaption  = 2
+	htClient   = 1
+	htTop      = 12
+	htTopLeft  = 13
+	htTopRight = 14
 
-	gwlpWndProc int32 = -4
-	gwlStyle    int32 = -16
+	gwlpWndProc       int32 = -4
+	gclpHbrBackground int32 = -10
+	gwlStyle          int32 = -16
 
-	wsCaption     = 0x00C00000
-	wsThickFrame  = 0x00040000
-	wsSysMenu     = 0x00080000
-	wsMinimizeBox = 0x00020000
-	wsMaximizeBox = 0x00010000
+	wsCaption      = 0x00C00000
+	wsThickFrame   = 0x00040000
+	wsSysMenu      = 0x00080000
+	wsMinimizeBox  = 0x00020000
+	wsMaximizeBox  = 0x00010000
+	wsClipChildren = 0x02000000
 
 	swHide     = 0
 	swShow     = 5
@@ -51,16 +61,26 @@ const (
 	swpNoZOrder    = 0x0004
 	swpFrameChange = 0x0020
 
-	dwmwaWindowCornerPreference = 33
-	dwmcpRound                  = 2
+	dwmwaUseImmersiveDarkModeOld = 19
+	dwmwaUseImmersiveDarkMode    = 20
+	dwmwaWindowCornerPreference  = 33
+	dwmwaBorderColor             = 34
+	dwmcpRound                   = 2
+	dwmwaColorNone               = 0xFFFFFFFE
+
+	// 窗口背景填充色（COLORREF 0x00BBGGRR，对应深海蓝 #08111F）。
+	// 用于 WM_ERASEBKGND / WM_PAINT，消除拖动缩放窗口时底层露出的白边。
+	windowBgColorRef = 0x001F1108
 )
 
 var (
 	user32 = windows.NewLazySystemDLL("user32.dll")
+	gdi32  = windows.NewLazySystemDLL("gdi32.dll")
 	dwmapi = windows.NewLazySystemDLL("dwmapi.dll")
 
 	procSetWindowLongPtrW     = user32.NewProc("SetWindowLongPtrW")
 	procGetWindowLongPtrW     = user32.NewProc("GetWindowLongPtrW")
+	procSetClassLongPtrW      = user32.NewProc("SetClassLongPtrW")
 	procCallWindowProcW       = user32.NewProc("CallWindowProcW")
 	procShowWindow            = user32.NewProc("ShowWindow")
 	procIsZoomed              = user32.NewProc("IsZoomed")
@@ -73,6 +93,13 @@ var (
 	procSendMessageW          = user32.NewProc("SendMessageW")
 	procMonitorFromWindow     = user32.NewProc("MonitorFromWindow")
 	procGetMonitorInfoW       = user32.NewProc("GetMonitorInfoW")
+	procGetClientRect         = user32.NewProc("GetClientRect")
+	procGetWindowRect         = user32.NewProc("GetWindowRect")
+	procFillRect              = user32.NewProc("FillRect")
+	procBeginPaint            = user32.NewProc("BeginPaint")
+	procEndPaint              = user32.NewProc("EndPaint")
+	procCreateSolidBrush      = gdi32.NewProc("CreateSolidBrush")
+	procDeleteObject          = gdi32.NewProc("DeleteObject")
 	procDwmSetWindowAttribute = dwmapi.NewProc("DwmSetWindowAttribute")
 )
 
@@ -104,6 +131,49 @@ type winMonitorInfo struct {
 	RcMonitor winRect
 	RcWork    winRect
 	DwFlags   uint32
+}
+
+type winPaintStruct struct {
+	Hdc         uintptr
+	FErase      int32
+	RcPaint     winRect
+	FRestore    int32
+	FIncUpdate  int32
+	RgbReserved [32]byte
+}
+
+// adjustNCCalcSizeRect 去除 WS_THICKFRAME 无标题栏窗口顶部残留的常驻白边。
+//
+// Windows 对去掉 WS_CAPTION 但保留 WS_THICKFRAME 的窗口，默认仍会在
+// WM_NCCALCSIZE 中给 Top 增加非客户区边距，DWM 会把这段区域画成常驻白线。
+// 先让系统计算左/右/底隐形缩放边框，再把 Top 恢复为原始值即可彻底消除顶边白线，
+// 同时保留四边原生缩放与贴靠；最大化时保留系统内缩，防止标题栏超出屏幕顶边。
+func adjustNCCalcSizeRect(origTop int32, calc *winRect, zoomed bool) {
+	if calc == nil || zoomed {
+		return
+	}
+	calc.Top = origTop
+}
+
+// topResizeHitTest 补回「顶边缩放」热区。
+//
+// adjustNCCalcSizeRect 把顶部非客户区抹平后，系统在顶边只会返回 HTCLIENT，
+// 用户就无法从窗口上沿拖动改变高度（左右下三边不受影响）。这里在顶边留一条
+// 很窄的命中带：非最大化时返回 HTTOP，靠近左右上角时返回对角缩放。
+// 命中带按物理像素计算，8px 在常见缩放下仍可稳定命中，又不会盖住标题栏按钮。
+func topResizeHitTest(rect winRect, x, y int32, zoomed bool) int32 {
+	if zoomed || y < rect.Top || y >= rect.Top+8 {
+		return 0
+	}
+	const corner = 12
+	switch {
+	case x < rect.Left+corner:
+		return htTopLeft
+	case x >= rect.Right-corner:
+		return htTopRight
+	default:
+		return htTop
+	}
 }
 
 // maximizedBounds 由显示器矩形与工作区矩形算出最大化窗口的位置与大小。
@@ -167,6 +237,7 @@ type panel struct {
 	// 必须留引用防止被 GC 回收（否则消息一到就崩）。
 	origWndProc uintptr
 	wndProc     uintptr
+	bgBrush     uintptr
 }
 
 // New 创建面板窗口；成功时窗口已经可见并开始加载面板。
@@ -254,13 +325,14 @@ func (p *panel) loop(ready chan<- error) {
 		return
 	}
 
-	// 无边框：去掉标题栏，保留粗边框 ——
-	// 粗边框同时提供 DWM 阴影、边缘缩放与最大化贴靠，比自绘命中测试可靠。
+	// 先挂背景画刷与子类化过程，再切换无边框样式，保证 SWP_FRAMECHANGED
+	// 立刻触发我们的 WM_NCCALCSIZE 去掉顶边常驻白线，并在缩放时用深色画刷兜底。
+	p.bgBrush = installDarkBackground(hwnd)
+	installWndProc(p, hwnd)
 	if !makeBorderless(hwnd) {
 		p.opts.logf("[shell] 无边框样式设置失败，改用系统标题栏")
 	}
-	roundCorners(hwnd)
-	installWndProc(p, hwnd)
+	applyDarkWindowChrome(hwnd)
 
 	_ = wv.Bind("cfpilotShellCommand", p.handleCommand)
 	wv.Init(InitScript("windows", ChromeCustom))
@@ -278,8 +350,18 @@ func (p *panel) loop(ready chan<- error) {
 
 	p.mu.Lock()
 	p.dead = true
+	brush := p.bgBrush
+	p.bgBrush = 0
 	p.mu.Unlock()
+	if brush != 0 {
+		// 窗口类可能比窗口活得久：销毁前把类背景刷清掉，避免画笔被删除后
+		// 还有窗口按旧句柄擦背景。
+		procSetClassLongPtrW.Call(hwnd, longPtrIndex(gclpHbrBackground), 0)
+	}
 	wv.Destroy()
+	if brush != 0 {
+		procDeleteObject.Call(brush)
+	}
 }
 
 func (p *panel) Platform() string { return "windows" }
@@ -459,19 +541,18 @@ func findWindow(title string) uintptr {
 	return r
 }
 
-// makeBorderless 去掉标题栏但保留粗边框。
+// makeBorderless 去掉标题栏但保留粗边框，并强制重算非客户区。
 func makeBorderless(hwnd uintptr) bool {
 	style := getWindowLongPtr(hwnd, gwlStyle)
 	next := style &^ wsCaption
-	// 粗边框 / 菜单 / 最小化 / 最大化都要留着：
-	// 阴影、边缘缩放、任务栏系统菜单、最大化贴靠都依赖它们。
-	next |= wsThickFrame | wsSysMenu | wsMinimizeBox | wsMaximizeBox
-	if next == style {
-		return true
-	}
-	prev, _, err := procSetWindowLongPtrW.Call(hwnd, longPtrIndex(gwlStyle), next)
-	if prev == 0 && err != nil && err != windows.ERROR_SUCCESS {
-		return false
+	// 粗边框 / 菜单 / 最小化 / 最大化 / 子窗口裁剪都要留着：
+	// 阴影、边缘缩放、任务栏系统菜单、最大化贴靠依赖它们，WS_CLIPCHILDREN 减少缩放闪烁。
+	next |= wsThickFrame | wsSysMenu | wsMinimizeBox | wsMaximizeBox | wsClipChildren
+	if next != style {
+		prev, _, err := procSetWindowLongPtrW.Call(hwnd, longPtrIndex(gwlStyle), next)
+		if prev == 0 && err != nil && err != windows.ERROR_SUCCESS {
+			return false
+		}
 	}
 	procSetWindowPos.Call(
 		hwnd, 0, 0, 0, 0, 0,
@@ -481,9 +562,6 @@ func makeBorderless(hwnd uintptr) bool {
 }
 
 // longPtrIndex 把负的窗口属性索引转成 syscall 需要的无符号值。
-//
-// 常量 -16 直接转 uintptr 会编译报错（常量溢出）；
-// 先存进变量再转，得到的是运行时的二进制补码，正是 Win32 期望的值。
 func longPtrIndex(index int32) uintptr {
 	v := index
 	return uintptr(v)
@@ -496,8 +574,21 @@ func getWindowLongPtr(hwnd uintptr, index int32) uintptr {
 	return r
 }
 
-// roundCorners 在 Windows 11 上使用系统圆角；旧系统忽略失败。
-func roundCorners(hwnd uintptr) {
+// installDarkBackground 创建深色背景画刷并绑定到窗口类，防止缩放瞬间露出默认白底。
+func installDarkBackground(hwnd uintptr) uintptr {
+	brush, _, _ := procCreateSolidBrush.Call(windowBgColorRef)
+	if brush != 0 {
+		procSetClassLongPtrW.Call(hwnd, longPtrIndex(gclpHbrBackground), brush)
+	}
+	return brush
+}
+
+// applyDarkWindowChrome 启用深色 DWM 装饰、圆角并隐藏 Windows 11 外框白线。
+func applyDarkWindowChrome(hwnd uintptr) {
+	dark := int32(1)
+	procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkMode, uintptr(unsafe.Pointer(&dark)), unsafe.Sizeof(dark))
+	procDwmSetWindowAttribute.Call(hwnd, dwmwaUseImmersiveDarkModeOld, uintptr(unsafe.Pointer(&dark)), unsafe.Sizeof(dark))
+
 	pref := int32(dwmcpRound)
 	procDwmSetWindowAttribute.Call(
 		hwnd,
@@ -505,11 +596,21 @@ func roundCorners(hwnd uintptr) {
 		uintptr(unsafe.Pointer(&pref)),
 		unsafe.Sizeof(pref),
 	)
+
+	noBorder := uint32(dwmwaColorNone)
+	procDwmSetWindowAttribute.Call(
+		hwnd,
+		dwmwaBorderColor,
+		uintptr(unsafe.Pointer(&noBorder)),
+		unsafe.Sizeof(noBorder),
+	)
 }
 
 // installWndProc 子类化父窗口过程：
-//   - 关闭按钮改成「隐藏」，服务与后台任务继续跑；
-//   - 其它实例请求唤醒时把窗口显示出来。
+//   - WM_NCCALCSIZE：消除无标题栏窗口顶部常驻白线；
+//   - WM_ERASEBKGND / WM_PAINT：缩放窗口时以深海蓝画刷填充底层，消除底边白闪；
+//   - WM_CLOSE：关闭按钮改成「隐藏」，服务与后台任务继续跑；
+//   - WM_APP_ACTIVATE：其它实例请求唤醒时把窗口显示出来。
 func installWndProc(p *panel, hwnd uintptr) {
 	orig, _, _ := procSetWindowLongPtrW.Call(hwnd, longPtrIndex(gwlpWndProc), 0)
 	if orig == 0 {
@@ -518,6 +619,45 @@ func installWndProc(p *panel, hwnd uintptr) {
 	}
 	cb := windows.NewCallback(func(h, msg, wp, lp uintptr) uintptr {
 		switch msg {
+		case wmNCCalcSize:
+			if wp != 0 && lp != 0 {
+				rect := (*winRect)(unsafe.Pointer(lp))
+				origTop := rect.Top
+				r, _, _ := procCallWindowProcW.Call(orig, h, msg, wp, lp)
+				zoomed, _, _ := procIsZoomed.Call(h)
+				adjustNCCalcSizeRect(origTop, rect, zoomed != 0)
+				return r
+			}
+		case wmNCHitTest:
+			r, _, _ := procCallWindowProcW.Call(orig, h, msg, wp, lp)
+			if int32(r) == htClient {
+				var rc winRect
+				procGetWindowRect.Call(h, uintptr(unsafe.Pointer(&rc)))
+				x := int32(int16(uint16(lp)))
+				y := int32(int16(uint16(lp >> 16)))
+				zoomed, _, _ := procIsZoomed.Call(h)
+				if hit := topResizeHitTest(rc, x, y, zoomed != 0); hit != 0 {
+					return uintptr(hit)
+				}
+			}
+			return r
+		case wmEraseBkgnd:
+			if wp != 0 && p.bgBrush != 0 {
+				var rc winRect
+				procGetClientRect.Call(h, uintptr(unsafe.Pointer(&rc)))
+				procFillRect.Call(wp, uintptr(unsafe.Pointer(&rc)), p.bgBrush)
+				return 1
+			}
+		case wmPaint:
+			if p.bgBrush != 0 {
+				var ps winPaintStruct
+				hdc, _, _ := procBeginPaint.Call(h, uintptr(unsafe.Pointer(&ps)))
+				if hdc != 0 {
+					procFillRect.Call(hdc, uintptr(unsafe.Pointer(&ps.RcPaint)), p.bgBrush)
+					procEndPaint.Call(h, uintptr(unsafe.Pointer(&ps)))
+					return 0
+				}
+			}
 		case wmClose:
 			p.hideWindow()
 			return 0

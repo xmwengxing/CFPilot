@@ -1307,6 +1307,7 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
     $('officialCount').value = c.officialCount || 20;
     $('domainCount').value = c.domainCount || 10;
     syncSourceCards();
+    captureAdvancedBaseline();
   }
 
   function syncEchFields() {
@@ -1514,14 +1515,54 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
   }
 
   /**
-   * 「出站与高级」页的统一保存。
+   * 「出站与高级」页（出站路由 + 远程订阅源）的字段清单。
    *
-   * 该页包含两张卡片（出站路由 / 远程订阅源），历史上各有一个保存按钮，
-   * 用户改完上半部分顺手点底部的按钮就会漏存上半部分。
-   * 现在两个按钮都调用本函数 —— 一次性提交本页**全部**字段。
+   * 保存时只提交相对加载时的**改动字段**：
+   *   - 两个保存按钮共用本页数据，改上半部分点下方按钮也不会漏存；
+   *   - 没改过的字段不进请求体，别的页面同时保存时不会被本页旧值盖回去。
+   * 入站字段（enableTrojan / enableXhttp 等）归「入站配置」页，这里不提交。
    */
-  function saveAllAdvancedAndRemote(msg) {
-    return saveConfig({
+  var ADVANCED_FIELDS = [
+    { key: 'proxyIp', id: 'cfgProxyIp' },
+    { key: 'socks5', id: 'cfgSocks5' },
+    { key: 'httpProxy', id: 'cfgHttpProxy' },
+    { key: 'nat64', id: 'cfgNat64' },
+    { key: 'relayPool', id: 'cfgRelayPool' },
+    { key: 'pinnedHosts', id: 'cfgPinnedHosts' },
+    { key: 'proxyMode', id: 'cfgProxyMode' },
+    { key: 'useBuiltinRelay', id: 'cfgBuiltinRelay', bool: true },
+    { key: 'clientFingerprint', id: 'cfgFingerprint' },
+    { key: 'resolvePreferred', id: 'cfgResolvePreferred', bool: true },
+    { key: 'aggressiveRedial', id: 'cfgAggressiveRedial', bool: true },
+    { key: 'ech', id: 'cfgEchOn', bool: true },
+    { key: 'echHost', id: 'cfgEchHost' },
+    { key: 'echDns', id: 'cfgEchDns' },
+    { key: 'concurrentDial', id: 'cfgConcurrent', bool: true },
+    { key: 'dataBudgetMB', id: 'cfgDataBudget' },
+    { key: 'relayRedialMax', id: 'cfgRelayRedial' },
+    { key: 'addApi', id: 'cfgAddApi' },
+    { key: 'addCsv', id: 'cfgAddCsv' }
+  ];
+  var advancedBaseline = null;
+
+  /** 只取当前 DOM 原始值，用于和加载时快照比较（复选框取 checked）。 */
+  function readAdvancedRaw() {
+    var raw = {};
+    ADVANCED_FIELDS.forEach(function (f) {
+      var el = $(f.id);
+      if (!el) return;
+      raw[f.key] = f.bool ? el.checked : el.value;
+    });
+    return raw;
+  }
+
+  function captureAdvancedBaseline() {
+    advancedBaseline = readAdvancedRaw();
+  }
+
+  /** 按提交格式归一化本页全部字段（与后端校验同口径）。 */
+  function advancedPayload() {
+    return {
       proxyIp: $('cfgProxyIp').value,
       socks5: $('cfgSocks5').value.trim(),
       httpProxy: $('cfgHttpProxy').value.trim(),
@@ -1540,16 +1581,35 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
       dataBudgetMB: (function () { var raw = $('cfgDataBudget').value.trim(); if (!raw) return 512; var n = Math.round(Number(raw)); return Number.isFinite(n) ? Math.min(102400, Math.max(0, n)) : 512; })(),
       // 1-8 与 config-validate 同口径：面板先夹紧，后端再校验一次。
       relayRedialMax: Math.min(8, Math.max(1, Number($('cfgRelayRedial').value) || 2)),
-      enableTrojan: $('cfgEnableTrojan').checked,
-      enableXhttp: $('cfgEnableXhttp').checked,
       addApi: $('cfgAddApi').value,
       addCsv: $('cfgAddCsv').value
-      // ⚠️ 订阅准入参数（dls / maxLatency / maxNodes）**不再从这里提交**：
-      // 它们的输入框随「订阅生成参数」卡片一起移除了，而本函数是
-      // 「出站与高级」页与「远程订阅源」页共用的保存入口。
-      // 不提交 ⇒ `mergeConfig` 不覆盖 ⇒ 用户原先设过的值原样保留
-      // （这三个字段仍可通过配置导入 / API 修改）。
-    }, msg || '出站与远程池配置已保存');
+    };
+  }
+
+  /** 只收集用户改过的字段，避免把本页未动的旧值覆盖到其它页面刚保存的配置。 */
+  function changedAdvancedPatch() {
+    var now = readAdvancedRaw();
+    var payload = advancedPayload();
+    var patch = {};
+    ADVANCED_FIELDS.forEach(function (f) {
+      if (!Object.prototype.hasOwnProperty.call(now, f.key)) return;
+      if (advancedBaseline && advancedBaseline[f.key] === now[f.key]) return;
+      patch[f.key] = payload[f.key];
+    });
+    return patch;
+  }
+
+  function saveAllAdvancedAndRemote(msg) {
+    if (!advancedBaseline) {
+      toast('配置尚未加载完成，请刷新后重试', true);
+      return;
+    }
+    var patch = changedAdvancedPatch();
+    if (Object.keys(patch).length === 0) {
+      toast('没有需要保存的改动');
+      return;
+    }
+    return saveConfig(patch, msg || '出站与远程池配置已保存');
   }
 
   function bind() {

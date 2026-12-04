@@ -544,7 +544,10 @@ export async function handleApi(
     // ⚠️ 面板显示的是**用户层**（剥离出厂兜底行）：出厂兜底在读取时动态
     // 合并、KV 里不存，显示合并值会让用户误以为兜底是「手填内容」，
     // 全删保存的顾虑由此而来 —— 实际删了保存，运行时仍会自动补回兜底。
-    return json({ ok: true, config: stripFactoryOverlays(config) })
+    //
+    // 绕开 15 秒缓存：否则面板显示的是旧值，保存时又会把别的页面刚改的字段盖回去。
+    const fresh = await readFreshConfig(store, config)
+    return json({ ok: true, config: stripFactoryOverlays(fresh) })
   }
 
   if (path === '/config' && method === 'PUT') {
@@ -552,10 +555,15 @@ export async function handleApi(
     if ('response' in parsed) return parsed.response
     const body = parsed.value
     if (!body.config || typeof body.config !== 'object') return error('缺少配置对象', 400)
+
+    // ⚠️ 先重读 KV 的最新配置，再在它上面合并：
+    // ctx.config 是 15 秒缓存的，直接拿它写回会覆盖别的页面刚保存的字段。
+    const fresh = await readFreshConfig(store, config)
+
     // 后端才是安全边界：前端校验只负责体验，任何值都能绕过前端直接打接口
     const invalid = validateConfigPatch(body.config as Record<string, unknown>)
     if (invalid.length > 0) return error(describeFieldErrors(invalid), 400)
-    const merged = stripFactoryOverlays(mergeConfig(config, body.config))
+    const merged = stripFactoryOverlays(mergeConfig(fresh, body.config))
     const mergedInvalid = validateConfigPatch(merged as unknown as Record<string, unknown>)
     if (mergedInvalid.length > 0) return error(describeFieldErrors(mergedInvalid), 400)
     await saveConfig(store, merged)
@@ -587,11 +595,18 @@ export async function handleApi(
     const invalid = validateConfigPatch(incoming)
     if (invalid.length > 0) return error(describeFieldErrors(invalid), 400)
 
-    const diff = diffConfig(config, incoming)
-    if (body.dryRun) return json({ ok: true, dryRun: true, diff, count: diff.length })
-    if (diff.length === 0) return json({ ok: true, applied: 0, diff: [], config })
+    // 与 PUT 同口径：先读 KV 的最新配置再算差异 / 合并，
+    // 否则导入会用旧值把别的页面刚保存的字段一起覆盖掉。
+    const fresh = await readFreshConfig(store, config)
+    const diff = diffConfig(fresh, incoming)
+    if (body.dryRun) {
+      return json({ ok: true, dryRun: true, diff, count: diff.length })
+    }
+    if (diff.length === 0) {
+      return json({ ok: true, applied: 0, diff: [], config: fresh })
+    }
 
-    const merged = mergeConfig(config, incoming as Partial<UserConfig>)
+    const merged = mergeConfig(fresh, incoming as Partial<UserConfig>)
     const mergedInvalid = validateConfigPatch(merged as unknown as Record<string, unknown>)
     if (mergedInvalid.length > 0) return error(describeFieldErrors(mergedInvalid), 400)
     await saveConfig(store, merged)

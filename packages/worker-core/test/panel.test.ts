@@ -48,6 +48,21 @@ describe('面板配置字段接线', () => {
     expect(html).toContain('Math.min(8, Math.max(1')
   })
 
+  it('出站页保存只提交改动字段，且不碰入站开关', () => {
+    const start = html.indexOf('var ADVANCED_FIELDS')
+    const end = html.indexOf('function bind()', start)
+    expect(start).toBeGreaterThan(0)
+    expect(end).toBeGreaterThan(start)
+    const block = html.slice(start, end)
+
+    // 只提交用户改过的字段：没改过的旧值不进请求体，别的页面保存时不会被盖回去
+    expect(block).toContain('advancedBaseline')
+    expect(block).toContain('changedAdvancedPatch')
+    // 入站字段由「入站配置」页保存，出站页不能顺手带回旧值
+    expect(block).not.toContain('enableTrojan')
+    expect(block).not.toContain('enableXhttp')
+  })
+
   it('资源上限文案与当前默认值一致（默认 512，不再是「默认 0」）', () => {
     expect(html).toContain('默认 512')
     // 旧文案「默认 0 = 不限制」必须已被替换：改默认值却留着旧提示会误导用户

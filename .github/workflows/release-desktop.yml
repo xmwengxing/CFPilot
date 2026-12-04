@@ -932,6 +932,28 @@ jobs:
           mv "$SRC" "cfpilot-${{ steps.ver.outputs.version }}-android.apk"
           ls -la
 
+      - name: 用固定密钥签名 APK
+        # 签名在打包之后单独做：
+        #   - Gradle 的 debug 签名只用于本地调试，不能作为发布身份；
+        #   - 同一把密钥同时给普通版与 +mesh 版，用户覆盖升级才不会掉数据。
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          CFPILOT_ANDROID_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          CFPILOT_ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          CFPILOT_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          CFPILOT_ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::缺少 ANDROID_KEYSTORE_BASE64 —— 发布 APK 必须使用固定签名密钥"
+            exit 1
+          fi
+          KS="$RUNNER_TEMP/cfpilot-android.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KS"
+          chmod 600 "$KS"
+          trap 'rm -f "$KS"' EXIT
+          CFPILOT_ANDROID_KEYSTORE="$KS" node scripts/sign-android-apk.mjs packages/android/app/build/outputs/apk/release/*.apk
+
       - name: 上传 APK（构建产物）
         uses: actions/upload-artifact@v6
         with:
@@ -1019,6 +1041,26 @@ jobs:
           SRC=$(ls *.apk | head -1)
           mv "$SRC" "cfpilot-${{ env.version }}+mesh-android.apk"
           ls -la
+
+      - name: 用固定密钥签名 mesh APK
+        # 与普通版同一套密钥：两个包各自独立安装，但签名身份必须跨版本稳定。
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          CFPILOT_ANDROID_STORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          CFPILOT_ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          CFPILOT_ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          CFPILOT_ANDROID_CERT_SHA256: ${{ vars.ANDROID_CERT_SHA256 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::缺少 ANDROID_KEYSTORE_BASE64 —— 发布 APK 必须使用固定签名密钥"
+            exit 1
+          fi
+          KS="$RUNNER_TEMP/cfpilot-android.keystore"
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n' | base64 -d > "$KS"
+          chmod 600 "$KS"
+          trap 'rm -f "$KS"' EXIT
+          CFPILOT_ANDROID_KEYSTORE="$KS" node scripts/sign-android-apk.mjs packages/android-mesh/app/build/outputs/apk/release/*.apk
 
       - name: 上传 mesh APK（构建产物）
         uses: actions/upload-artifact@v6

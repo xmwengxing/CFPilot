@@ -55,6 +55,17 @@ export function pickEdgeInstance<T extends EdgeInstancePickable>(
   return { instance: instances[0]!, ambiguous: true }
 }
 
+/** 节点域名来源是否代表「已绑定的自定义域名」，而不是 pages.dev / workers.dev 生产域名。 */
+export function isUsableNodeHostSource(source: string): boolean {
+  return (source || '').includes('自定义域名')
+}
+
+/** pages.dev / workers.dev 都是平台生产域名，不能作为自定义节点域名保存。 */
+export function isProductionHostname(host: string): boolean {
+  const h = (host || '').trim().toLowerCase().replace(/\.$/, '')
+  return h.endsWith('.pages.dev') || h.endsWith('.workers.dev')
+}
+
 /** 实例下拉项文案：Worker 名 + 域名（域名缺失时标注）。 */
 export function edgeInstanceLabel(inst: EdgeInstancePickable): string {
   const domain = (inst.domain || '').trim()

@@ -1674,7 +1674,7 @@ export function renderClash(ctx: RenderContext): string {
   const fingerprintLines = (): string[] => {
     if (useEch) return []
     const fp = normalizeClientFingerprint(ctx.config.clientFingerprint, 'chrome')
-    return fp ? [` client-fingerprint: ${yamlFingerprint(fp)}`] : []
+    return fp ? [`    client-fingerprint: ${yamlFingerprint(fp)}`] : []
   }
 
   for (const group of resolveGroups(ctx)) {

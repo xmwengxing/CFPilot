@@ -102,6 +102,27 @@ describe('HTTP CONNECT 代理握手', () => {
     expect(atob(b64)).toBe('user:pass')
   })
 
+  it('带凭据时 CONNECT 头以恰好一个空行结束', async () => {
+    const w = collectingWritable()
+    const readable = readableOf(enc('HTTP/1.1 200 Connection Established\r\n\r\n'))
+    await httpConnect(readable, w.stream, 'example.com', 443, {
+      username: 'user',
+      password: 'pass',
+    })
+    const req = w.text()
+    expect(req.endsWith('\r\n\r\n')).toBe(true)
+    expect(req.endsWith('\r\n\r\n\r\n')).toBe(false)
+  })
+
+  it('无凭据时 CONNECT 头以恰好一个空行结束', async () => {
+    const w = collectingWritable()
+    const readable = readableOf(enc('HTTP/1.1 200 Connection Established\r\n\r\n'))
+    await httpConnect(readable, w.stream, 'example.com', 443)
+    const req = w.text()
+    expect(req.endsWith('\r\n\r\n')).toBe(true)
+    expect(req.endsWith('\r\n\r\n\r\n')).toBe(false)
+  })
+
   it('无凭据时不发 Proxy-Authorization 头', async () => {
     const w = collectingWritable()
     const readable = readableOf(enc('HTTP/1.1 200 Connection Established\r\n\r\n'))

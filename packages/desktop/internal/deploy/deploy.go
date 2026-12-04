@@ -470,6 +470,18 @@ func (d *Deployer) Run(ctx context.Context) (*Result, error) {
 	}
 	d.result.DataPlaneMode = dataMode
 
+	// Pages 形态的节点域名可以留空（自动用项目自己的 pages.dev）。
+	//
+	// 真机事故（2026-12-04）：检查状态把 pages.dev 回填进「节点域名」输入框，
+	// 更新部署时又被当成自定义域名做 Zone 预检 → 报「不属于当前账号下的任何 Zone」。
+	// pages.dev 永远不可能作为自定义域名，必须在预检前按留空处理。
+	if dataMode == "pages" {
+		if host := strings.TrimSpace(d.opt.DataHost); host != "" && strings.HasSuffix(strings.ToLower(host), ".pages.dev") {
+			d.log("· 节点域名填的是 Pages 生产域名 " + host + "，不能作为自定义域名，已按留空处理")
+			d.opt.DataHost = ""
+		}
+	}
+
 	// Workers 模式的权限预检必须发生在**创建任何资源之前**。
 	// 只读检查脚本、自定义域名、workers.dev 子域。
 	if dataMode == "workers" {

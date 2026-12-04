@@ -453,6 +453,34 @@ func TestFirstDeploy(t *testing.T) {
 	}
 }
 
+// Pages 生产域名（pages.dev）绝不能当成自定义节点域名。
+//
+// 「检查部署状态」在没有自定义域名时会返回项目的 pages.dev，界面旧版本会把它
+// 回填进「节点域名」输入框；更新部署再拿它做 Zone 预检就必然失败。
+func TestPagesDeployDropsProductionHostInput(t *testing.T) {
+	f := newFakeCF()
+	d, _ := newTestDeployer(t, f, func(o *Options) {
+		o.DataHost = "mydata.pages.dev"
+	})
+
+	res, err := d.Run(context.Background())
+	if err != nil {
+		t.Fatalf("pages.dev 不应阻断 Pages 部署：%v", err)
+	}
+	if !res.Success {
+		t.Fatalf("Pages 部署应成功，实际 phase=%q warnings=%v", res.Phase, res.Warnings)
+	}
+	if res.DataHost != "" {
+		t.Errorf("pages.dev 不能作为生效的节点域名，实际 %q", res.DataHost)
+	}
+	for _, op := range f.domainOps {
+		if strings.HasPrefix(op, "bind:") {
+			t.Errorf("pages.dev 不应触发自定义域名绑定，实际操作：%v", f.domainOps)
+			break
+		}
+	}
+}
+
 // 部署顺序：必须**先数据面，再控制面**（控制面的 DATA_HOST 要用数据面域名）。
 func TestDeployOrderDataBeforeControl(t *testing.T) {
 	f := newFakeCF()

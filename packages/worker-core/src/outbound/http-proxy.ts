@@ -54,7 +54,7 @@ export async function httpConnect(
     // 代理认证（RFC 7235 Basic），用 Proxy-Authorization 头。
     const authHeader =
       auth.username && auth.password
-        ? `Proxy-Authorization: Basic ${btoa(`${auth.username}:${auth.password}`)}\r\n`
+        ? `Proxy-Authorization: Basic ${btoa(`${auth.username}:${auth.password}`)}`
         : ''
 
     const request = [
@@ -63,7 +63,8 @@ export async function httpConnect(
       'Proxy-Connection: keep-alive',
       // 上游代理日志里不要留下专属工具指纹；用常见浏览器 UA。
       'User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-      authHeader,
+      // 有凭据才插入这一行：留空数组元素会多出一个 CRLF。
+      ...(authHeader ? [authHeader] : []),
       '',
       '',
     ].join('\r\n')

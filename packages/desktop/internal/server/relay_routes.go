@@ -197,6 +197,7 @@ func (s *Server) handleRelayRun(w http.ResponseWriter, r *http.Request) {
 			Timeout:     timeout,
 			Candidates:  candidates,
 			VerifyHosts: verifyHosts,
+			Warn:        s.logf,
 			OnProgress: func(done, total int, ip string, ok bool) {
 				pct := 0
 				if total > 0 {

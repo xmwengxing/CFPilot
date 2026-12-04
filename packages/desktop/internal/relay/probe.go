@@ -210,7 +210,9 @@ func Probe(ctx context.Context, opt Options, ip string) Result {
 		}
 		if err := json.Unmarshal(body, &parsed); err == nil {
 			result.Build = parsed.Build
-			result.BuildOK = parsed.Build != "" && parsed.Build == opt.ExpectedBuild
+			// 没取到期望 build 时，只要响应是带 build 的 CFPilot 版本端点就算证据：
+			// 本机直连不到数据面时，仍要允许隧道体检跑完。
+			result.BuildOK = parsed.Build != "" && (opt.ExpectedBuild == "" || parsed.Build == opt.ExpectedBuild)
 		}
 	}
 

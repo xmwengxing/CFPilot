@@ -12,7 +12,7 @@ import {
   taskStatusText,
 } from './task-rows'
 import { MeshTopology, resolveTopoPhase, type TopoNode, type TopoPulse } from './mesh-topology'
-import { edgeInstanceLabel, pickEdgeInstance } from './edge-detect'
+import { edgeInstanceLabel, isProductionHostname, isUsableNodeHostSource, pickEdgeInstance } from './edge-detect'
 import { createMeshInviteDefaults } from './mesh-invite-defaults'
 import { meshInviteFormValues, meshProfileFormValues } from './mesh-form'
 import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from './meshRelayDeploy'
@@ -8148,14 +8148,25 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       const nodeHost = status.nodeHost ?? ''
       const nodeHostSource = status.nodeHostSource ?? ''
       const nodeHostWarning = status.nodeHostWarning ?? ''
-      if (hostInput && nodeHost) {
+      const hostTip = document.getElementById('dataHostHint')
+      if (hostInput && nodeHost && isUsableNodeHostSource(nodeHostSource)) {
+        // 只有平台确认已绑定的自定义域名才能回填。pages.dev / workers.dev
+        // 是平台生产域名，填进来会被部署当成自定义域名做 Zone 预检，直接报错。
         hostInput.value = nodeHost
-        const hostTip = document.getElementById('dataHostHint')
         if (hostTip) {
           hostTip.textContent = '来源：' + nodeHostSource + '（每次「检查部署状态」都会按平台实际绑定刷新）'
         }
+      } else if (hostInput && nodeHost) {
+        // 没有可用的自定义域名时清掉残留的生产域名（旧版本会自动填入 pages.dev）。
+        // 用户自己填的自定义域名保持不动，只给提示。
+        if (isProductionHostname(hostInput.value)) hostInput.value = ''
+        if (hostTip) {
+          hostTip.textContent = nodeHostWarning
+            ? '⚠ ' + nodeHostWarning.replace(/\n/g, ' ')
+            : '节点暂时使用 Pages 生产域名 ' + nodeHost + '；该域名不能填进此框，留空即可。自定义域名需先在 Cloudflare 绑定。'
+        }
       } else if (hostInput && nodeHostWarning) {
-        const hostTip = document.getElementById('dataHostHint')
+        if (isProductionHostname(hostInput.value)) hostInput.value = ''
         if (hostTip) {
           hostTip.textContent = '⚠ ' + nodeHostWarning.replace(/\n/g, ' ')
         }

@@ -7,7 +7,12 @@
  *   3. 域名大小写 / 尾部点差异导致匹配失败。
  */
 import { describe, it, expect } from 'vitest'
-import { edgeInstanceLabel, pickEdgeInstance } from '../src/edge-detect'
+import {
+  edgeInstanceLabel,
+  isProductionHostname,
+  isUsableNodeHostSource,
+  pickEdgeInstance,
+} from '../src/edge-detect'
 
 const instances = [
   { workerName: 'relay-a', domain: 'a.example.com' },
@@ -38,6 +43,23 @@ describe('pickEdgeInstance', () => {
 
   it('空列表返回 null', () => {
     expect(pickEdgeInstance([])).toEqual({ instance: null, ambiguous: false })
+  })
+})
+
+describe('节点域名回填判据', () => {
+  it('只有平台确认的自定义域名才允许回填', () => {
+    expect(isUsableNodeHostSource('Worker 自定义域名')).toBe(true)
+    expect(isUsableNodeHostSource('Pages 自定义域名')).toBe(true)
+    expect(isUsableNodeHostSource('pages.dev 子域名')).toBe(false)
+    expect(isUsableNodeHostSource('')).toBe(false)
+  })
+
+  it('pages.dev / workers.dev 生产域名不能当自定义域名', () => {
+    expect(isProductionHostname('mydata.pages.dev')).toBe(true)
+    expect(isProductionHostname('MYDATA.PAGES.DEV.')).toBe(true)
+    expect(isProductionHostname('mydata.workers.dev')).toBe(true)
+    expect(isProductionHostname('data.example.com')).toBe(false)
+    expect(isProductionHostname('notpages.dev')).toBe(false)
   })
 })
 

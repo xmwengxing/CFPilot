@@ -232,6 +232,8 @@ export interface VersionProbeResult {
   build: string
   version: string
   detail: string
+  /** 本机到版本端点的 TCP/TLS 没通（DNS 污染、出口阻断等），不是 HTTP 状态错误 */
+  unreachable?: boolean
 }
 
 /** GET https://<host>/__cfp_version，并校验响应确实是 CFPilot 数据面 */
@@ -273,6 +275,7 @@ export async function probeDataPlaneVersion(
       ok: false,
       build: '',
       version: '',
+      unreachable: true,
       detail: `HTTPS 暂不可达（${err instanceof Error ? err.message : String(err)}）`,
     }
   } finally {
@@ -578,7 +581,21 @@ export async function pollDataDomainReady(options: PollDomainOptions): Promise<D
         fetchImpl: options.fetchImpl,
       }),
     ])
-    last = { ok: dns.ok && binding.ok && https.ok, host: options.host, attempts, dns, binding, https }
+    // 本机直连版本端点失败时，不把「本机出不去」当成「域名没生效」：
+    // 后台绑定已确认 + 公网 DNS 已解析，就足以放行部署与后续更新。
+    const dnsOk = dns.addresses.length > 0
+    const deferred = binding.ok && dnsOk && https.unreachable === true && !https.ok
+    last = {
+      ok: dns.ok && binding.ok && (https.ok || deferred),
+      host: options.host,
+      attempts,
+      dns,
+      binding,
+      https,
+    }
+    if (deferred) {
+      log('本机直连版本端点失败，但后台绑定与公网 DNS 已确认，继续部署；如客户端也访问不了该域名，请检查代理出口或 DNS。')
+    }
     const total = schedule.length
     const mark = (v: boolean): string => (v ? '✓' : '✗')
     log(

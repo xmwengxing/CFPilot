@@ -196,6 +196,9 @@ type VersionProbe struct {
 	Build   string
 	Version string
 	Detail  string
+	// Unreachable 表示本机到版本端点的 TCP/TLS 根本没通（DNS 污染、出口被阻断等）。
+	// 它和「HTTP 返回 522 / 404」是两回事：后者证明边缘已经响应，必须继续阻断。
+	Unreachable bool
 }
 
 // ProbeDataPlaneVersion 校验真实数据面：状态 200 + 合法 JSON + build 匹配。
@@ -213,7 +216,7 @@ func ProbeDataPlaneVersion(ctx context.Context, host, expectedBuild string, time
 	req.Header.Set("User-Agent", "cfpilot-deploy")
 	resp, err := client.Do(req)
 	if err != nil {
-		return VersionProbe{Detail: "请求失败：" + err.Error()}
+		return VersionProbe{Detail: "请求失败：" + err.Error(), Unreachable: true}
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
@@ -473,8 +476,17 @@ func PollDataDomainReady(ctx context.Context, opt PollDomainOptions) *DomainRead
 		readiness.DNS = dns
 		readiness.Version = probeVersionHook(ctx, opt.Host, opt.ExpectedBuild, probeTimeout)
 		readiness.Elapsed = time.Since(start)
-		readiness.OK = bound && readiness.Version.OK
+		// 本机直连版本端点失败时，不把「本机出不去」当成「域名没生效」：
+		// 后台绑定已确认 + 公网 DNS 已解析，就足以放行部署与后续更新。
+		// 浏览器 / 客户端走代理能访问该域名时，本地 Go 直连失败是正常现象。
+		dnsOK := len(readiness.DNS.A)+len(readiness.DNS.AAAA)+len(readiness.DNS.CNAME) > 0
+		deferred := bound && dnsOK && readiness.Version.Unreachable && !readiness.Version.OK
+		readiness.OK = bound && (readiness.Version.OK || deferred)
 		readiness.Detail = DescribeDomainReadiness(readiness)
+		if deferred {
+			opt.Warn("本机直连版本端点失败，但后台绑定与公网 DNS 已确认，继续部署；" +
+				"如客户端也访问不了该域名，请检查代理出口或 DNS。")
+		}
 		last = readiness
 		opt.Log(fmt.Sprintf("· 域名确认第 %d 轮（%ds）：绑定=%s；%s",
 			round+1, int(readiness.Elapsed.Seconds()), bindDetail, readiness.Detail))

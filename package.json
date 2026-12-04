@@ -1,6 +1,6 @@
 {
   "name": "cfpilot",
-  "version": "0.72.0",
+  "version": "0.72.1",
   "private": true,
   "type": "module",
   "description": "CFPilot — Cloudflare Workers 代理微内核 + 真连接优选面板 + 本地优选器 + 中文部署向导",
@@ -63,7 +63,8 @@
     "esbuild": "^0.28.2",
     "typescript": "^5.9.3",
     "vitest": "^5.0.5",
-    "wrangler": "^4.151.3"
+    "wrangler": "^4.151.3",
+    "yaml": "^2.9.1"
   },
   "allowScripts": {
     "electron@33.4.11": true,

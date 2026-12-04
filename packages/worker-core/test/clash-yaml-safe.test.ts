@@ -6,6 +6,7 @@
  * 只有控制字符（尤其换行）与未转义的 `\` / `"`。这里逐项钉住。
  */
 import { describe, expect, it } from 'vitest'
+import { parse } from 'yaml'
 import { renderClash, type RenderContext } from '../src/sub-engine'
 import type { UserConfig } from '../src/types'
 
@@ -62,6 +63,42 @@ function makeCtx(remark: string, over: Partial<UserConfig> = {}): RenderContext 
 const DOUBLE_QUOTED_SCALAR = /^"(?:[^"\\]|\\.)*"$/
 
 describe('Clash YAML 字符串安全', () => {
+  it('每种节点组合生成的整份订阅都能被 YAML 解析器解析', () => {
+    const cases: Array<{ name: string; over: Partial<UserConfig>; withFingerprint: boolean }> = [
+      { name: '默认', over: {}, withFingerprint: true },
+      { name: '空指纹', over: { clientFingerprint: '' }, withFingerprint: false },
+      { name: 'ECH', over: { ech: true }, withFingerprint: false },
+      {
+        name: 'XHTTP + Trojan',
+        over: { subVariants: 'vless-ws,vless-xhttp,trojan' },
+        withFingerprint: true,
+      },
+    ]
+
+    for (const testCase of cases) {
+      const yaml = renderClash(makeCtx('SJC_优选', testCase.over))
+      const doc = parse(yaml) as Record<string, unknown>
+      const proxies = doc.proxies as Array<Record<string, unknown>>
+      expect(Array.isArray(proxies), testCase.name + '：proxies 必须是数组').toBe(true)
+      expect(Array.isArray(doc['proxy-groups']), testCase.name + '：分组必须是数组').toBe(true)
+      expect(Array.isArray(doc.rules), testCase.name + '：规则必须是数组').toBe(true)
+      for (const proxy of proxies) {
+        expect(proxy.name, testCase.name + '：节点名不能为空').toBeTruthy()
+        if (testCase.withFingerprint) {
+          expect(proxy['client-fingerprint'], testCase.name + '：指纹应出现在节点里').toBe('chrome')
+        } else {
+          expect(proxy, testCase.name + '：不应出现空指纹或与 ECH 冲突的指纹').not.toHaveProperty(
+            'client-fingerprint'
+          )
+        }
+        if (testCase.over.ech) {
+          const ech = proxy['ech-opts'] as Record<string, unknown> | undefined
+          expect(ech?.enable, testCase.name + '：ECH 应开启').toBe(true)
+        }
+      }
+    }
+  })
+
   it('备注含换行 / 冒号 / 井号 / 引号时仍是合法双引号标量', () => {
     const remark = '香港: #1\r\nname: injected\n单\'引号 "双引号" 反斜杠\\ 结尾'
     const yaml = renderClash(makeCtx(remark))

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -38,6 +39,8 @@ type RunOptions struct {
 	VerifyHosts []string
 	/** 进度回调（每完成一个候选调一次），可为空 */
 	OnProgress func(done, total int, ip string, ok bool)
+	/** 告警回调（非致命），可为空 */
+	Warn func(string)
 }
 
 // RelayVerifyDetail 是单个候选对**一个校验网址**的终检结果。
@@ -127,13 +130,19 @@ func Run(ctx context.Context, opt RunOptions) (*Summary, error) {
 		timeout = DefaultTimeout
 	}
 
-	expected := opt.ExpectedBuild
+	expected := strings.TrimSpace(opt.ExpectedBuild)
 	if expected == "" {
+		// 版本端点只是「比对基准」：本机网络到不了数据面时（例如自定义域名
+		// 只能经代理访问），不该连体检一起失败。继续跑，让每条隧道用自己
+		// 拿到的非空 build 作为可用证据，只把取基准失败当告警。
 		got, err := FetchExpectedBuild(ctx, opt.Host, timeout)
 		if err != nil {
-			return nil, err
+			if opt.Warn != nil {
+				opt.Warn("读不到数据面版本，跳过 build 比对继续体检：" + err.Error())
+			}
+		} else {
+			expected = got
 		}
-		expected = got
 	}
 
 	probeOpt := Options{

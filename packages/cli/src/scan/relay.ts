@@ -309,7 +309,9 @@ async function probeOne(
       try {
         const parsed = JSON.parse(res.body) as { build?: string }
         out.build = typeof parsed.build === 'string' ? parsed.build : ''
-        out.buildOk = out.build !== '' && out.build === opts.expectedBuild
+        // 没取到期望 build 时，只要响应是带 build 的 CFPilot 版本端点就算证据：
+        // 本机直连不到数据面时，仍要允许隧道体检跑完。
+        out.buildOk = out.build !== '' && (opts.expectedBuild === '' || out.build === opts.expectedBuild)
       } catch {
         /* 正文不是 JSON */
       }
@@ -319,7 +321,7 @@ async function probeOne(
     } else if (res.status === 0) {
       out.error = `无有效 HTTP 响应（收到 ${res.raw.length} 字节）`
     } else if (res.status === 200) {
-      out.error = `build 不匹配（${out.build || '空'} ≠ ${opts.expectedBuild}）`
+      out.error = `build 不匹配（${out.build || '空'} ≠ ${opts.expectedBuild || '任意非空 build'}）`
     } else {
       out.error = `HTTP ${res.status}`
     }
@@ -617,14 +619,15 @@ export async function runRelayCommand(args: ParsedArgs): Promise<void> {
     const body = (await res.json()) as { build?: string }
     expectedBuild = typeof body.build === 'string' ? body.build : ''
   } catch (err) {
-    process.stderr.write(`✗ 读不到数据面版本：${err instanceof Error ? err.message : String(err)}\n`)
-    process.exit(1)
-    return
+    // 版本端点只是「比对基准」：本机网络到不了数据面时（例如自定义域名
+    // 只能经代理访问），不该连体检一起失败。继续跑，让每条隧道用自己
+    // 拿到的非空 build 作为可用证据，只把取基准失败当告警。
+    process.stderr.write(
+      `⚠️ 读不到数据面版本，跳过 build 比对继续体检：${err instanceof Error ? err.message : String(err)}\n`
+    )
   }
   if (!expectedBuild) {
-    process.stderr.write('✗ 数据面没有返回 build，无法比对\n')
-    process.exit(1)
-    return
+    process.stderr.write('⚠️ 数据面没有返回 build，将只要求隧道内版本端点返回非空 build\n')
   }
 
   if (!quiet) {

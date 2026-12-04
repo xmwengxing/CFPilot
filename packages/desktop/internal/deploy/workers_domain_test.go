@@ -39,6 +39,25 @@ func withReadyDomain(t *testing.T) {
 	})
 }
 
+// withUnreachableDomain 模拟「后台绑定 + DNS 正常，但本机直连版本端点被阻断」。
+func withUnreachableDomain(t *testing.T) {
+	t.Helper()
+	oldDNS, oldProbe := resolveDNSHook, probeVersionHook
+	resolveDNSHook = func(context.Context, string, time.Duration) (DNSAnswer, error) {
+		return DNSAnswer{A: []string{"104.16.1.1"}}, nil
+	}
+	probeVersionHook = func(context.Context, string, string, time.Duration) VersionProbe {
+		return VersionProbe{
+			Unreachable: true,
+			Detail:      "请求失败：read tcp 192.168.5.2:14859->104.21.51.224:443: wsarecv: An existing connection was forcibly closed by the remote host.",
+		}
+	}
+	t.Cleanup(func() {
+		resolveDNSHook = oldDNS
+		probeVersionHook = oldProbe
+	})
+}
+
 func withPendingDomain(t *testing.T) {
 	t.Helper()
 	oldProbe := probeVersionHook
@@ -125,6 +144,23 @@ func TestWorkersDataPlaneReusesExistingDomainOutsideZone(t *testing.T) {
 			t.Errorf("复用已有绑定不应重新绑定，实际操作：%v", f.workerDomainOps)
 			break
 		}
+	}
+}
+
+// 本机直连版本端点失败但绑定与 DNS 已确认 → 不能阻断部署。
+func TestWorkersDataPlaneDefersLocallyUnreachableVersionProbe(t *testing.T) {
+	withUnreachableDomain(t)
+	f := newFakeCF()
+	d := newWorkersDeployer(t, f, "data.example.com")
+	host, readiness, err := d.deployWorkersDataPlane(context.Background(), "aytwi20y", effective{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host != "data.example.com" || readiness == nil || !readiness.OK {
+		t.Fatalf("绑定与 DNS 已确认时应放行，host=%q readiness=%+v", host, readiness)
+	}
+	if !readiness.Version.Unreachable {
+		t.Errorf("应保留本机不可达的证据，实际：%+v", readiness.Version)
 	}
 }
 

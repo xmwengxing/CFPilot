@@ -1395,6 +1395,8 @@
    */
   function applyFlatHeader() {
     try {
+      // 新版侧栏客户端壳已内置清晰布局，无需把导航搬进顶栏
+      if (document.querySelector('.sidebar')) return
       var header = document.querySelector('header.top')
       var nav = document.getElementById('nav')
       if (!header || !nav || nav.parentElement === header) return
@@ -1450,36 +1452,36 @@
     var style = document.createElement('style')
     style.id = 'cfpilot-titlebar-style'
     style.textContent =
-      // body 变成纵向 flex：标题栏固定高度，.app 占剩下的空间。
-      // 面板原本用 height:100%，这里必须显式改成弹性，否则标题栏会把内容顶出视口。
       'body{display:flex;flex-direction:column;height:100%}' +
       'body>.app{flex:1 1 auto;min-height:0;height:auto}' +
-      '#cfpilot-titlebar{flex:0 0 auto;height:34px;display:flex;align-items:center;gap:10px;' +
-      'padding-left:12px;background:var(--bg-nav);border-bottom:1px solid var(--border);' +
+      '#cfpilot-titlebar{flex:0 0 auto;height:36px;display:flex;align-items:center;gap:10px;' +
+      'padding-left:14px;background:transparent;border-bottom:none;' +
       'user-select:none;-webkit-user-select:none;cursor:default}' +
+      'body.light #cfpilot-titlebar{background:transparent}' +
       '#cfpilot-titlebar .tb-brand{display:flex;align-items:center;gap:8px;font-size:12.5px;' +
-      'font-weight:600;color:var(--text-secondary);letter-spacing:.02em}' +
-      '#cfpilot-titlebar .tb-logo{width:18px;height:18px;border-radius:5px;display:flex;' +
-      'align-items:center;justify-content:center;font-size:9.5px;font-weight:700;color:#fff;' +
-      'background:linear-gradient(135deg,#4f7cff,#8b5cf6)}' +
+      'font-weight:600;color:var(--text-secondary);letter-spacing:-0.01em}' +
+      '#cfpilot-titlebar .tb-logo{width:20px;height:20px;border-radius:6px;display:flex;' +
+      'align-items:center;justify-content:center;background:linear-gradient(145deg,rgba(79,125,248,0.24),rgba(134,98,242,0.24))}' +
+      '#cfpilot-titlebar .tb-logo svg{width:13px;height:13px;display:block}' +
       '#cfpilot-titlebar .tb-spacer{flex:1 1 auto}' +
       '#cfpilot-titlebar .tb-actions{display:flex;align-items:center;height:100%}' +
-      '#cfpilot-titlebar .tb-actions button{width:44px;height:34px;border:0;background:transparent;' +
+      '#cfpilot-titlebar .tb-actions button{width:46px;height:36px;border:0;background:transparent;' +
       'color:var(--text-secondary);font-size:13px;line-height:1;cursor:default;' +
-      'display:flex;align-items:center;justify-content:center}' +
+      'display:flex;align-items:center;justify-content:center;transition:background-color 140ms ease,color 140ms ease}' +
+      '#cfpilot-titlebar .tb-actions button svg{width:11px;height:11px;display:block}' +
       '#cfpilot-titlebar .tb-actions button:hover{background:var(--bg-hover);color:var(--text-main)}' +
-      '#cfpilot-titlebar .tb-actions button.tb-close:hover{background:#e81123;color:#fff}'
+      '#cfpilot-titlebar .tb-actions button.tb-close:hover{background:rgba(239,68,68,0.82);color:#fff}'
     document.head.appendChild(style)
 
     var bar = document.createElement('div')
     bar.id = 'cfpilot-titlebar'
     bar.innerHTML =
-      '<div class="tb-brand"><span class="tb-logo">CP</span><span class="tb-name">CFPilot</span></div>' +
+      '<div class="tb-brand"><span class="tb-logo"><svg viewBox="0 0 24 24" fill="none"><path d="M5 17.5L11.8 5.5L19.5 10.2L13 13.2L10.8 18.8L5 17.5Z" fill="#7898ff"/><path d="M11.8 5.5L13 13.2L19.5 10.2Z" fill="#d4ccff"/></svg></span><span class="tb-name">CFPilot</span></div>' +
       '<div class="tb-spacer"></div>' +
       '<div class="tb-actions">' +
-      '<button type="button" data-win="min" title="最小化" aria-label="最小化">&#x2013;</button>' +
-      '<button type="button" data-win="max" title="最大化" aria-label="最大化">&#x25A1;</button>' +
-      '<button type="button" class="tb-close" data-win="close" title="关闭" aria-label="关闭">&#x2715;</button>' +
+      '<button type="button" data-win="min" title="最小化" aria-label="最小化"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.3"><line x1="2" y1="6" x2="10" y2="6"/></svg></button>' +
+      '<button type="button" data-win="max" title="最大化" aria-label="最大化"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.2"><rect x="2" y="2" width="8" height="8" rx="1"/></svg></button>' +
+      '<button type="button" class="tb-close" data-win="close" title="关闭" aria-label="关闭"><svg viewBox="0 0 12 12" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg></button>' +
       '</div>'
     document.body.insertBefore(bar, document.body.firstChild)
 

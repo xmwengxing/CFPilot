@@ -62,3 +62,17 @@ func TestMaximizedBounds(t *testing.T) {
 		})
 	}
 }
+
+func TestAdjustNCCalcSizeRect(t *testing.T) {
+	normal := winRect{Left: 108, Top: 106, Right: 1272, Bottom: 912}
+	adjustNCCalcSizeRect(100, &normal, false)
+	if normal.Top != 100 || normal.Left != 108 || normal.Bottom != 912 {
+		t.Fatalf("非最大化应恢复 Top 消除顶边白线，实际 %+v", normal)
+	}
+
+	zoomed := winRect{Left: 0, Top: 8, Right: 1920, Bottom: 1040}
+	adjustNCCalcSizeRect(-8, &zoomed, true)
+	if zoomed.Top != 8 {
+		t.Fatalf("最大化时应保留系统顶部内缩，实际 %+v", zoomed)
+	}
+}

@@ -3,12 +3,12 @@
 > [!NOTE]
 > **UI 美化分支声明 & 致谢原作者**
 >
-> 本仓库是基于原作者 [@xmwengxing](https://github.com/xmwengxing) 的开源项目 **[xmwengxing/CFPilot](https://github.com/xmwengxing/CFPilot)** 制作的 **桌面客户端 UI 美化分支**（当前已同步至上游 `v0.72.1`，继续遵循原项目 `AGPL-3.0-only` 协议）。
+> 本仓库是基于原作者 [@xmwengxing](https://github.com/xmwengxing) 的开源项目 **[xmwengxing/CFPilot](https://github.com/xmwengxing/CFPilot)** 制作的 **桌面客户端 UI 美化分支**（当前已同步至上游 `v0.73.1`，继续遵循原项目 `AGPL-3.0-only` 协议）。
 >
 > - **完整保留原功能**：全部代理内核、部署流程、真连接优选、盲中继 / 云监测台、异地组网（+mesh）及后端逻辑均原样来自上游仓库。
-> - **仅改动 UI 与 Windows 窗口细节**：
->   - 桌面端改为左侧导航轨 + 深海丝绒蓝/暮紫烟熏玻璃暗色主题 & 淡雾浅色主题 + 淡化边框磨砂胶囊按钮体系（`packages/ui/src/index.html`、`packages/ui/src/mesh-topology.ts`、`packages/desktop/webui/adapter.js`）。
->   - 修复 Windows 无边框窗口顶边常驻白线（`WM_NCCALCSIZE` + `DWMWA_BORDER_COLOR`）与拖动缩放底边闪白（`WM_ERASEBKGND` / `WM_PAINT` 深色画刷 + `WS_CLIPCHILDREN`）（`packages/desktop/internal/shell/shell_windows.go`）。
+> - **仅改动客户端界面样式**：
+>   - 桌面端（及复用同一套 WebView 界面的 Android 主客户端）改为左侧导航轨 + 深海丝绒蓝/暮紫烟熏玻璃暗色主题 & 淡雾浅色主题 + 淡化边框磨砂胶囊按钮体系（`packages/ui/src/index.html`、`packages/ui/src/mesh-topology.ts`、`packages/desktop/webui/adapter.js`）。
+>   - 此前本分支的 Windows 无边框窗口去白边/防闪白修复已于上游 `v0.73.0` 被原作者采纳并完善，当前 `shell_windows.go` 已与上游主线完全对齐。
 > - 如需官方原版或反馈核心功能问题，请前往原仓库：[xmwengxing/CFPilot](https://github.com/xmwengxing/CFPilot)。
 >
 > <details>

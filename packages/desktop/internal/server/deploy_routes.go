@@ -47,6 +47,8 @@ type deployState struct {
 // registerDeployRoutes 挂载部署相关路由。
 func (s *Server) registerDeployRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/deploy/run", s.guard(s.handleDeployRun))
+	// 修改已部署面板的登录密码：通过一次更新部署写回 PANEL_PASSWORD 环境变量。
+	mux.HandleFunc("/api/panel/password", s.guard(s.handlePanelPassword))
 	mux.HandleFunc("/api/deploy/check", s.guard(s.handleDeployCheck))
 	mux.HandleFunc("/api/deploy/credentials", s.guard(s.handleDeployCredentials))
 	// 纯本地的部署信息（不联网、不用 Token）：运行状态卡片常态用
@@ -156,6 +158,136 @@ func (s *Server) resolveDeployKv(
 // 两端必须一致（AGENTS.md §1.3）。
 func deploySkipSameVersion(mode string, force bool) bool {
 	return mode != "update" && !force
+}
+
+// deployJob 是一次后台部署的完整参数。
+//
+// 抽出来是为了让「部署」与「改面板密码」共用同一套并发闸门、异步执行、
+// panic 兜底与 deploy-status 推送。两处各写一份 goroutine 迟早会漂移：
+// 一处补了兜底、另一处没补，就会出现「部署失败但界面一直转圈」。
+type deployJob struct {
+	profile *store.Profile
+	kvID    string
+	// kvTitle 只在「全新部署自动建 KV」时非空，用于回给界面刷新下拉框。
+	kvTitle string
+	opt     deploy.Options
+
+	// 以下两项只用于写「最近一次部署」快照。
+	build         string
+	kernelVersion string
+
+	// purpose 随 deploy-status 一起下发，界面据此区分普通部署与改面板密码。
+	purpose string
+
+	// onSuccess 在部署成功（含同版本跳过已被显式关闭的情况）后、推送结果前调用。
+	onSuccess func(*deploy.Result)
+}
+
+// startDeployJob 标记部署开始并异步执行；已有部署在跑时返回 false。
+func (s *Server) startDeployJob(job deployJob) bool {
+	s.deploy.mu.Lock()
+	if s.deploy.running {
+		s.deploy.mu.Unlock()
+		return false
+	}
+	s.deploy.running = true
+	s.deploy.mu.Unlock()
+
+	go func() {
+		defer func() {
+			s.deploy.mu.Lock()
+			s.deploy.running = false
+			s.deploy.mu.Unlock()
+		}()
+
+		// ⚠️ **panic 兜底**：部署跑在后台 goroutine 里，
+		// panic 会让**整个进程**退出（托盘 + 服务 + 日志一起消失），
+		// 而 panic 信息在托盘模式的 stderr 里用户看不见。
+		//
+		// 接住 → 记日志（含堆栈）→ 报给界面，进程继续跑。
+		defer func() {
+			if r := safe.Recover("部署任务"); r != nil {
+				s.logLevel("部署过程发生内部错误，详情已记入日志（服务继续运行）", "err")
+				payload := map[string]any{
+					"ok":    false,
+					"error": "部署过程发生内部错误，详情已记入日志",
+				}
+				if job.purpose != "" {
+					payload["purpose"] = job.purpose
+				}
+				s.events.publish("deploy-status", payload)
+			}
+		}()
+
+		res, runErr := deploy.New(job.opt).Run(context.Background())
+
+		ok := runErr == nil && (res == nil || res.Success)
+		payload := map[string]any{"ok": ok}
+		if job.purpose != "" {
+			payload["purpose"] = job.purpose
+		}
+		if runErr != nil {
+			payload["error"] = runErr.Error()
+			s.logLevel("部署失败："+runErr.Error(), "err")
+		} else {
+			payload["result"] = res
+			// 留档最近一次部署：运行状态卡片不用调 Token 也能显示它
+			s.saveSnapshot(&DeploySnapshot{
+				KVNamespaceID:       job.kvID,
+				KVTitle:             job.kvTitle,
+				ControlProject:      res.Control.Name,
+				ControlSubdomain:    res.Control.Subdomain,
+				DataProject:         res.Data.Name,
+				DataSubdomain:       res.Data.Subdomain,
+				KernelVersion:       job.kernelVersion,
+				Build:               job.build,
+				At:                  time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
+				AccountID:           job.profile.AccountID,
+				AccountName:         job.profile.AccountName,
+				DataPlaneMode:       res.DataPlaneMode,
+				DataHost:            res.DataHost,
+				ControlCustomDomain: res.ControlCustomDomain,
+				Phase:               res.Phase,
+			})
+			for _, warn := range res.Warnings {
+				s.logLevel("⚠ "+warn, "warn")
+			}
+			if res.Skipped {
+				s.logLevel("线上已是最新版本，跳过部署", "ok")
+			} else {
+				s.logLevel("部署完成", "ok")
+			}
+
+			// ⚠️ 必须把面板凭据完整打印出来
+			//
+			// 早期 Go 版**完全没有这段汇总**，导致：
+			//   - 部署成功后界面看不到面板密码 / 路径
+			//   - 云端环境变量是加密的，用户也读不到
+			//   - 结果：面板进不去（密码丢了就彻底没了）
+			//
+			// Electron 版一直有这段汇总，Go 版漏了。
+			// 注意：**只在面板密码不是从清单沿用来的全新值时**才值得强调，
+			// 但无论新旧都要显示 —— 用户可能忘了。
+			if !res.Skipped {
+				s.logSummary(res)
+			}
+
+			// 成功回调不能影响部署结论：它只是本地记账（例如把新密码
+			// 写回账户），失败也只告警。
+			if ok && job.onSuccess != nil {
+				func() {
+					defer func() {
+						if r := safe.Recover("部署成功回调"); r != nil {
+							s.logLevel("部署已完成，但本地记录保存失败（详情见日志）", "warn")
+						}
+					}()
+					job.onSuccess(res)
+				}()
+			}
+		}
+		s.events.publish("deploy-status", payload)
+	}()
+	return true
 }
 
 // deployRequest 是部署请求体（字段与 Electron 版 runDeploy 的 params 对齐）。
@@ -270,16 +402,6 @@ func (s *Server) handleDeployRun(w http.ResponseWriter, r *http.Request) {
 	build := artifacts.Build
 	kernelVersion := artifacts.Version
 
-	// 同一时刻只允许一个部署
-	s.deploy.mu.Lock()
-	if s.deploy.running {
-		s.deploy.mu.Unlock()
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "已有部署正在进行，请等待完成"})
-		return
-	}
-	s.deploy.running = true
-	s.deploy.mu.Unlock()
-
 	mode := req.Mode
 	if mode == "" || mode == "update" {
 		mode = "auto"
@@ -344,80 +466,17 @@ func (s *Server) handleDeployRun(w http.ResponseWriter, r *http.Request) {
 	opt.ClaimWrites = s.claimDailyWrite
 
 	// 异步执行：接口立即返回，进度走 SSE
-	go func() {
-		defer func() {
-			s.deploy.mu.Lock()
-			s.deploy.running = false
-			s.deploy.mu.Unlock()
-		}()
-
-		// ⚠️ **panic 兜底**：部署跑在后台 goroutine 里，
-		// panic 会让**整个进程**退出（托盘 + 服务 + 日志一起消失），
-		// 而 panic 信息在托盘模式的 stderr 里用户看不见。
-		//
-		// 接住 → 记日志（含堆栈）→ 报给界面，进程继续跑。
-		defer func() {
-			if r := safe.Recover("部署任务"); r != nil {
-				s.logLevel("部署过程发生内部错误，详情已记入日志（服务继续运行）", "err")
-				s.events.publish("deploy-status", map[string]any{
-					"ok":    false,
-					"error": "部署过程发生内部错误，详情已记入日志",
-				})
-			}
-		}()
-
-		res, runErr := deploy.New(opt).Run(context.Background())
-
-		ok := runErr == nil && (res == nil || res.Success)
-		payload := map[string]any{"ok": ok}
-		if runErr != nil {
-			payload["error"] = runErr.Error()
-			s.logLevel("部署失败："+runErr.Error(), "err")
-		} else {
-			payload["result"] = res
-			// 留档最近一次部署：运行状态卡片不用调 Token 也能显示它
-			s.saveSnapshot(&DeploySnapshot{
-				KVNamespaceID:       kvID,
-				KVTitle:             freshKvTitle,
-				ControlProject:      res.Control.Name,
-				ControlSubdomain:    res.Control.Subdomain,
-				DataProject:         res.Data.Name,
-				DataSubdomain:       res.Data.Subdomain,
-				KernelVersion:       kernelVersion,
-				Build:               build,
-				At:                  time.Now().UTC().Format("2006-01-02T15:04:05.000Z"),
-				AccountID:           profile.AccountID,
-				AccountName:         profile.AccountName,
-				DataPlaneMode:       res.DataPlaneMode,
-				DataHost:            res.DataHost,
-				ControlCustomDomain: res.ControlCustomDomain,
-				Phase:               res.Phase,
-			})
-			for _, warn := range res.Warnings {
-				s.logLevel("⚠ "+warn, "warn")
-			}
-			if res.Skipped {
-				s.logLevel("线上已是最新版本，跳过部署", "ok")
-			} else {
-				s.logLevel("部署完成", "ok")
-			}
-
-			// ⚠️ 必须把面板凭据完整打印出来
-			//
-			// 早期 Go 版**完全没有这段汇总**，导致：
-			//   - 部署成功后界面看不到面板密码 / 路径
-			//   - 云端环境变量是加密的，用户也读不到
-			//   - 结果：面板进不去（密码丢了就彻底没了）
-			//
-			// Electron 版一直有这段汇总，Go 版漏了。
-			// 注意：**只在面板密码不是从清单沿用来的全新值时**才值得强调，
-			// 但无论新旧都要显示 —— 用户可能忘了。
-			if !res.Skipped {
-				s.logSummary(res)
-			}
-		}
-		s.events.publish("deploy-status", payload)
-	}()
+	if !s.startDeployJob(deployJob{
+		profile:       profile,
+		kvID:          kvID,
+		kvTitle:       freshKvTitle,
+		opt:           opt,
+		build:         build,
+		kernelVersion: kernelVersion,
+	}) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "已有部署正在进行，请等待完成"})
+		return
+	}
 
 	resp := map[string]any{
 		"started": true,
@@ -429,6 +488,211 @@ func (s *Server) handleDeployRun(w http.ResponseWriter, r *http.Request) {
 		resp["kvTitle"] = freshKvTitle
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// panelPasswordRequest 是「修改已部署面板密码」的请求体。
+type panelPasswordRequest struct {
+	PanelPassword string `json:"panelPassword"`
+	// KVNamespaceID 留空时用当前账户里保存的 KV。
+	KVNamespaceID string `json:"kvNamespaceId"`
+}
+
+// handlePanelPassword 修改**已部署**实例的面板登录密码。
+//
+// ## 为什么必须重新部署
+//
+// 面板密码存在控制面 Pages 的加密环境变量 PANEL_PASSWORD 里；Worker 冷启动时
+// 由它派生 KV 里的 ADMIN_PW_HASH。只改 KV 里的哈希没有用 —— 下一次冷启动会被
+// 环境变量重新覆盖。所以这里与 CLI 的 menuChangePassword 同语义：带上新密码
+// 跑一次更新部署，由部署器重新 PATCH 控制面环境变量并等待新版本上线。
+//
+// ## 为什么不直接复用 /api/deploy/run
+//
+//  1. 那条路径的选项来自部署页，缺省会把 enableTrojan / enableXhttp 重置为
+//     true；改密码不应该顺手打开用户关掉的入站开关。
+//  2. 它没有「必须已有实例」的闸门：空账号点「修改密码」会新建 KV 并部署出
+//     一个全新实例。
+//  3. Workers 数据面的域名在凭据页不可见，必须从部署清单里取。
+func (s *Server) handlePanelPassword(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "仅支持 POST"})
+		return
+	}
+
+	var req panelPasswordRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请求体不是合法 JSON"})
+		return
+	}
+	pw := strings.TrimSpace(req.PanelPassword)
+	if pw == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请输入新的面板密码"})
+		return
+	}
+
+	profile, err := s.store.Active()
+	if err != nil || profile == nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "尚未保存 Cloudflare 凭据"})
+		return
+	}
+	if strings.TrimSpace(profile.CfToken) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少 API Token，请先在「账户配置」里填写"})
+		return
+	}
+	if strings.TrimSpace(profile.AccountID) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "缺少账号 ID，请先点「自动检测账号」"})
+		return
+	}
+
+	// 只允许改「已经部署过」的实例：这里**不使用** resolveDeployKv，
+	// 因为它对 fresh 模式会新建 KV，而改密码绝不能产生新资源。
+	kvID := resolveKVNamespaceID(req.KVNamespaceID, profile.KVNamespaceID)
+	if kvID == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "请先选择已部署实例所在的 KV 命名空间"})
+		return
+	}
+
+	// 部署是串行的：先挡住并发，避免白等一次清单 / 内核读取。
+	s.deploy.mu.Lock()
+	running := s.deploy.running
+	s.deploy.mu.Unlock()
+	if running {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "已有部署正在进行，请等待完成后再修改密码"})
+		return
+	}
+
+	client := s.newCFClient(profile.CfToken)
+	metaCtx, cancelMeta := context.WithTimeout(r.Context(), 25*time.Second)
+	raw, ok := client.GetKVValue(metaCtx, profile.AccountID, kvID, deploy.ManifestKey)
+	cancelMeta()
+	if !ok || strings.TrimSpace(raw) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "这个 KV 里没有 CFPilot 部署记录，请先在「部署」页创建实例",
+		})
+		return
+	}
+	var m deploy.Manifest
+	if err := json.Unmarshal([]byte(raw), &m); err != nil || strings.TrimSpace(m.ControlProject) == "" {
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "部署清单格式损坏，请先在「部署」页重新部署一次",
+		})
+		return
+	}
+
+	// 改密码不能顺手改功能开关：CONFIG 里用户显式保存过的值优先。
+	// 读不到（老实例没有这两个字段）就沿用部署默认值，与 CLI 一致。
+	trojan, xhttp := true, true
+	cfgCtx, cancelCfg := context.WithTimeout(r.Context(), 20*time.Second)
+	if cfgRaw, has := client.GetKVValue(cfgCtx, profile.AccountID, kvID, deploy.ConfigKey); has && strings.TrimSpace(cfgRaw) != "" {
+		var cfg struct {
+			EnableTrojan *bool `json:"enableTrojan"`
+			EnableXHTTP  *bool `json:"enableXhttp"`
+		}
+		if json.Unmarshal([]byte(cfgRaw), &cfg) == nil {
+			if cfg.EnableTrojan != nil {
+				trojan = *cfg.EnableTrojan
+			}
+			if cfg.EnableXHTTP != nil {
+				xhttp = *cfg.EnableXHTTP
+			}
+		}
+	}
+	cancelCfg()
+
+	loadCtx, cancelLoad := context.WithTimeout(context.Background(), 90*time.Second)
+	artifacts, err := s.loadKernelArtifacts(loadCtx)
+	cancelLoad()
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
+		return
+	}
+
+	opt := s.panelPasswordDeployOptions(profile, kvID, &m, pw, trojan, xhttp, artifacts)
+	if strings.EqualFold(m.DataPlaneMode, "workers") && strings.TrimSpace(opt.DataHost) == "" {
+		// Workers 形态在 Run 里要求域名非空；凭据页没有这个输入框，只能取自清单。
+		writeJSON(w, http.StatusBadRequest, map[string]any{
+			"error": "部署清单缺少 Workers 数据面域名，请先在「部署」页更新一次",
+		})
+		return
+	}
+
+	if !s.startDeployJob(deployJob{
+		profile:       profile,
+		kvID:          kvID,
+		opt:           opt,
+		build:         artifacts.Build,
+		kernelVersion: artifacts.Version,
+		purpose:       "panel-password",
+		onSuccess: func(res *deploy.Result) {
+			if res == nil || res.PanelPassword == "" {
+				return
+			}
+			// 只在「改的就是当前账户正在看的 KV」时记账。
+			// 多账户 / 多实例下，把 A 实例的密码写进 B 账户的 profile
+			// 会让后续面板登录拿错密码。
+			if strings.TrimSpace(profile.KVNamespaceID) != kvID {
+				return
+			}
+			if _, e := s.store.Update(profile.ID, store.Patch{PanelPassword: &res.PanelPassword}); e != nil {
+				s.logLevel("面板密码已更新，但本机记录保存失败："+e.Error(), "warn")
+			}
+		},
+	}) {
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "已有部署正在进行，请等待完成后再修改密码"})
+		return
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"started": true,
+		"note":    "正在执行更新部署以应用新面板密码，进度会通过 SSE 实时推送",
+	})
+}
+
+// panelPasswordDeployOptions 组装「改面板密码」用的部署参数。
+//
+// 单独成函数是为了让测试能直接断言几条不能漂移的规则：
+//   - Mode=update 且 SkipSameVersion=false：版本没变也必须重新 PATCH 环境变量；
+//   - KeepCredentials=true：UUID / WS 路径 / 面板路径保持不变，客户端订阅不用改；
+//   - EnableTrojan / EnableXHTTP 沿用 CONFIG，改密码不能顺手打开用户关掉的入站；
+//   - Workers 数据面域名取自清单（凭据页没有这个输入框）。
+func (s *Server) panelPasswordDeployOptions(
+	profile *store.Profile,
+	kvID string,
+	m *deploy.Manifest,
+	pw string,
+	trojan, xhttp bool,
+	a *kernel.Artifacts,
+) deploy.Options {
+	opt := deploy.DefaultOptions()
+	opt.Token = profile.CfToken
+	opt.AccountID = profile.AccountID
+	opt.KVNamespaceID = kvID
+	opt.ControlScript = a.Control
+	opt.DataScript = a.Data
+	opt.APIBase = s.cfBase
+	// update = 有清单就原地更新；与 CLI 改密码时传的 mode 一致。
+	opt.Mode = "update"
+	opt.KeepCredentials = true
+	opt.SkipSameVersion = false
+	opt.ControlProject = m.ControlProject
+	opt.DataProject = m.DataProject
+	opt.PanelPassword = pw
+	opt.EnableTrojan = trojan
+	opt.EnableXHTTP = xhttp
+	opt.LocalBuild = a.Build
+	opt.LocalKernelVersion = a.Version
+	opt.Log = s.logf
+	opt.ClaimWrites = s.claimDailyWrite
+
+	if strings.EqualFold(m.DataPlaneMode, "workers") {
+		opt.DataPlaneMode = "workers"
+		opt.DataHost = m.DataCustomDomain
+	} else {
+		// 显式 pages：老清单没有 dataPlaneMode 时也按 Pages 处理；
+		// 域名留空，Run 会沿用项目已绑定的自定义域名。
+		opt.DataPlaneMode = "pages"
+	}
+	return opt
 }
 
 // loadKernelArtifacts 读取「应该用于部署」的内核产物（control.js / dataplane.js）。

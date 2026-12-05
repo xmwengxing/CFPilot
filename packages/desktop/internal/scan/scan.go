@@ -340,6 +340,50 @@ func (o Options) withDefaults() Options {
 }
 
 // Run 执行三阶扫描。
+// formatColoDistribution 汇总可用节点实际落到的机房，按数量从多到少取前 top 个。
+//
+// 0 命中时只报「都不在所选机房」帮助有限：用户不知道是候选根本没到亚洲，
+// 还是到了邻近机房（例如选 SIN 全落 HKG）。带上分布可以直接判断是加大采样、
+// 换地区，还是所选国家在当前网络下不可达。
+func formatColoDistribution(results []WSResult, top int) string {
+	if len(results) == 0 {
+		return "无"
+	}
+	counts := make(map[string]int, len(results))
+	for _, r := range results {
+		colo := strings.ToUpper(strings.TrimSpace(r.Colo))
+		if colo == "" {
+			colo = "UNK"
+		}
+		counts[colo]++
+	}
+	type coloCount struct {
+		colo  string
+		count int
+	}
+	items := make([]coloCount, 0, len(counts))
+	for colo, count := range counts {
+		items = append(items, coloCount{colo: colo, count: count})
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].count != items[j].count {
+			return items[i].count > items[j].count
+		}
+		return items[i].colo < items[j].colo
+	})
+	if top <= 0 || top > len(items) {
+		top = len(items)
+	}
+	parts := make([]string, 0, top+1)
+	for _, item := range items[:top] {
+		parts = append(parts, fmt.Sprintf("%s %d", item.colo, item.count))
+	}
+	if len(items) > top {
+		parts = append(parts, fmt.Sprintf("等 %d 个机房", len(items)))
+	}
+	return strings.Join(parts, "、")
+}
+
 func Run(ctx context.Context, raw Options) (*Summary, error) {
 	opt := raw.withDefaults()
 
@@ -796,11 +840,12 @@ func Run(ctx context.Context, raw Options) (*Summary, error) {
 			// 法兰克福（FRA）—— 用户以为筛选没生效，实际是放宽逻辑偷偷
 			// 换了地区。现在明确报错并说清命中数，让它一眼可见。
 			stats["countryFilterNoMatch"] = 1
+			dist := formatColoDistribution(wsOK, 4)
 			report(Progress{Stage: "probe",
-				Message: fmt.Sprintf("所选地区 0 命中（%d 个可用节点均不在所选机房），未放宽为其它地区", len(wsOK))})
+				Message: fmt.Sprintf("所选地区 0 命中（%d 个可用节点，机房分布：%s），未放宽为其它地区", len(wsOK), dist)})
 			return &Summary{Entries: []Entry{}, Stats: stats}, fmt.Errorf(
-				"所选地区本轮 0 命中：%d 个可用节点均落在其它机房，未放宽为其它地区。"+
-					"可加大采样数或换一个地区重试", len(wsOK))
+				"所选地区本轮 0 命中：%d 个可用节点，机房分布：%s；均不在所选机房，未放宽为其它地区。"+
+					"可加大采样数或换一个地区重试", len(wsOK), dist)
 		}
 	}
 

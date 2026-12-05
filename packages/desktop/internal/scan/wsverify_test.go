@@ -276,6 +276,33 @@ func TestProbeWSPingSuccess(t *testing.T) {
 	}
 }
 
+// 数据面回 UNK 时不能覆盖 cf-ray 的有效机房。
+func TestProbeWSPingIgnoresUnknownColo(t *testing.T) {
+	srv := newRawTLSServer(t, func(conn net.Conn) {
+		r := bufio.NewReader(conn)
+		if !readRequestHead(r) {
+			return
+		}
+		_, _ = conn.Write([]byte(upgrade101))
+		opcode, payload, ok := readClientFrame(r)
+		if !ok || opcode != 0x01 || string(payload) != "PING" {
+			return
+		}
+		pong, _ := json.Marshal(map[string]any{"pong": true, "colo": "UNK"})
+		_, _ = conn.Write(serverFrame(0x01, pong))
+		time.Sleep(50 * time.Millisecond)
+	})
+	defer srv.stop()
+
+	res := ProbeWSPing(context.Background(), srv.Addr, srv.Port, "test.example.com", 2*time.Second, "/__edge_probe")
+	if !res.OK {
+		t.Fatalf("应通过，实际 error=%q status=%d", res.Error, res.Status)
+	}
+	if res.Colo != "NRT" || res.ProbeColo != "" {
+		t.Fatalf("UNK 不应覆盖 cf-ray，实际 Colo=%q ProbeColo=%q", res.Colo, res.ProbeColo)
+	}
+}
+
 func TestProbeWSPingNoResponse(t *testing.T) {
 	srv := newRawTLSServer(t, func(conn net.Conn) {
 		r := bufio.NewReader(conn)

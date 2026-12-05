@@ -265,9 +265,12 @@ async function resolveCandidatesFromArgs(
   }
 
   const base = {
-    // 选国家时**自动中性采样**：采样发生在阶段一之前、那时还不知道机房，
-    // 若某国家的 IP 集中在低权重网段，候选会被压少 → 可能「扫了几千个还是找不到 HKG/NRT」。
+    // 选国家时**自动中性 + 每网段等额采样**：采样发生在阶段一之前、那时还不知道机房。
+    // 权重表只反映本机网络环境；只做中性仍按网段大小分配，104.16/13 会独占大半
+    // 候选，103.x 小段每段只剩一两个 —— 若目标机房只从这些小段可达，就是「扫了几千
+    // 个还是找不到 HKG/NRT」。等额后每个官方网段都有同样的探测机会。
     neutral: args.flags['neutral-sampling'] !== undefined || countryFlags.length > 0,
+    evenPerCidr: countryFlags.length > 0,
     sample: flagNumber(args, 'sample', 6556),
     cidr: flagList(args, 'cidr'),
     // ⚠️ 不传 seed = 每次随机（默认）。只有用户显式给了 --seed 才固定，

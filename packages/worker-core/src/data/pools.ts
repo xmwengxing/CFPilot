@@ -183,20 +183,57 @@ export const PREFERRED_DOMAINS: readonly string[] = [
 /**
  * 国家 / 地区 → 常见 Cloudflare 机房三字码
  *
- * 只收录华人用户常用落地地区。未列出的机房归入「其他」。
+ * 亚洲国家/地区按 Cloudflare 当前有机房的完整清单收录，保证优选按机房
+ * 国家筛选时不会因为表里缺国家而 0 命中；欧洲/美洲仍以常用落地地区为主。
+ * 未列出的机房归入「其他」。
  */
 export const COUNTRY_COLOS: Record<string, readonly string[]> = {
+  CN: [
+    'ACX', 'AVA', 'CAN', 'CGD', 'CGO', 'CKG', 'CSX', 'CTU', 'CZX', 'DLC', 'FOC', 'FUO', 'HAK',
+    'HGH', 'HYN', 'JXG', 'KHN', 'KMG', 'KWE', 'LHW', 'LYA', 'PKX', 'SHA', 'SJW', 'SZX', 'TAO',
+    'TEN', 'TNA', 'TYN', 'WUH', 'XFN', 'XIY',
+  ],
   HK: ['HKG'],
+  MO: ['MFM'],
   TW: ['TPE', 'KHH'],
-  JP: ['NRT', 'KIX', 'CTS', 'FUK'],
+  JP: ['NRT', 'KIX', 'CTS', 'FUK', 'OKA'],
   KR: ['ICN', 'PUS'],
   SG: ['SIN'],
-  MY: ['KUL'],
-  TH: ['BKK'],
-  VN: ['SGN', 'HAN'],
-  ID: ['CGK', 'DPS'],
-  PH: ['MNL'],
-  IN: ['BOM', 'MAA', 'DEL'],
+  MY: ['KUL', 'JHB', 'KCH'],
+  TH: ['BKK', 'CNX', 'URT'],
+  VN: ['SGN', 'HAN', 'DAD'],
+  ID: ['CGK', 'DPS', 'JOG', 'MLG'],
+  PH: ['MNL', 'CEB', 'CGY', 'CRK'],
+  IN: [
+    'BOM', 'MAA', 'DEL', 'BLR', 'HYD', 'CCU', 'AMD', 'COK', 'PNQ', 'AGR', 'AIP', 'BBI', 'BDQ',
+    'CJB', 'CNN', 'IXC', 'JAI', 'JRG', 'KNU', 'LUH', 'NAG', 'PAT', 'TEZ', 'UDR',
+  ],
+  BD: ['DAC', 'CGP'],
+  LK: ['CMB'],
+  NP: ['KTM'],
+  PK: ['ISB', 'KHI', 'LHE'],
+  BT: ['PBH'],
+  MV: ['MLE'],
+  KH: ['PNH'],
+  LA: ['VTE'],
+  BN: ['BWN'],
+  MN: ['ULN'],
+  KZ: ['ALA', 'AKX', 'NQZ'],
+  KG: ['FRU'],
+  TJ: ['DYU'],
+  AZ: ['GYD', 'LLK'],
+  GE: ['TBS'],
+  AM: ['EVN'],
+  QA: ['DOH'],
+  SA: ['RUH', 'JED', 'DMM'],
+  KW: ['KWI'],
+  BH: ['BAH'],
+  OM: ['MCT'],
+  JO: ['AMM'],
+  LB: ['BEY'],
+  IQ: ['BGW', 'BSR', 'EBL', 'ISU', 'NJF', 'XNH'],
+  IL: ['TLV', 'HFA'],
+  AE: ['DXB'],
   AU: ['SYD', 'MEL', 'BNE', 'PER'],
   NZ: ['AKL'],
   US: ['LAX', 'SJC', 'SEA', 'ORD', 'DFW', 'IAD', 'EWR', 'ATL', 'MIA', 'DEN', 'PHX', 'BOS'],
@@ -213,8 +250,6 @@ export const COUNTRY_COLOS: Record<string, readonly string[]> = {
   PL: ['WAW'],
   RU: ['DME', 'SVO'],
   TR: ['IST'],
-  AE: ['DXB'],
-  IL: ['TLV'],
   ZA: ['JNB'],
   BR: ['GRU', 'GIG'],
   AR: ['EZE'],
@@ -224,7 +259,9 @@ export const COUNTRY_COLOS: Record<string, readonly string[]> = {
 
 /** 国家中英文显示名（面板下拉 / 标签用） */
 export const COUNTRY_NAMES: Record<string, string> = {
+  CN: '中国',
   HK: '香港',
+  MO: '澳门',
   TW: '台湾',
   JP: '日本',
   KR: '韩国',
@@ -235,6 +272,32 @@ export const COUNTRY_NAMES: Record<string, string> = {
   ID: '印尼',
   PH: '菲律宾',
   IN: '印度',
+  BD: '孟加拉国',
+  LK: '斯里兰卡',
+  NP: '尼泊尔',
+  PK: '巴基斯坦',
+  BT: '不丹',
+  MV: '马尔代夫',
+  KH: '柬埔寨',
+  LA: '老挝',
+  BN: '文莱',
+  MN: '蒙古',
+  KZ: '哈萨克斯坦',
+  KG: '吉尔吉斯斯坦',
+  TJ: '塔吉克斯坦',
+  AZ: '阿塞拜疆',
+  GE: '格鲁吉亚',
+  AM: '亚美尼亚',
+  QA: '卡塔尔',
+  SA: '沙特阿拉伯',
+  KW: '科威特',
+  BH: '巴林',
+  OM: '阿曼',
+  JO: '约旦',
+  LB: '黎巴嫩',
+  IQ: '伊拉克',
+  IL: '以色列',
+  AE: '阿联酋',
   AU: '澳大利亚',
   NZ: '新西兰',
   US: '美国',
@@ -251,8 +314,6 @@ export const COUNTRY_NAMES: Record<string, string> = {
   PL: '波兰',
   RU: '俄罗斯',
   TR: '土耳其',
-  AE: '阿联酋',
-  IL: '以色列',
   ZA: '南非',
   BR: '巴西',
   AR: '阿根廷',
@@ -276,9 +337,18 @@ export const COUNTRY_NAMES: Record<string, string> = {
  * 少掉全部引号、冒号与换行，实测省约 0.6KB。
  */
 const COLO_CITY_RAW =
-  'HKG香港,TPE台北,NRT东京,KIX大阪,ICN首尔,SIN新加坡,KUL吉隆坡,BKK曼谷,SGN胡志明市,MNL马尼拉,' +
+  'HKG香港,MFM澳门,TPE台北,KHH高雄,NRT东京,KIX大阪,CTS札幌,FUK福冈,OKA冲绳,ICN首尔,PUS釜山,' +
+  'SIN新加坡,KUL吉隆坡,JHB新山,KCH古晋,BKK曼谷,CNX清迈,URT素叻他尼,SGN胡志明市,HAN河内,DAD岘港,' +
+  'MNL马尼拉,CEB宿务,CRK克拉克,CGK雅加达,DPS巴厘岛,JOG日惹,MLG玛琅,' +
+  'BOM孟买,MAA金奈,DEL德里,BLR班加罗尔,HYD海得拉巴,CCU加尔各答,AMD艾哈迈达巴德,COK科钦,PNQ浦那,' +
+  'DAC达卡,CMB科伦坡,KTM加德满都,ISB伊斯兰堡,KHI卡拉奇,LHE拉合尔,PNH金边,VTE万象,BWN斯里巴加湾,ULN乌兰巴托,' +
+  'ACX兴义,AVA安顺,CAN广州,CGD常德,CGO郑州,CKG重庆,CSX长沙,CTU成都,CZX常州,DLC大连,FOC福州,FUO佛山,' +
+  'HAK澄迈,HGH绍兴,HYN台州,JXG嘉兴,KHN南昌,KMG昆明,KWE贵阳,LHW兰州,LYA洛阳,PKX北京,SHA上海,SJW衡水,' +
+  'SZX深圳,TAO青岛,TEN铜仁,TNA济南,TYN阳泉,WUH武汉,XFN襄阳,XIY宝鸡,' +
+  'DXB迪拜,DOH多哈,RUH利雅得,JED吉达,DMM达曼,KWI科威特城,BAH麦纳麦,MCT马斯喀特,AMM安曼,BEY贝鲁特,' +
+  'BGW巴格达,TLV特拉维夫,HFA海法,TBS第比利斯,EVN埃里温,GYD巴库,ALA阿拉木图,NQZ阿斯塔纳,FRU比什凯克,DYU杜尚别,' +
   'SYD悉尼,MEL墨尔本,LAX洛杉矶,SJC圣何塞,SEA西雅图,ORD芝加哥,IAD华盛顿,EWR纽瓦克,YYZ多伦多,YVR温哥华,' +
-  'LHR伦敦,FRA法兰克福,CDG巴黎,AMS阿姆斯特丹,MAD马德里,ARN斯德哥尔摩,IST伊斯坦布尔,DXB迪拜'
+  'LHR伦敦,FRA法兰克福,CDG巴黎,AMS阿姆斯特丹,MAD马德里,ARN斯德哥尔摩,IST伊斯坦布尔'
 
 /** 机房三字码 → 城市名（模块加载时解析一次） */
 export const COLO_CITIES: Record<string, string> = (() => {

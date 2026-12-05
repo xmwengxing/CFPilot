@@ -23,8 +23,9 @@ func TestCIDRWeightExact(t *testing.T) {
 		{"104.16.0.0/13", 0.9},
 		{"104.24.0.0/14", 0.95},
 		{"172.64.0.0/13", 0.55},
+		// 复测仍有少量可用的网段给低权重，不能压到 0
+		{"173.245.48.0/20", 0.05},
 		// 实测 0/12 的网段必须权重 0（完全不采样）
-		{"173.245.48.0/20", 0},
 		{"103.22.200.0/22", 0},
 		{"108.162.192.0/18", 0},
 		{"198.41.128.0/17", 0},
@@ -59,8 +60,8 @@ func TestCIDRWeightLongestPrefix(t *testing.T) {
 	if got := CIDRWeight("198.41.130.0/24"); got != 0 {
 		t.Errorf("198.41.130.0/24 应继承 198.41.128.0/17 的 0（绝不能漏采），实际 %v", got)
 	}
-	if got := CIDRWeight("173.245.50.0/24"); got != 0 {
-		t.Errorf("173.245.50.0/24 应继承 173.245.48.0/20 的 0，实际 %v", got)
+	if got := CIDRWeight("173.245.50.0/24"); got != 0.05 {
+		t.Errorf("173.245.50.0/24 应继承 173.245.48.0/20 的 0.05，实际 %v", got)
 	}
 
 	// 精确命中必须用表里的值
@@ -104,7 +105,6 @@ func TestSampleExcludesZeroWeight(t *testing.T) {
 	ips := SampleCandidates(SampleOptions{Count: 500})
 
 	zeroNets := []string{
-		"173.245.48.0/20",
 		"103.22.200.0/22",
 		"108.162.192.0/18",
 		"197.234.240.0/22",
@@ -121,6 +121,29 @@ func TestSampleExcludesZeroWeight(t *testing.T) {
 			if n.Contains(parsed) {
 				t.Errorf("采到了权重 0 网段的 IP：%s（属于 %s）", ip, c)
 			}
+		}
+	}
+}
+
+// 按机房国家筛选时，每个 CIDR 应拿到相同预算，权重 0 的段也参与。
+func TestSampleSpreadEqualPerCIDR(t *testing.T) {
+	cidrs := []string{"104.16.0.0/13", "103.21.244.0/22", "103.22.200.0/22"}
+	ips := SampleCandidates(SampleOptions{CIDRs: cidrs, Count: 300, Seed: 9, Spread: true, Family: "v4"})
+	if len(ips) != 300 {
+		t.Fatalf("Count=300 时应采到 300 个，实际 %d", len(ips))
+	}
+	counts := map[string]int{}
+	for _, ip := range ips {
+		for _, c := range cidrs {
+			_, n, err := net.ParseCIDR(c)
+			if err == nil && n.Contains(net.ParseIP(ip)) {
+				counts[c]++
+			}
+		}
+	}
+	for _, c := range cidrs {
+		if counts[c] != 100 {
+			t.Errorf("%s 应拿到 100 个候选，实际 %d", c, counts[c])
 		}
 	}
 }

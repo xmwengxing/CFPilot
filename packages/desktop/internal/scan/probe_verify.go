@@ -184,7 +184,12 @@ func ProbeWSPing(ctx context.Context, ip string, port int, host string, timeout 
 					Colo string `json:"colo"`
 				}
 				if json.Unmarshal([]byte(received), &parsed) == nil && parsed.Pong {
-					probeColo := strings.ToUpper(parsed.Colo)
+					probeColo := strings.ToUpper(strings.TrimSpace(parsed.Colo))
+					// 旧数据面没有真实机房时会回 "UNK"。那是「不知道」，不是
+					// 一个叫 UNK 的机房；不能让它覆盖 cf-ray 已经给出的有效值。
+					if probeColo == "UNK" {
+						probeColo = ""
+					}
 					outColo := colo
 					if probeColo != "" {
 						outColo = probeColo // PONG 里的 colo 比 cf-ray 更可靠

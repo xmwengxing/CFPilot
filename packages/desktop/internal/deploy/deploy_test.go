@@ -1324,6 +1324,95 @@ func TestUpdateKeepsCredentials(t *testing.T) {
 	}
 }
 
+// 改面板密码：即使版本没变，也必须重新写控制面环境变量。
+//
+// 密码只存在 Pages 的加密环境变量 PANEL_PASSWORD 里，KV 里的 ADMIN_PW_HASH
+// 由 Worker 冷启动时派生。SkipSameVersion 一旦生效，PATCH 不会发生，
+// 界面却会显示「已更新」，用户下次登录仍然只有旧密码。
+func TestUpdateAppliesNewPanelPassword(t *testing.T) {
+	f := newFakeCF()
+	f.kvSeed[ManifestKey] = `{
+		"v": 1,
+		"controlProject": "mycontrol",
+		"dataProject": "mydata",
+		"controlSubdomain": "mycontrol.pages.dev",
+		"dataSubdomain": "mydata.pages.dev",
+		"build": "old-build",
+		"at": "2026-10-20T00:00:00.000Z",
+		"credentials": {"uuid":"KEEP-UUID","wsPath":"/keep-ws","panelPath":"keep-panel","panelPassword":"KEEP-PW","trojanPassword":"KEEP-TP"}
+	}`
+	f.kvSeed[ConfigKey] = `{"uuid":"KEEP-UUID","wsPath":"/keep-ws","panelPassword":"KEEP-PW","enableTrojan":false,"enableXhttp":true}`
+
+	d, _ := newTestDeployer(t, f, func(o *Options) {
+		o.Mode = "update"
+		o.KeepCredentials = true
+		// 故意与清单同版本：改密码可能不伴随内核升级。
+		o.SkipSameVersion = false
+		o.PanelPassword = "NEW-PW-123"
+		o.LocalBuild = "old-build"
+		o.EnableTrojan = false
+		o.EnableXHTTP = true
+		o.WaitTimeout = 2 * time.Second
+		o.WaitInterval = 10 * time.Millisecond
+	})
+
+	res, err := d.Run(context.Background())
+	if err != nil {
+		t.Fatalf("部署失败：%v", err)
+	}
+	if !res.Success {
+		t.Fatalf("部署应成功，实际 phase=%q warnings=%v", res.Phase, res.Warnings)
+	}
+	if res.PanelPassword != "NEW-PW-123" {
+		t.Errorf("生效密码应为新值，实际 %q", res.PanelPassword)
+	}
+	if len(f.deployOrder) != 2 {
+		t.Fatalf("即使同版本也应重新部署两个项目，实际 %v", f.deployOrder)
+	}
+
+	// 控制面 PATCH 必须带新密码，且类型仍是加密变量。
+	found := false
+	for _, body := range f.patchBodies {
+		dc, _ := body["deployment_configs"].(map[string]any)
+		prod, _ := dc["production"].(map[string]any)
+		env, _ := prod["env_vars"].(map[string]any)
+		pv, has := env["PANEL_PASSWORD"].(map[string]any)
+		if !has {
+			continue
+		}
+		found = true
+		if pv["value"] != "NEW-PW-123" {
+			t.Errorf("PANEL_PASSWORD 应为新密码，实际 %v", pv["value"])
+		}
+		if pv["type"] != "secret_text" {
+			t.Errorf("PANEL_PASSWORD 必须保持 secret_text，实际 %v", pv["type"])
+		}
+	}
+	if !found {
+		t.Fatal("控制面 PATCH 没有写入 PANEL_PASSWORD")
+	}
+
+	// 清单与 CONFIG 必须同步：否则下一次更新部署会拿旧密码覆盖回去。
+	var m Manifest
+	if err := json.Unmarshal([]byte(f.kvWrites[ManifestKey]), &m); err != nil {
+		t.Fatalf("清单不是合法 JSON：%v", err)
+	}
+	if m.Credentials.PanelPassword != "NEW-PW-123" {
+		t.Errorf("清单里的面板密码应为新值，实际 %q", m.Credentials.PanelPassword)
+	}
+	if m.Credentials.UUID != "KEEP-UUID" {
+		t.Errorf("改密码不应更换 UUID，实际 %q", m.Credentials.UUID)
+	}
+	var cfg map[string]any
+	_ = json.Unmarshal([]byte(f.kvWrites[ConfigKey]), &cfg)
+	if cfg["uuid"] != "KEEP-UUID" {
+		t.Errorf("CONFIG 里的 uuid 应为沿用值，实际 %v", cfg["uuid"])
+	}
+	if cfg["enableTrojan"] != false {
+		t.Errorf("改密码不应打开用户关掉的 Trojan，实际 %v", cfg["enableTrojan"])
+	}
+}
+
 // 参数校验。
 func TestValidate(t *testing.T) {
 	cases := []struct {

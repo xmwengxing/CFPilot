@@ -83,6 +83,13 @@ interface CFPilotDeployStatus {
   ok?: boolean
   /** 部署失败原因（ok=false 时） */
   error?: string
+  /**
+   * 本次后台任务的用途。
+   *
+   * `panel-password` 表示这是一次「修改已部署面板密码」触发的更新部署，
+   * 界面据此把通用的「部署成功 / 失败」换成密码修改的文案。
+   */
+  purpose?: 'panel-password'
   hasDeploy?: boolean
   /** 结论：none 未部署 / outdated 可更新 / latest 已是最新 / blocked 前置条件不满足 */
   state?: 'none' | 'outdated' | 'latest' | 'blocked'
@@ -374,6 +381,17 @@ interface Window {
       uuid?: string
       wsPath?: string
     }>
+  /**
+   * 修改**已部署**实例的面板登录密码。
+   *
+   * 密码存在控制面 Pages 的加密环境变量里，KV 里的哈希由它派生，所以后端
+   * 会执行一次更新部署（通常 1–3 分钟，占用一次部署次数）。接口只表示
+   * 「已受理」，最终成败走 `onDeployStatus`，事件带 `purpose: 'panel-password'`。
+   */
+  changePanelPassword(
+    panelPassword: string,
+    kvNamespaceId?: string
+  ): Promise<{ started: boolean; note?: string }>
   /**
    * 检查线上部署状态。
    *

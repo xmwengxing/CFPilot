@@ -52,7 +52,11 @@ describe('normalizeCountryFilter 展开分组', () => {
     const out = normalizeCountryFilter(['ASIA'])
     // 东亚 / 东南亚 / 南亚 / 西亚
     expect(out).toEqual(
-      expect.arrayContaining(['HK', 'TW', 'JP', 'KR', 'SG', 'MY', 'TH', 'VN', 'ID', 'PH', 'IN', 'AE', 'IL'])
+      expect.arrayContaining([
+        'CN', 'HK', 'MO', 'TW', 'JP', 'KR', 'SG', 'MY', 'TH', 'VN', 'ID', 'PH', 'IN',
+        'BD', 'LK', 'NP', 'PK', 'BT', 'MV', 'KH', 'LA', 'BN', 'MN', 'KZ', 'KG', 'TJ',
+        'AZ', 'GE', 'AM', 'QA', 'SA', 'KW', 'BH', 'OM', 'JO', 'LB', 'IQ', 'IL', 'AE',
+      ])
     )
     expect(out).toHaveLength(asia.length)
   })
@@ -95,6 +99,21 @@ describe('normalizeCountryFilter 展开分组', () => {
     expect(normalizeCountryFilter(['ASIA', 'SIN', 'SG'])).toEqual(normalizeCountryFilter(['ASIA']))
     // 未知三字码仍被丢弃，不能因为长度像机房码就放过
     expect(normalizeCountryFilter(['ZZZ'])).toEqual([])
+  })
+
+  it('亚洲当前机房能映射到国家（避免按国家筛选 0 命中）', () => {
+    const cases: Record<string, string> = {
+      CAN: 'CN', PKX: 'CN', SZX: 'CN', MFM: 'MO', OKA: 'JP', BLR: 'IN', HYD: 'IN',
+      DAC: 'BD', CMB: 'LK', KTM: 'NP', ISB: 'PK', PNH: 'KH', VTE: 'LA', ULN: 'MN',
+      ALA: 'KZ', DOH: 'QA', RUH: 'SA', BGW: 'IQ', HFA: 'IL',
+    }
+    for (const [colo, country] of Object.entries(cases)) {
+      expect(countryOfColo(colo)).toBe(country)
+    }
+  })
+
+  it('印第安纳波利斯（IND）不能被当作印度机房', () => {
+    expect(countryOfColo('IND')).not.toBe('IN')
   })
 
   it('展开出的国家都有机房码，且机房码能映射回该国家', () => {

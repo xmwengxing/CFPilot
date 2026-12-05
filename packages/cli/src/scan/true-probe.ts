@@ -346,21 +346,29 @@ export function probeWs101(
     })
 
     socket.on('data', (chunk: Buffer) => {
-      received += chunk.toString('utf8')
-      const lineEnd = received.indexOf('\r\n')
-      const statusLine = lineEnd >= 0 ? received.slice(0, lineEnd) : received
-      const statusMatch = /^HTTP\/1\.[01]\s+(\d{3})/.exec(statusLine)
-      if (statusMatch) {
-        const status = Number(statusMatch[1])
-        if (status === 101) {
-          finish({ ok: true, colo: extractColo(received), status })
-        } else {
-          finish({ ok: false, colo: extractColo(received), status, error: `HTTP ${status}` })
+      received += chunk.toString('latin1')
+      // 必须等响应头收全再结束：TLS 分片很常见，101 状态行和 cf-ray
+      // 可能落在两个 data 事件里。只在状态行就 finish 会让 colo 恒为空，
+      // 按机房国家筛选随即 0 命中。
+      const lineEnd = received.indexOf('\r\n\r\n')
+      if (lineEnd < 0) {
+        if (received.length > 8192) {
+          finish({ ok: false, colo: '', status: 0, error: '响应头异常' })
         }
         return
       }
-      if (received.length > 4096) {
+      const head = received.slice(0, lineEnd)
+      const statusMatch = /^HTTP\/1\.[01]\s+(\d{3})/.exec(head)
+      if (!statusMatch) {
         finish({ ok: false, colo: '', status: 0, error: '响应异常' })
+        return
+      }
+      const status = Number(statusMatch[1])
+      const colo = extractColo(head)
+      if (status === 101) {
+        finish({ ok: true, colo, status })
+      } else {
+        finish({ ok: false, colo, status, error: `HTTP ${status}` })
       }
     })
   })
@@ -486,6 +494,7 @@ export function probeWsPing(
     // 否则 Buffer.alloc(0) 推断出的 Buffer<ArrayBuffer> 与后续赋值不兼容
     let buf: Buffer = Buffer.alloc(0)
     let receivedText = ''
+    let headColo = ''
 
     const finish = (result: Omit<WsProbeResult, 'latencyMs'>): void => {
       if (settled) return
@@ -568,6 +577,7 @@ export function probeWsPing(
         const statusMatch = /^HTTP\/1\.[01]\s+(\d{3})/.exec(statusLine)
         const status = statusMatch ? Number(statusMatch[1]) : 0
         const colo = extractColo(head)
+        headColo = colo
         buf = buf.subarray(lineEnd + 4)
 
         if (status !== 101) {
@@ -607,12 +617,15 @@ export function probeWsPing(
           try {
             const parsed = JSON.parse(receivedText) as { pong?: unknown; colo?: unknown }
             if (parsed.pong === true) {
+              const raw = typeof parsed.colo === 'string' ? parsed.colo.trim().toUpperCase() : ''
+              // 旧数据面没有真实机房时回 UNK：那是「不知道」，不能覆盖 cf-ray。
+              const probeColo = raw === 'UNK' ? '' : raw
               finish({
                 ok: true,
-                colo: typeof parsed.colo === 'string' ? parsed.colo.toUpperCase() : '',
+                colo: probeColo || headColo,
                 status: 101,
                 pongVerified: true,
-                probeColo: typeof parsed.colo === 'string' ? parsed.colo.toUpperCase() : undefined,
+                probeColo: probeColo || undefined,
               })
               return
             }

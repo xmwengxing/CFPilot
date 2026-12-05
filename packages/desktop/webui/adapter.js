@@ -422,6 +422,17 @@
       })
     },
 
+    // 修改已部署实例的面板登录密码。
+    //
+    // 云端密码在 Pages 加密环境变量里，后端会跑一次更新部署；这里只返回
+    // { started:true }。失败（含「已有部署在跑」）由 post() 抛异常，界面 catch。
+    changePanelPassword: function (panelPassword, kvNamespaceId) {
+      return post('/api/panel/password', {
+        panelPassword: String(panelPassword == null ? '' : panelPassword),
+        kvNamespaceId: String(kvNamespaceId == null ? '' : kvNamespaceId),
+      })
+    },
+
     // 面板请求代理：回填 / 面板登录访问控制面域名时用。
     // 留空 = 自动（环境变量 → 系统代理 → 直连），由后端解析并回报 effective。
     getPanelProxy: function () {

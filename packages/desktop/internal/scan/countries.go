@@ -81,11 +81,12 @@ var countryColos = map[string][]string{
 // 分组存国家码，机房码由 countryColos 展开，避免两处各写一份机房表。
 //
 // 亚洲组按地理口径取「亚洲国家」（东亚 / 东南亚 / 南亚 / 中亚 / 西亚），
-// 包括中国大陆与港澳台，以及 Cloudflare 当前有机房的所有亚洲国家。
+// 包括港澳台，以及 Cloudflare 当前有机房的所有亚洲国家。
+// 不含中国大陆：本工具用于跨境访问，国内机房网络不能作为优选目标。
 // 不含大洋洲（AU / NZ），也不含横跨欧亚、机房在欧洲一侧的 TR / RU。
 var regionGroups = map[string][]string{
 	"ASIA": {
-		"CN", "HK", "MO", "TW", "JP", "KR", "SG", "MY", "TH", "VN", "ID", "PH", "IN",
+		"HK", "MO", "TW", "JP", "KR", "SG", "MY", "TH", "VN", "ID", "PH", "IN",
 		"BD", "LK", "NP", "PK", "BT", "MV", "KH", "LA", "BN", "MN", "KZ", "KG", "TJ",
 		"AZ", "GE", "AM", "QA", "SA", "KW", "BH", "OM", "JO", "LB", "IQ", "IL", "AE",
 	},

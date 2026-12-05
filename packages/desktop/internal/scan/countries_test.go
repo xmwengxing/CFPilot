@@ -104,14 +104,14 @@ func TestRegionGroupColos(t *testing.T) {
 	}
 	for _, want := range []string{
 		"HKG", "NRT", "SIN", "BOM", "DXB", "TLV",
-		"CAN", "PKX", "MFM", "OKA", "BLR", "DAC", "CMB", "DOH", "RUH", "BGW",
+		"MFM", "OKA", "BLR", "DAC", "CMB", "DOH", "RUH", "BGW",
 	} {
 		if !found[want] {
 			t.Errorf("亚洲组应包含机房 %s", want)
 		}
 	}
-	// 大洋洲与横跨欧亚的 TR / RU 不属于亚洲组
-	for _, notAsia := range []string{"SYD", "AKL", "IST", "DME", "LAX"} {
+	// 中国大陆、大洋洲与横跨欧亚的 TR / RU 不属于亚洲组
+	for _, notAsia := range []string{"CAN", "PKX", "SZX", "SYD", "AKL", "IST", "DME", "LAX"} {
 		if found[notAsia] {
 			t.Errorf("亚洲组不应包含 %s", notAsia)
 		}

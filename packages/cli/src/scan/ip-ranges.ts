@@ -347,14 +347,6 @@ export const BUILTIN_IPV6_CIDRS: string[] = [
 export interface IpRangeOptions {
   /** 中性采样：忽略权重，按网段大小等比采样（只保留权重 0 的不可达段） */
   neutral?: boolean
-  /**
-   * 每个网段等额采样：忽略权重表与网段大小，连权重 0 的段也纳入。
-   *
-   * 用于按机房国家筛选。静态权重只反映本机网络环境，不能代表其它省份 /
-   * 运营商；按大小分配还会让 104.16/13 这类大段挤掉 103.x 小段，而小段
-   * 可能正好对应用户要的机房。中性采样仍按大小分配，解决不了这个问题。
-   */
-  evenPerCidr?: boolean
   /** 采样上限（0 = 不限） */
   sample?: number
   /** 随机种子，保证同一台机器上结果可复现 */
@@ -623,8 +615,8 @@ function splitByWeight(cidr: ParsedCidr, weightFn: (c: string) => number = cidrW
  */
 /// 把单个网段的 `count` 个随机样本追加到 `out`。
 ///
-/// 加权与等额两条分配路径共用同一套取样逻辑，避免「等额模式」另写一份
-/// 后把跳过 .0/.255、逐桶抖动这些细节漏掉。
+/// 所有采样路径共用同一套取样逻辑，避免各自另写一份后把跳过 .0/.255、
+/// 逐桶抖动这些细节漏掉。
 function appendCidrSamples(cidr: ParsedCidr, count: number, out: string[], random: () => number): void {
   if (count <= 0) return
   if (count >= Number(cidr.size)) {
@@ -654,7 +646,6 @@ function appendCidrSamples(cidr: ParsedCidr, count: number, out: string[], rando
 
 export function expandCidrs(cidrs: string[], options: IpRangeOptions = {}): string[] {
   const neutral = options.neutral === true
-  const evenPerCidr = options.evenPerCidr === true
   let sample = options.sample ?? 20000
   const random = makeRandom(options.seed ?? 0x5eed)
   const parsedRaw = cidrs.map(parseCidr).filter((c): c is ParsedCidr => c !== null)
@@ -686,36 +677,14 @@ export function expandCidrs(cidrs: string[], options: IpRangeOptions = {}): stri
   for (const family of [4, 6] as const) {
     const group = parsed.filter((c) => c.family === family)
     if (group.length === 0) continue
-    // 等额模式下 v4 连权重 0 的段也要采（静态表只代表本机网络，可能已过期）；
-    // v6 仍只保留活跃前缀，否则一半预算会烧在永远超时的公布 /32 上。
-    const members = evenPerCidr && family === 6 ? group.filter((c) => weightFn(c.cidr) > 0) : group
-    if (members.length === 0) continue
     // 混合两族时各拿一半预算，保证总数≈sample；单族时拿全量
     // 注意：必须先算布尔值再走三元——`sample / bool ? a : b` 会因 / 优先级高于 ?: 而恒为真
     //
     // ⚠️ 判「有没有另一族」必须看**权重非 0 的**条目：
     // IPv6 权重表默认 0，公布段里的死 /48 会留在 parsed 里，
     // 若按「存在即算」，v4 的预算会被一堆产不出候选的死段白白分走一半。
-    const otherFamilyUsable = parsed.some((c) => {
-      if (c.family === family) return false
-      return evenPerCidr && c.family === 4 ? true : weightFn(c.cidr) > 0
-    })
+    const otherFamilyUsable = parsed.some((c) => c.family !== family && weightFn(c.cidr) > 0)
     const familyBudget = Math.max(1, Math.round(otherFamilyUsable ? sample / 2 : sample))
-
-    // 等额模式：每个 CIDR 拿相同预算。
-    //
-    // 不能沿用「size × weight」：用户选了机房国家后，采样发生在知道机房之前，
-    // 而权重表是按本机网络调的。104.16/13 会独占几百个候选，103.x 小段只剩
-    // 1~2 个；如果用户要的机房只从这些小段可达，就会「扫了几千个还是 0 命中」。
-    if (evenPerCidr) {
-      const base = Math.floor(familyBudget / members.length)
-      const extra = familyBudget % members.length
-      members.forEach((cidr, idx) => {
-        const wanted = Math.max(1, base + (idx < extra ? 1 : 0))
-        appendCidrSamples(cidr, Math.min(Number(cidr.size), wanted), out, random)
-      })
-      continue
-    }
 
     // 可用率加权：
     //

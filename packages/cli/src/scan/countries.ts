@@ -156,12 +156,13 @@ export const COUNTRY_NAMES: Record<string, string> = {
  * ## 亚洲组包含哪些国家
  *
  * 按地理口径取「亚洲国家」：东亚 / 东南亚 / 南亚 / 中亚 / 西亚，
- * 包括中国大陆与港澳台，以及 Cloudflare 当前有机房的所有亚洲国家。
+ * 包括港澳台，以及 Cloudflare 当前有机房的所有亚洲国家。
+ * 不含中国大陆：本工具用于跨境访问，国内机房网络不能作为优选目标。
  * 不含大洋洲（AU / NZ），也不含横跨欧亚、机房落在欧洲一侧的
  * TR（伊斯坦布尔）与 RU（莫斯科）。
  */
 export const REGION_GROUPS: Record<string, readonly string[]> = {
-  ASIA: ['CN', 'HK', 'MO', 'TW', 'JP', 'KR', 'SG', 'MY', 'TH', 'VN', 'ID', 'PH', 'IN', 'BD', 'LK', 'NP', 'PK', 'BT', 'MV', 'KH', 'LA', 'BN', 'MN', 'KZ', 'KG', 'TJ', 'AZ', 'GE', 'AM', 'QA', 'SA', 'KW', 'BH', 'OM', 'JO', 'LB', 'IQ', 'IL', 'AE'],
+  ASIA: ['HK', 'MO', 'TW', 'JP', 'KR', 'SG', 'MY', 'TH', 'VN', 'ID', 'PH', 'IN', 'BD', 'LK', 'NP', 'PK', 'BT', 'MV', 'KH', 'LA', 'BN', 'MN', 'KZ', 'KG', 'TJ', 'AZ', 'GE', 'AM', 'QA', 'SA', 'KW', 'BH', 'OM', 'JO', 'LB', 'IQ', 'IL', 'AE'],
   US: ['US'],
 }
 

@@ -946,7 +946,8 @@ export async function runScan(options: ScanOptions): Promise<ScanSummary> {
       })
       throw new Error(
         `所选地区本轮 0 命中：${wsOk.length} 个可用节点，机房分布：${dist}；均不在所选机房，未放宽为其它地区。` +
-        `可加大 --sample 或换一个地区重试`
+        `若机房分布与所选地区完全不重叠，通常是扫描出口被代理 / TUN 改变；请先将本程序设为直连或关闭 TUN 后重试。` +
+        `否则可加大 --sample 或换一个地区重试`
       )
     }
   }

@@ -78,4 +78,19 @@ describe('expandCidrs 采样分布', () => {
     const ips = expandCidrs(['104.16.0.0/16', '104.24.0.0/14'], { sample: 400, seed: 11 })
     expect(new Set(ips).size).toBe(ips.length)
   })
+
+  it('中性采样按网段大小分配，大段保留足够候选', () => {
+    // 选地区时自动启用中性采样。这里锁定「按大小分配」：
+    // 若改成每段等额，104.16/13 的候选量会被压到和小段相同，
+    // 某些网络下只有大段能落到目标机房时就会 0 命中。
+    const ips = expandCidrs(['104.16.0.0/13', '103.21.244.0/22'], {
+      sample: 400,
+      seed: 9,
+      neutral: true,
+    })
+    const big = ips.filter((ip) => ip.startsWith('104.')).length
+    const small = ips.filter((ip) => ip.startsWith('103.21.')).length
+    expect(big).toBeGreaterThan(small * 10)
+    expect(big + small).toBe(ips.length)
+  })
 })

@@ -178,7 +178,7 @@ func (s *Server) prepareAdaptive() adaptiveContext {
 func (s *Server) sampleCandidates(ctx adaptiveContext, count int, neutral bool, family string, extraIPv6 []string) []string {
 	if !ctx.enabled {
 		return scan.SampleCandidates(scan.SampleOptions{
-			Count: count, Neutral: neutral, Spread: neutral, Family: family, ExtraIPv6CIDRs: extraIPv6,
+			Count: count, Neutral: neutral, Family: family, ExtraIPv6CIDRs: extraIPv6,
 		})
 	}
 	settings := normalizeExperimental(s.Settings().Experimental)
@@ -190,7 +190,6 @@ func (s *Server) sampleCandidates(ctx adaptiveContext, count int, neutral bool, 
 	return scan.SampleCandidates(scan.SampleOptions{
 		Count:          count,
 		Neutral:        neutral,
-		Spread:         neutral,
 		Family:         family,
 		ExtraIPv6CIDRs: extraIPv6,
 		Adaptive:       &scan.AdaptiveSamplingOptions{ExplorationRatio: settings.ExploreRatio},

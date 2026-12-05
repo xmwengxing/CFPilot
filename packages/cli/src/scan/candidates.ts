@@ -77,8 +77,6 @@ export interface CandidateOptions {
   seed?: number
   /** 中性采样：忽略权重（只保留权重 0 的不可达段） */
   neutral?: boolean
-  /** 每网段等额采样；按机房国家筛选时使用，避免大段挤掉小网段 */
-  evenPerCidr?: boolean
   /** 地址族，默认 `auto`（按本机 IPv6 环境预检结果自动决定） */
   family?: FamilyChoice
   /**
@@ -286,7 +284,6 @@ export async function resolveCandidatePlan(opts: CandidateOptions = {}): Promise
   const seed = opts.seed ?? randomSeed()
   const choice = opts.family ?? 'auto'
   const neutral = opts.neutral === true
-  const evenPerCidr = opts.evenPerCidr === true
   const customCidrs = normalizeCidrInput(opts.cidr)
   const explicitV6 = customCidrs.some(isIpv6Cidr)
 
@@ -332,8 +329,8 @@ export async function resolveCandidatePlan(opts: CandidateOptions = {}): Promise
 
   const random = seededRandom(seed)
   let candidates: string[]
-  if (!opts.profile || evenPerCidr) {
-    candidates = expandCidrs(cidrs, { sample, seed, neutral, evenPerCidr, extraWeights })
+  if (!opts.profile) {
+    candidates = expandCidrs(cidrs, { sample, seed, neutral, extraWeights })
   } else {
     const adaptive: AdaptiveSamplingOptions = {
       limit: sample > 0 ? sample : DEFAULT_CANDIDATE_SAMPLE,

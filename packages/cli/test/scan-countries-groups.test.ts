@@ -50,20 +50,21 @@ describe('normalizeCountryFilter 展开分组', () => {
 
   it('ASIA 展开成全部亚洲国家', () => {
     const out = normalizeCountryFilter(['ASIA'])
-    // 东亚 / 东南亚 / 南亚 / 西亚
+    // 东亚 / 东南亚 / 南亚 / 西亚（中国大陆机房不作为跨境优选目标）
     expect(out).toEqual(
       expect.arrayContaining([
-        'CN', 'HK', 'MO', 'TW', 'JP', 'KR', 'SG', 'MY', 'TH', 'VN', 'ID', 'PH', 'IN',
+        'HK', 'MO', 'TW', 'JP', 'KR', 'SG', 'MY', 'TH', 'VN', 'ID', 'PH', 'IN',
         'BD', 'LK', 'NP', 'PK', 'BT', 'MV', 'KH', 'LA', 'BN', 'MN', 'KZ', 'KG', 'TJ',
         'AZ', 'GE', 'AM', 'QA', 'SA', 'KW', 'BH', 'OM', 'JO', 'LB', 'IQ', 'IL', 'AE',
       ])
     )
     expect(out).toHaveLength(asia.length)
+    expect(out).not.toContain('CN')
   })
 
-  it('ASIA 不含大洋洲，也不含横跨欧亚的 TR / RU 与美国', () => {
+  it('ASIA 不含中国大陆、大洋洲、横跨欧亚的 TR / RU 与美国', () => {
     const out = normalizeCountryFilter(['ASIA'])
-    for (const notAsia of ['AU', 'NZ', 'TR', 'RU', 'US']) {
+    for (const notAsia of ['CN', 'AU', 'NZ', 'TR', 'RU', 'US']) {
       expect(out).not.toContain(notAsia)
     }
   })

@@ -394,13 +394,6 @@ type SampleOptions struct {
 	Seed int64
 	// Neutral 为 true 时忽略权重、按网段大小等比采样（只保留权重 0 的不可达段）
 	Neutral bool
-	// Spread 为 true 时每个 CIDR 等额采样，忽略权重与网段大小，
-	// 连权重 0 的段也纳入（v6 仍只取活跃段）。
-	//
-	// 用于按机房国家筛选：静态权重只代表本机网络环境，不能套到其它省份 /
-	// 运营商；按大小分配还会让 104.16/13 这类大段挤掉 103.x 小段，而小段
-	// 可能正好对应用户要的机房。Neutral 仍按大小分配，解决不了这个问题。
-	Spread bool
 	// Family 是**已解析完**的地址族："v4" / "v6" / "both"。
 	// 空串等价 "v4" —— 保持旧调用方（与既有测试）的默认行为不变。
 	Family string
@@ -530,7 +523,7 @@ func parseCIDRParts(cidr string) (*net.IPNet, int, error) {
 // 两族都有可用段时**各拿 round(Count/2)**：v6 段的容量是 2^80、v4 的 /24 只有 254，
 // 共用一个加权池会让容量大的一方吃掉几乎全部候选。
 func SampleCandidates(opt SampleOptions) []string {
-	if opt.Adaptive != nil && !opt.Spread {
+	if opt.Adaptive != nil {
 		return SampleAdaptiveCandidates(opt)
 	}
 	if opt.Count <= 0 {
@@ -580,63 +573,8 @@ func SampleCandidates(opt SampleOptions) []string {
 	return append(sampleWeighted(v4Pool, half, opt), sampleWeighted(v6Pool, half, opt)...)
 }
 
-// sampleSpread 对单一地址族按网段等额分配预算。
-//
-// 与 sampleWeighted 的差别：不查权重、不按 size 比例，权重 0 的段也参与。
-// v6 池在进入这里之前已经收窄到活跃 /48（resolveIPv6Pool），所以不会把预算
-// 烧在公布段里的死地址上。
-func sampleSpread(pool []string, count int, opt SampleOptions) []string {
-	type seg struct {
-		cidr  string
-		size  uint64
-		alloc int
-	}
-	segs := make([]seg, 0, len(pool))
-	for _, c := range pool {
-		sz := cidrSize(c)
-		if sz == 0 {
-			continue
-		}
-		segs = append(segs, seg{cidr: c, size: sz})
-	}
-	if len(segs) == 0 {
-		return []string{}
-	}
-	base := count / len(segs)
-	extra := count % len(segs)
-	for i := range segs {
-		alloc := base
-		if i < extra {
-			alloc++
-		}
-		if alloc < 1 {
-			alloc = 1
-		}
-		if uint64(alloc) > segs[i].size {
-			alloc = int(segs[i].size)
-		}
-		segs[i].alloc = alloc
-	}
-
-	seen := make(map[string]struct{}, count)
-	out := make([]string, 0, count)
-	for _, sg := range segs {
-		for _, ip := range sampleFromCIDR(sg.cidr, sg.alloc, opt.Seed) {
-			if _, dup := seen[ip]; dup {
-				continue
-			}
-			seen[ip] = struct{}{}
-			out = append(out, ip)
-		}
-	}
-	return out
-}
-
 // sampleWeighted 对单一地址族按「大小 × 权重」分配预算并采样。
 func sampleWeighted(pool []string, count int, opt SampleOptions) []string {
-	if opt.Spread {
-		return sampleSpread(pool, count, opt)
-	}
 	type seg struct {
 		cidr   string
 		weight float64

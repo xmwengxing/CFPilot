@@ -125,29 +125,6 @@ func TestSampleExcludesZeroWeight(t *testing.T) {
 	}
 }
 
-// 按机房国家筛选时，每个 CIDR 应拿到相同预算，权重 0 的段也参与。
-func TestSampleSpreadEqualPerCIDR(t *testing.T) {
-	cidrs := []string{"104.16.0.0/13", "103.21.244.0/22", "103.22.200.0/22"}
-	ips := SampleCandidates(SampleOptions{CIDRs: cidrs, Count: 300, Seed: 9, Spread: true, Family: "v4"})
-	if len(ips) != 300 {
-		t.Fatalf("Count=300 时应采到 300 个，实际 %d", len(ips))
-	}
-	counts := map[string]int{}
-	for _, ip := range ips {
-		for _, c := range cidrs {
-			_, n, err := net.ParseCIDR(c)
-			if err == nil && n.Contains(net.ParseIP(ip)) {
-				counts[c]++
-			}
-		}
-	}
-	for _, c := range cidrs {
-		if counts[c] != 100 {
-			t.Errorf("%s 应拿到 100 个候选，实际 %d", c, counts[c])
-		}
-	}
-}
-
 // 高权重网段应拿到更多名额。
 func TestSampleWeightedDistribution(t *testing.T) {
 	ips := SampleCandidates(SampleOptions{Count: 1000})
@@ -172,6 +149,35 @@ func TestSampleWeightedDistribution(t *testing.T) {
 	}
 	if counts["104.16"] == 0 {
 		t.Error("104.16.0.0/13 应采到 IP")
+	}
+}
+
+// 中性采样按网段大小分配，大段保留足够候选。
+//
+// 选地区时服务端会自动启用中性采样；若改成每段等额，大段候选量会被压到
+// 与小段相同，某些网络下只有大段能落到目标机房时就会 0 命中。
+func TestSampleNeutralDistribution(t *testing.T) {
+	ips := SampleCandidates(SampleOptions{
+		CIDRs:   []string{"104.16.0.0/13", "103.21.244.0/22"},
+		Count:   400,
+		Seed:    9,
+		Neutral: true,
+		Family:  "v4",
+	})
+	big, small := 0, 0
+	for _, ip := range ips {
+		switch {
+		case strings.HasPrefix(ip, "104."):
+			big++
+		case strings.HasPrefix(ip, "103.21."):
+			small++
+		}
+	}
+	if big <= small*10 {
+		t.Errorf("中性采样应让大段拿到明显更多候选：104.16=%d, 103.21=%d", big, small)
+	}
+	if big+small != len(ips) {
+		t.Errorf("采样结果应全部落在给定网段：total=%d", len(ips))
 	}
 }
 

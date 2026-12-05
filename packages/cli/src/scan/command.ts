@@ -266,7 +266,10 @@ async function resolveCandidatesFromArgs(
 
   const base = {
     // 选国家时**自动中性采样**：采样发生在阶段一之前、那时还不知道机房，
-    // 若某国家的 IP 集中在低权重网段，候选会被压少 → 可能「扫了几千个还是找不到 HKG/NRT」。
+    // 静态权重只反映本机网络环境，不能直接套到其它省份 / 运营商。
+    // 中性模式仍按网段大小分配，保留大段的候选量；不要改成每段等额 ——
+    // 等额会把 104.16/13 的份额压到 1/15，某些网络下只有该段能出亚洲节点，
+    // 结果就是采样数再大也全是 LAX / FRA / AMS。
     neutral: args.flags['neutral-sampling'] !== undefined || countryFlags.length > 0,
     sample: flagNumber(args, 'sample', 6556),
     cidr: flagList(args, 'cidr'),

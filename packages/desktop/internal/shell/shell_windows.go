@@ -26,13 +26,18 @@ const (
 	wmEraseBkgnd    = 0x0014
 	wmGetMinMaxInfo = 0x0024
 	wmNCCalcSize    = 0x0083
+	wmNCHitTest     = 0x0084
 	wmNCLButtonDown = 0x00A1
 	wmAppActivate   = 0x8000 + 1 // 自定义：另一个实例请求唤醒窗口
 
 	// MONITOR_DEFAULTTONEAREST：取离窗口最近的显示器（多显示器 + 负坐标场景必需）。
 	monitorDefaultToNearest = 0x00000002
 
-	htCaption = 2
+	htCaption  = 2
+	htClient   = 1
+	htTop      = 12
+	htTopLeft  = 13
+	htTopRight = 14
 
 	gwlpWndProc       int32 = -4
 	gclpHbrBackground int32 = -10
@@ -89,6 +94,7 @@ var (
 	procMonitorFromWindow     = user32.NewProc("MonitorFromWindow")
 	procGetMonitorInfoW       = user32.NewProc("GetMonitorInfoW")
 	procGetClientRect         = user32.NewProc("GetClientRect")
+	procGetWindowRect         = user32.NewProc("GetWindowRect")
 	procFillRect              = user32.NewProc("FillRect")
 	procBeginPaint            = user32.NewProc("BeginPaint")
 	procEndPaint              = user32.NewProc("EndPaint")
@@ -147,6 +153,27 @@ func adjustNCCalcSizeRect(origTop int32, calc *winRect, zoomed bool) {
 		return
 	}
 	calc.Top = origTop
+}
+
+// topResizeHitTest 补回「顶边缩放」热区。
+//
+// adjustNCCalcSizeRect 把顶部非客户区抹平后，系统在顶边只会返回 HTCLIENT，
+// 用户就无法从窗口上沿拖动改变高度（左右下三边不受影响）。这里在顶边留一条
+// 很窄的命中带：非最大化时返回 HTTOP，靠近左右上角时返回对角缩放。
+// 命中带按物理像素计算，8px 在常见缩放下仍可稳定命中，又不会盖住标题栏按钮。
+func topResizeHitTest(rect winRect, x, y int32, zoomed bool) int32 {
+	if zoomed || y < rect.Top || y >= rect.Top+8 {
+		return 0
+	}
+	const corner = 12
+	switch {
+	case x < rect.Left+corner:
+		return htTopLeft
+	case x >= rect.Right-corner:
+		return htTopRight
+	default:
+		return htTop
+	}
 }
 
 // maximizedBounds 由显示器矩形与工作区矩形算出最大化窗口的位置与大小。
@@ -326,6 +353,11 @@ func (p *panel) loop(ready chan<- error) {
 	brush := p.bgBrush
 	p.bgBrush = 0
 	p.mu.Unlock()
+	if brush != 0 {
+		// 窗口类可能比窗口活得久：销毁前把类背景刷清掉，避免画笔被删除后
+		// 还有窗口按旧句柄擦背景。
+		procSetClassLongPtrW.Call(hwnd, longPtrIndex(gclpHbrBackground), 0)
+	}
 	wv.Destroy()
 	if brush != 0 {
 		procDeleteObject.Call(brush)
@@ -596,6 +628,19 @@ func installWndProc(p *panel, hwnd uintptr) {
 				adjustNCCalcSizeRect(origTop, rect, zoomed != 0)
 				return r
 			}
+		case wmNCHitTest:
+			r, _, _ := procCallWindowProcW.Call(orig, h, msg, wp, lp)
+			if int32(r) == htClient {
+				var rc winRect
+				procGetWindowRect.Call(h, uintptr(unsafe.Pointer(&rc)))
+				x := int32(int16(uint16(lp)))
+				y := int32(int16(uint16(lp >> 16)))
+				zoomed, _, _ := procIsZoomed.Call(h)
+				if hit := topResizeHitTest(rc, x, y, zoomed != 0); hit != 0 {
+					return uintptr(hit)
+				}
+			}
+			return r
 		case wmEraseBkgnd:
 			if wp != 0 && p.bgBrush != 0 {
 				var rc winRect

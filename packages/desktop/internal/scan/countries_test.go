@@ -39,6 +39,43 @@ func TestExpandCountryFilterMixed(t *testing.T) {
 	}
 }
 
+// TestCountryColosCurrentAsia 验证亚洲主要机房都能映射到当前国家。
+//
+// 这些机房不在旧表里时，用户即使真的落到当地，按国家筛选也会 0 命中。
+func TestCountryColosCurrentAsia(t *testing.T) {
+	cases := map[string]string{
+		"CAN": "CN", "PKX": "CN", "SZX": "CN",
+		"MFM": "MO", "OKA": "JP", "BLR": "IN", "HYD": "IN",
+		"DAC": "BD", "CMB": "LK", "KTM": "NP", "ISB": "PK",
+		"PNH": "KH", "VTE": "LA", "ULN": "MN", "ALA": "KZ",
+		"DOH": "QA", "RUH": "SA", "BGW": "IQ", "HFA": "IL",
+	}
+	for colo, want := range cases {
+		if got := CountryOfColo(colo); got != want {
+			t.Errorf("CountryOfColo(%q) = %q，期望 %q", colo, got, want)
+		}
+	}
+	// IND 是印第安纳波利斯（美国），不是印度的“IND”缩写。
+	if got := CountryOfColo("IND"); got == "IN" {
+		t.Error("IND 不能被归到印度，否则印度筛选会混入美国机房")
+	}
+}
+
+// TestCountryColosNoDuplicateOwnership 验证一个机房只属于一个国家。
+//
+// coloToCountry 是后写覆盖：重复归属会让筛选静默偏向其中一个国家。
+func TestCountryColosNoDuplicateOwnership(t *testing.T) {
+	seen := make(map[string]string, 256)
+	for country, colos := range countryColos {
+		for _, colo := range colos {
+			if prev, ok := seen[colo]; ok {
+				t.Errorf("机房 %s 同时属于 %s 和 %s", colo, prev, country)
+			}
+			seen[colo] = country
+		}
+	}
+}
+
 // TestCountryOfColo 验证机房 → 国家映射。
 func TestCountryOfColo(t *testing.T) {
 	cases := map[string]string{
@@ -65,13 +102,16 @@ func TestRegionGroupColos(t *testing.T) {
 	for _, c := range asia {
 		found[c] = true
 	}
-	for _, want := range []string{"HKG", "NRT", "SIN", "BOM", "DXB", "TLV"} {
+	for _, want := range []string{
+		"HKG", "NRT", "SIN", "BOM", "DXB", "TLV",
+		"MFM", "OKA", "BLR", "DAC", "CMB", "DOH", "RUH", "BGW",
+	} {
 		if !found[want] {
 			t.Errorf("亚洲组应包含机房 %s", want)
 		}
 	}
-	// 大洋洲与横跨欧亚的 TR / RU 不属于亚洲组
-	for _, notAsia := range []string{"SYD", "AKL", "IST", "DME", "LAX"} {
+	// 中国大陆、大洋洲与横跨欧亚的 TR / RU 不属于亚洲组
+	for _, notAsia := range []string{"CAN", "PKX", "SZX", "SYD", "AKL", "IST", "DME", "LAX"} {
 		if found[notAsia] {
 			t.Errorf("亚洲组不应包含 %s", notAsia)
 		}

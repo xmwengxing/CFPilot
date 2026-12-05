@@ -498,6 +498,9 @@ func TestRunCountryFilter(t *testing.T) {
 	if !strings.Contains(err.Error(), "0 命中") {
 		t.Errorf("错误信息应说明「0 命中」，实际：%v", err)
 	}
+	if !strings.Contains(err.Error(), "NRT 1") {
+		t.Errorf("错误信息应带实际机房分布，实际：%v", err)
+	}
 	if sum == nil || len(sum.Entries) != 0 {
 		t.Errorf("0 命中时应返回空结果，实际：%+v", sum)
 	}

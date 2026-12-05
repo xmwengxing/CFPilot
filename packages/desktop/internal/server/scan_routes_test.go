@@ -172,8 +172,8 @@ func TestScanCountryGroups(t *testing.T) {
 			t.Errorf("亚洲组缺少国家 %s", want)
 		}
 	}
-	if asiaSet["US"] || asiaSet["AU"] {
-		t.Error("亚洲组不应包含美国 / 澳洲")
+	if asiaSet["US"] || asiaSet["AU"] || asiaSet["CN"] {
+		t.Error("亚洲组不应包含美国 / 澳洲 / 中国大陆")
 	}
 
 	us, ok := groups["US"].([]any)

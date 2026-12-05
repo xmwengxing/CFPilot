@@ -1032,14 +1032,30 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
 
     document.getElementById('btnSavePanelPw')!.addEventListener('click', async () => {
       if (isNewMode()) {
-        log('请先添加账户（粘贴 Token 并保存）再设置面板密码', 'warn')
+        log('请先添加账户（粘贴 Token 并保存）再修改面板密码', 'warn')
         return
       }
-      const pw = $('panelPassword').value
-      if (!pw.trim()) { log('请先填写新的面板密码', 'warn'); return }
-      await window.cfpilot.saveCredentials({ panelPassword: pw })
-      $('panelPassword').value = ''
-      log('面板密码已更新（下次部署生效）', 'ok')
+      const pw = $('panelPassword').value.trim()
+      if (!pw) { log('请先填写新的面板密码', 'warn'); return }
+      const kvId = $sel('kvSelect').value.trim()
+      if (!kvId) {
+        log('请先在上方选择已部署实例的 KV', 'warn')
+        return
+      }
+      const btn = document.getElementById('btnSavePanelPw') as HTMLButtonElement | null
+      if (btn) btn.disabled = true
+      try {
+        // 面板密码在 Pages 的加密环境变量里，KV 里的哈希由它派生，
+        // 因此只能靠一次更新部署写回；最终结果走 onDeployStatus。
+        await window.cfpilot.changePanelPassword(pw, kvId)
+        $('panelPassword').value = ''
+        log('⏳ 已开始更新面板密码：需要重新部署控制面，通常 1–3 分钟。期间面板可能短暂不可用。')
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e)
+        log('修改面板密码失败：' + msg, 'err')
+      } finally {
+        if (btn) btn.disabled = false
+      }
     })
   }
 
@@ -8343,7 +8359,11 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
     window.cfpilot.onDeployStatus((event) => {
       const s = event as CFPilotDeployStatus & DeployStatusLike
       if (typeof s.ok === 'boolean') {
-        log(s.ok ? '── 部署成功（详细信息见上方汇总）──' : '── 部署失败 ──', s.ok ? 'ok' : 'err')
+        let text = s.ok ? '── 部署成功（详细信息见上方汇总）──' : '── 部署失败 ──'
+        if (s.purpose === 'panel-password') {
+          text = s.ok ? '✅ 面板密码已更新' : '── 修改面板密码失败（原因见上方日志）──'
+        }
+        log(text, s.ok ? 'ok' : 'err')
         // 部署真正结束：解锁「开始部署」按钮（异步受理期间它一直置灰）
         markDeploySettled()
         // 部署结束后运行状态会过时（版本、项目名都变了），静默刷新一次

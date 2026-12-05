@@ -63,6 +63,30 @@ func TestMaximizedBounds(t *testing.T) {
 	}
 }
 
+func TestTopResizeHitTest(t *testing.T) {
+	rect := winRect{Left: 100, Top: 200, Right: 900, Bottom: 700}
+	cases := []struct {
+		name   string
+		x, y   int32
+		zoomed bool
+		want   int32
+	}{
+		{"顶边中段", 500, 201, false, htTop},
+		{"左上角", 105, 202, false, htTopLeft},
+		{"右上角", 895, 202, false, htTopRight},
+		{"顶边下沿以外", 500, 208, false, 0},
+		{"窗口内部", 500, 400, false, 0},
+		{"最大化不补热区", 500, 201, true, 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := topResizeHitTest(rect, tc.x, tc.y, tc.zoomed); got != tc.want {
+				t.Fatalf("topResizeHitTest = %d，期望 %d", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAdjustNCCalcSizeRect(t *testing.T) {
 	normal := winRect{Left: 108, Top: 106, Right: 1272, Bottom: 912}
 	adjustNCCalcSizeRect(100, &normal, false)

@@ -23,8 +23,9 @@ func TestCIDRWeightExact(t *testing.T) {
 		{"104.16.0.0/13", 0.9},
 		{"104.24.0.0/14", 0.95},
 		{"172.64.0.0/13", 0.55},
+		// 复测仍有少量可用的网段给低权重，不能压到 0
+		{"173.245.48.0/20", 0.05},
 		// 实测 0/12 的网段必须权重 0（完全不采样）
-		{"173.245.48.0/20", 0},
 		{"103.22.200.0/22", 0},
 		{"108.162.192.0/18", 0},
 		{"198.41.128.0/17", 0},
@@ -59,8 +60,8 @@ func TestCIDRWeightLongestPrefix(t *testing.T) {
 	if got := CIDRWeight("198.41.130.0/24"); got != 0 {
 		t.Errorf("198.41.130.0/24 应继承 198.41.128.0/17 的 0（绝不能漏采），实际 %v", got)
 	}
-	if got := CIDRWeight("173.245.50.0/24"); got != 0 {
-		t.Errorf("173.245.50.0/24 应继承 173.245.48.0/20 的 0，实际 %v", got)
+	if got := CIDRWeight("173.245.50.0/24"); got != 0.05 {
+		t.Errorf("173.245.50.0/24 应继承 173.245.48.0/20 的 0.05，实际 %v", got)
 	}
 
 	// 精确命中必须用表里的值
@@ -104,7 +105,6 @@ func TestSampleExcludesZeroWeight(t *testing.T) {
 	ips := SampleCandidates(SampleOptions{Count: 500})
 
 	zeroNets := []string{
-		"173.245.48.0/20",
 		"103.22.200.0/22",
 		"108.162.192.0/18",
 		"197.234.240.0/22",
@@ -149,6 +149,35 @@ func TestSampleWeightedDistribution(t *testing.T) {
 	}
 	if counts["104.16"] == 0 {
 		t.Error("104.16.0.0/13 应采到 IP")
+	}
+}
+
+// 中性采样按网段大小分配，大段保留足够候选。
+//
+// 选地区时服务端会自动启用中性采样；若改成每段等额，大段候选量会被压到
+// 与小段相同，某些网络下只有大段能落到目标机房时就会 0 命中。
+func TestSampleNeutralDistribution(t *testing.T) {
+	ips := SampleCandidates(SampleOptions{
+		CIDRs:   []string{"104.16.0.0/13", "103.21.244.0/22"},
+		Count:   400,
+		Seed:    9,
+		Neutral: true,
+		Family:  "v4",
+	})
+	big, small := 0, 0
+	for _, ip := range ips {
+		switch {
+		case strings.HasPrefix(ip, "104."):
+			big++
+		case strings.HasPrefix(ip, "103.21."):
+			small++
+		}
+	}
+	if big <= small*10 {
+		t.Errorf("中性采样应让大段拿到明显更多候选：104.16=%d, 103.21=%d", big, small)
+	}
+	if big+small != len(ips) {
+		t.Errorf("采样结果应全部落在给定网段：total=%d", len(ips))
 	}
 }
 

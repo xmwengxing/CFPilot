@@ -2460,17 +2460,18 @@
                 </div>
               </div>
               <div class="field">
-                <label title="快捷修改已部署面板的登录密码。尚未部署请勿填写，请移步至「部署」页首次设置。&#10;注意：此处填写的密码仅用于登录已部署面板修改密码，不会成为下次部署的密码 —— 部署密码请在「部署」页填写。">面板密码</label>
+                <label title="修改已部署实例的面板登录密码。需要重新部署控制面，通常 1–3 分钟，并占用一次部署次数；期间面板可能短暂不可用。此密码不会成为下次部署的密码 —— 部署时的初始密码请在「部署」页填写。">面板密码</label>
                 <div class="row">
                   <input
                     type="password"
                     id="panelPassword"
-                    placeholder="仅用于修改【已部署】面板的登录密码"
+                    placeholder="输入新密码，点击后重新部署生效"
                   />
                   <button class="btn btn-ghost" id="btnSavePanelPw" style="flex:0 0 auto">
                     修改密码
                   </button>
                 </div>
+                <p class="tip">修改会重新部署控制面：通常 1–3 分钟，并占用一次部署次数；期间面板可能短暂不可用。</p>
               </div>
             </div>
 

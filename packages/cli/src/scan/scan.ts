@@ -927,16 +927,27 @@ export async function runScan(options: ScanOptions): Promise<ScanSummary> {
       // 用户以为筛选没生效，实际是放宽逻辑偷偷换了地区。现在明确报错，
       // 让「本轮该地区没有可用 IP」一眼可见，由用户决定加大采样还是换地区。
       countryFilterNoMatch = true
+      const coloCounts = new Map<string, number>()
+      for (const r of wsOk) {
+        const colo = (r.colo || r.probe?.colo || 'UNK').toUpperCase()
+        coloCounts.set(colo, (coloCounts.get(colo) ?? 0) + 1)
+      }
+      const dist = [...coloCounts.entries()]
+        .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+        .slice(0, 4)
+        .map(([colo, n]) => `${colo} ${n}`)
+        .join('、')
       report({
         type: 'progress',
         stage: 2,
         done: wsOk.length,
         total: wsOk.length,
-        message: `国家筛选 ${countryFilter.join('/')} 后 0 命中（${wsOk.length} 个可用节点均不在所选机房），未放宽为其它地区`,
+        message: `国家筛选 ${countryFilter.join('/')} 后 0 命中（${wsOk.length} 个可用节点，机房分布：${dist}），未放宽为其它地区`,
       })
       throw new Error(
-        `所选地区本轮 0 命中：${wsOk.length} 个可用节点均落在其它机房，未放宽为其它地区。` +
-        `可加大 --sample 或换一个地区重试`
+        `所选地区本轮 0 命中：${wsOk.length} 个可用节点，机房分布：${dist}；均不在所选机房，未放宽为其它地区。` +
+        `若机房分布与所选地区完全不重叠，通常是扫描出口被代理 / TUN 改变；请先将本程序设为直连或关闭 TUN 后重试。` +
+        `否则可加大 --sample 或换一个地区重试`
       )
     }
   }

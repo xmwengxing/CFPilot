@@ -70,14 +70,16 @@ func itoa(n int) string {
 	return string(b[i:])
 }
 
-// 硬对称扫描：2048 次推进必须是 [0,2048) 的置换（互质步长 ⇒ 不重复、不漏）。
+// 硬对称扫描：2048 次推进必须是中心 ±1024 窗口内的置换（互质步长 ⇒ 不重复、不漏）。
 func TestHardSymTargetsCoverWithoutRepeat(t *testing.T) {
 	lc := &meshLifecycle{cfg: Config{NodeID: NodeID{1}, Listen: "0.0.0.0:51820"}}
 	peer := NodeID{2}
+	center := 51820
 	cands := []Candidate{{
-		Addr: NewV4Addr([4]byte{203, 0, 113, 7}, 51820),
+		Addr: NewV4Addr([4]byte{203, 0, 113, 7}, uint16(center)),
 		Kind: CandidateServerReflexive,
 	}}
+	lo := center - hardSymSpan/2
 	seen := make(map[int]bool, hardSymSpan)
 	total := 0
 	for round := 0; total < hardSymSpan; round++ {
@@ -93,18 +95,81 @@ func TestHardSymTargetsCoverWithoutRepeat(t *testing.T) {
 			if a.IP.String() != "203.0.113.7" {
 				t.Fatalf("扫描目标 IP 应是对端公网地址，实际 %s", a.IP)
 			}
-			port := a.Port - hardSymPortBase
+			// 端口必须落在以对端通告端口为中心的 ±1024 窗口内。
+			port := int(a.Port) - lo
 			if port < 0 || port >= hardSymSpan {
-				t.Fatalf("端口越界: %d", a.Port)
+				t.Fatalf("端口 %d 不在中心窗口 [%d,%d) 内", a.Port, lo, lo+hardSymSpan)
 			}
 			if seen[port] {
-				t.Fatalf("端口 %d 在 2048 个采样内重复", a.Port)
+				t.Fatalf("端口 %d 在 %d 个采样内重复", a.Port, hardSymSpan)
 			}
 			seen[port] = true
 		}
 	}
 	if len(seen) != hardSymSpan {
 		t.Fatalf("覆盖 %d/%d", len(seen), hardSymSpan)
+	}
+}
+
+// 硬对称扫描必须对窗口两侧都展开，而不是只向上单向推进。
+func TestHardSymTargetsStraddleCenter(t *testing.T) {
+	lc := &meshLifecycle{cfg: Config{NodeID: NodeID{1}, Listen: "0.0.0.0:51820"}}
+	center := 50000
+	cands := []Candidate{{
+		Addr: NewV4Addr([4]byte{203, 0, 113, 7}, uint16(center)),
+		Kind: CandidateServerReflexive,
+	}}
+	below, above := 0, 0
+	for round := 0; round < hardSymSpan/hardSymBatch; round++ {
+		for _, a := range lc.hardSymTargets(NodeID{2}, cands, hardSymBatch) {
+			if int(a.Port) < center {
+				below++
+			} else {
+				above++
+			}
+		}
+	}
+	if below == 0 || above == 0 {
+		t.Fatalf("扫描应跨中心两侧，实际 below=%d above=%d", below, above)
+	}
+}
+
+// 同一公网 IP 的多条观测只能扫一次：否则同一批端口被重复发 N 遍。
+func TestHardSymTargetsDedupSameIP(t *testing.T) {
+	lc := &meshLifecycle{cfg: Config{NodeID: NodeID{1}, Listen: "0.0.0.0:51820"}}
+	cands := []Candidate{
+		{Addr: NewV4Addr([4]byte{203, 0, 113, 7}, 51820), Kind: CandidateServerReflexive},
+		{Addr: NewV4Addr([4]byte{203, 0, 113, 7}, 51821), Kind: CandidateServerReflexive},
+		{Addr: NewV4Addr([4]byte{203, 0, 113, 7}, 51822), Kind: CandidateServerReflexive},
+	}
+	targets := lc.hardSymTargets(NodeID{2}, cands, hardSymBatch)
+	if len(targets) != hardSymBatch {
+		t.Fatalf("同 IP 应只扫一次，目标数 = %d（期望 %d）", len(targets), hardSymBatch)
+	}
+	seen := make(map[int]bool, hardSymBatch)
+	for _, a := range targets {
+		if seen[int(a.Port)] {
+			t.Fatalf("端口 %d 重复", a.Port)
+		}
+		seen[int(a.Port)] = true
+	}
+}
+
+// shouldSprayHardSym：只在「本端对称 + 对端锥形」时宽扫。
+func TestShouldSprayHardSym(t *testing.T) {
+	cone := []Candidate{{Addr: NewV4Addr([4]byte{203, 0, 113, 7}, 51820), Kind: CandidateServerReflexive}}
+	sym := []Candidate{
+		{Addr: NewV4Addr([4]byte{203, 0, 113, 7}, 51820), Kind: CandidateServerReflexive},
+		{Addr: NewV4Addr([4]byte{203, 0, 113, 7}, 51821), Kind: CandidateServerReflexive},
+	}
+	if shouldSprayHardSym(false, cone) {
+		t.Fatal("本端锥形不应宽扫")
+	}
+	if !shouldSprayHardSym(true, cone) {
+		t.Fatal("本端对称 + 对端锥形应宽扫")
+	}
+	if shouldSprayHardSym(true, sym) {
+		t.Fatal("双方都对称时单轮宽扫命中率过低，不应宽扫")
 	}
 }
 

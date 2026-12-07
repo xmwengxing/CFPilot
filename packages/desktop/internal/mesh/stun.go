@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,12 +44,62 @@ const (
 	MaxStunProbeMS             = 30000
 )
 
-// DefaultStunServers 对齐 MobiHop 的默认公共池（四家不同运营商，覆盖国内外）。
+// DefaultStunServers 对齐 MobiHop 的默认公共池（多家不同运营商，覆盖国内外）。
+//
+// 多放几家是为了在运营商屏蔽 / 单点抖动时仍有观测可用：对称 NAT 的模式推导
+// 至少要 2 条有效观测，只剩 1 条时会退化成「不判定」（见 symMinServers）。
 var DefaultStunServers = []string{
 	"stun.cloudflare.com:3478",
 	"stun.l.google.com:19302",
 	"stun.miwifi.com:3478",
 	"stun.qq.com:3478",
+	"stun.hitv.com:3478",
+	"stun.chat.bilibili.com:3478",
+	"stun.nextcloud.com:443",
+}
+
+// defaultStunServerIPs 是上面默认池的地址兜底（与 DefaultStunServers 一一对应）。
+//
+// 域名解析在部分网络下会整批失败（运营商 DNS 对陌生域名丢包），而 STUN 是
+// 组网判定 NAT 的第一步，解析失败就等于永远拿不到公网映射。这里给出直连地址，
+// 只有当某一轮**全部域名都解析失败**时才会启用，正常网络不读取它。
+//
+// 公共 STUN 的任播 / 集群地址会变，使用前必须先用域名解析成功一次；这里的值
+// 仅作「解析器不可用」时的最后兜底，不对解析结果做任何假设。
+var defaultStunServerIPs = map[string]string{
+	"stun.cloudflare.com:3478":    "162.159.207.0:3478",
+	"stun.l.google.com:19302":     "74.125.250.129:19302",
+	"stun.miwifi.com:3478":        "111.206.174.3:3478",
+	"stun.qq.com:3478":            "175.178.155.243:3478",
+	"stun.hitv.com:3478":          "175.6.157.108:3478",
+	"stun.chat.bilibili.com:3478": "106.12.71.140:3478",
+	"stun.nextcloud.com:443":      "46.225.95.169:443",
+}
+
+// stunResolveCache 缓存 STUN 服务器的解析结果（成功结果长期复用）。
+//
+// 运营商的 DNS 在部分网络下会对频繁查询的域名丢包（表现为并发解析只有少数
+// 成功、后续整批 i/o timeout），而 STUN 每轮都要解析同一批域名。缓存成功结果
+// 后，只要有一次解析成功，后续轮次就不再依赖 DNS，探测恢复稳定。
+var stunResolveCache sync.Map // map[string]*net.UDPAddr
+
+// cachedStunAddr 返回缓存里的解析结果。
+func cachedStunAddr(family int, srv string) *net.UDPAddr {
+	key := fmt.Sprintf("%d|%s", family, srv)
+	if v, ok := stunResolveCache.Load(key); ok {
+		if addr, ok := v.(*net.UDPAddr); ok {
+			return addr
+		}
+	}
+	return nil
+}
+
+// cacheStunAddr 记录解析结果，供后续轮次直接复用。
+func cacheStunAddr(family int, srv string, addr *net.UDPAddr) {
+	if addr == nil {
+		return
+	}
+	stunResolveCache.Store(fmt.Sprintf("%d|%s", family, srv), addr)
 }
 
 // StunMapping 是一次成功探测的结果（服务器看到的「我们的公网 IP:端口」）。
@@ -72,6 +123,162 @@ type NatAssessment struct {
 	Observations []StunMapping `json:"observations,omitempty"`
 	// punchReflexive 仅供打洞使用：公网 IP 一致但端口变化时，保留一条观测供端口探测。
 	punchReflexive string
+	// Pattern 是对称 NAT 的端口分配模式；非对称或观测不足时 Kind 为空。
+	Pattern SymmetricPattern
+	// PortStep 是预测步长（同 Pattern.Step），便于打洞侧直接读取。
+	PortStep int
+}
+
+// SymmetricPattern 是对称 NAT（APDM）的端口分配模式。
+//
+// 对照 MobiHop `crates/mobihop-transport/src/stun.rs` 的 `SymmetricPattern`：
+// 打洞策略据此在「定向小步长预测」与「宽幅洗牌扫描」之间选择。
+// 纯观测推导，不做额外探测。
+type SymmetricPattern struct {
+	// Kind 是 easy-inc / easy-dec / hard。
+	Kind string
+	// Step 是相邻映射端口的步长（仅 easy 型有意义）。
+	Step int
+	// BasePort 是后续预测的基准端口：递增型取最大观测，递减型取最小观测。
+	BasePort int
+}
+
+const (
+	// symMaxEasyStep 是小步长上限：超过它就不再视为「易预测」。
+	symMaxEasyStep = 16
+	// symMinServers 是推导对称模式所需的最少有效观测。
+	symMinServers = 2
+	// stunSoftSettle 是「观测已够」后仍等待的宽限，用于顺手多收几家再下判断。
+	//
+	// 必须远小于 DefaultStunProbeMS：组网默认单轮只有 1.5s，宽限若比它长，
+	// 软早退就永远不会触发，等于白等满一轮。
+	stunSoftSettle = 250 * time.Millisecond
+	// stunMinResolveBudget 是解析阶段的最低预算：冷启动首个查询可能数秒才回。
+	stunMinResolveBudget = 6 * time.Second
+)
+
+func (p SymmetricPattern) Label() string { return p.Kind }
+
+// SymmetricPatternOf 从观测推导对称 NAT 的端口分配模式。
+//
+// 仅当「同一公网 IP 下观测到 ≥2 个不同映射端口」时返回 ok=true；
+// 锥形（EIM）、多公网出口（ADM）或观测不足时返回 false。
+//
+// obs 必须**按发送顺序**排列（见 StunObservations 的排序说明）：
+// 递增 / 递减是相对时间顺序的，按回包先后排序会把顺序打乱，
+// 于是 EasyInc 被误判成 Hard、方向也可能反过来。
+func SymmetricPatternOf(obs []StunMapping) (SymmetricPattern, bool) {
+	successes := make([]StunMapping, 0, len(obs))
+	for _, o := range obs {
+		if o.Port > 0 && o.IP != "" {
+			successes = append(successes, o)
+		}
+	}
+	if len(successes) < symMinServers {
+		return SymmetricPattern{}, false
+	}
+	// 优先取 IPv4 观测（NAT 主要发生在 IPv4）；没有则取首个观测的 IP。
+	primary := ""
+	for _, o := range successes {
+		if ip := net.ParseIP(o.IP); ip != nil && ip.To4() != nil {
+			primary = o.IP
+			break
+		}
+	}
+	if primary == "" {
+		primary = successes[0].IP
+	}
+	ports := make([]int, 0, len(successes))
+	for _, o := range successes {
+		if o.IP == primary {
+			ports = append(ports, o.Port)
+		}
+	}
+	if len(ports) < symMinServers {
+		return SymmetricPattern{}, false
+	}
+	minPort, maxPort := ports[0], ports[0]
+	for _, p := range ports[1:] {
+		if p < minPort {
+			minPort = p
+		}
+		if p > maxPort {
+			maxPort = p
+		}
+	}
+	if minPort == maxPort {
+		// 同 IP 同端口 ⇒ EIM，不是对称 NAT。
+		return SymmetricPattern{}, false
+	}
+
+	posDeltas := make([]int, 0, len(ports))
+	negDeltas := make([]int, 0, len(ports))
+	for i := 1; i < len(ports); i++ {
+		d := ports[i] - ports[i-1]
+		if d > 0 {
+			posDeltas = append(posDeltas, d)
+		} else if d < 0 {
+			negDeltas = append(negDeltas, -d)
+		}
+	}
+	maxBurst := symMaxEasyStep * 4
+	if len(negDeltas) == 0 && len(posDeltas) > 0 {
+		step := medianInt(posDeltas)
+		if step >= 1 && step <= symMaxEasyStep && maxInt(posDeltas) <= maxBurst {
+			return SymmetricPattern{Kind: "easy-inc", Step: step, BasePort: maxPort}, true
+		}
+	} else if len(posDeltas) == 0 && len(negDeltas) > 0 {
+		step := medianInt(negDeltas)
+		if step >= 1 && step <= symMaxEasyStep && maxInt(negDeltas) <= maxBurst {
+			return SymmetricPattern{Kind: "easy-dec", Step: step, BasePort: minPort}, true
+		}
+	} else {
+		// 并发探测下内核偶发 1~2 端口乱序到达：整体跨度紧凑且排序后相邻步长小时仍判 Easy。
+		sorted := append([]int(nil), ports...)
+		sort.Ints(sorted)
+		diffs := make([]int, 0, len(sorted))
+		for i := 1; i < len(sorted); i++ {
+			if d := sorted[i] - sorted[i-1]; d > 0 {
+				diffs = append(diffs, d)
+			}
+		}
+		spanLimit := symMaxEasyStep * len(ports) * 2
+		if len(diffs) > 0 {
+			step := medianInt(diffs)
+			if step >= 1 && step <= symMaxEasyStep && maxPort-minPort <= spanLimit {
+				if ports[len(ports)-1] >= ports[0] {
+					return SymmetricPattern{Kind: "easy-inc", Step: step, BasePort: maxPort}, true
+				}
+				return SymmetricPattern{Kind: "easy-dec", Step: step, BasePort: minPort}, true
+			}
+		}
+	}
+	return SymmetricPattern{Kind: "hard", BasePort: ports[len(ports)-1]}, true
+}
+
+// medianInt 返回中位数（偶数取两中值平均，向下取整）。
+func medianInt(vals []int) int {
+	if len(vals) == 0 {
+		return 0
+	}
+	s := append([]int(nil), vals...)
+	sort.Ints(s)
+	mid := len(s) / 2
+	if len(s)%2 == 0 {
+		return (s[mid-1] + s[mid]) / 2
+	}
+	return s[mid]
+}
+
+// maxInt 返回最大值。
+func maxInt(vals []int) int {
+	m := 0
+	for i, v := range vals {
+		if i == 0 || v > m {
+			m = v
+		}
+	}
+	return m
 }
 
 // looksLikeSTUN 判断一个 UDP 数据包是否是 STUN 报文（magic cookie 校验）。
@@ -200,12 +407,82 @@ func DiscoverNat(ctx context.Context, hub *UdpHub, servers []string, timeout tim
 // IPv4 轮用来判定 NAT 类型（对称/锥形，NAT 语义只对 v4 有意义）；
 // IPv6 轮只为了拿到**反射地址**——IPv6 通常没有 NAT，它就是本机全球地址，
 // 直接作为免端口映射的直连候选。
+//
+// 超时预算**先划给解析，再划给收包**：服务器都是域名，冷启动时个别域名首解析
+// 可能要数秒（DNSSEC/上游慢应答），若与探测共用同一个截止时间，解析就吃掉全部预算，
+// 结果一条观测都没有（表现为状态永远 Unknown，且 raw 入口计数为 0）。
+// 因此这里先并发解析出全部地址，再对已解析地址统一发包。
 func DiscoverNatFamily(ctx context.Context, hub *UdpHub, servers []string, timeout time.Duration, family int) NatAssessment {
 	if hub == nil || len(servers) == 0 {
 		return NatAssessment{Type: "Unknown"}
 	}
 	if timeout <= 0 {
 		timeout = DefaultStunProbeMS * time.Millisecond
+	}
+	// 0. 并发解析（解析有自己的预算，不与探测抢时间）。
+	//
+	// 首轮解析要一个**独立且充裕**的预算：冷启动时并发解析 7 个域名，实测首轮
+	// 常常只回来一小部分、耗时数秒（之后命中系统缓存才降到毫秒级）。若复用
+	// 探测的 1.5s 预算，首轮会几乎全军覆没，状态就停在 Unknown。
+	resolveBudget := timeout
+	if resolveBudget < stunMinResolveBudget {
+		resolveBudget = stunMinResolveBudget
+	}
+	resolveCtx, stopResolving := context.WithTimeout(ctx, resolveBudget)
+	defer stopResolving()
+	// 解析结果走 channel：谁先解析出来谁先发包，解析慢的域名不再堵住整轮。
+	type resolvedServer struct {
+		idx  int
+		srv  string
+		addr *net.UDPAddr
+	}
+	resolved := make(chan resolvedServer, len(servers))
+	var rg sync.WaitGroup
+	for idx, srv := range servers {
+		rg.Add(1)
+		go func(idx int, srv string) {
+			defer rg.Done()
+			// 命中缓存就不再查 DNS：这一轮完全不依赖解析器的可用性。
+			if addr := cachedStunAddr(family, srv); addr != nil {
+				resolved <- resolvedServer{idx: idx, srv: srv, addr: addr}
+				return
+			}
+			addr, err := resolveMeshUDPAddr(resolveCtx, family, srv)
+			if err != nil {
+				// 解析失败的先交占位，由主循环统一决定是否启用地址兜底。
+				resolved <- resolvedServer{idx: idx, srv: srv}
+				return
+			}
+			cacheStunAddr(family, srv, addr)
+			resolved <- resolvedServer{idx: idx, srv: srv, addr: addr}
+		}(idx, strings.TrimSpace(srv))
+	}
+	go func() { rg.Wait(); close(resolved) }()
+	// 先收齐解析结果，再决定兜底：全部域名都解析失败时启用内置地址，
+	// 否则按原样（解析失败的那几家就不探测）。
+	var resolvedList []resolvedServer
+	for rs := range resolved {
+		resolvedList = append(resolvedList, rs)
+	}
+	anyResolved := false
+	for _, rs := range resolvedList {
+		if rs.addr != nil {
+			anyResolved = true
+			break
+		}
+	}
+	if !anyResolved {
+		resolvedList = resolvedList[:0]
+		for idx, srv := range servers {
+			key := strings.TrimSpace(srv)
+			if raw, ok := defaultStunServerIPs[key]; ok {
+				if addr, aerr := resolveMeshUDPAddr(resolveCtx, family, raw); aerr == nil {
+					resolvedList = append(resolvedList, resolvedServer{idx: idx, srv: key, addr: addr})
+					continue
+				}
+			}
+			resolvedList = append(resolvedList, resolvedServer{idx: idx, srv: key})
+		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -244,16 +521,31 @@ func DiscoverNatFamily(ctx context.Context, hub *UdpHub, servers []string, timeo
 		}
 	})
 
+	// perServer 按**发送顺序**（servers 下标）落位，而不是按回包先后 append。
+	//
+	// 对称 NAT 的端口递增 / 递减是相对时间顺序的判据：并发探测时各服务器
+	// RTT 不同，按完成先后收集会把顺序打乱 —— 于是 EasyInc 被判成 Hard、
+	// 方向也可能整体反过来（这一步错了，后面的定向预测端口一定落空）。
 	var wg sync.WaitGroup
-	results := make([]StunMapping, 0, len(servers))
+	perServer := make([]*StunMapping, len(servers))
 	var rmu sync.Mutex
-	for _, srv := range servers {
-		srv = strings.TrimSpace(srv)
+	ready := 0
+	// 软早退：拿到 symMinServers 条观测后再等一小会儿就收工。
+	//
+	// STUN 池里总有几家在部分运营商下完全不应答（真机常见 3s 才放弃），
+	// 死等满 timeout 会把组网页与状态面板的首屏拖上十几秒。判定只需 2 条观测，
+	// 多出的时间对结果没有帮助，因此够用就提前返回。
+	soft := make(chan struct{})
+	var softOnce sync.Once
+	for _, rs := range resolvedList {
+		idx, srv, addr := rs.idx, rs.srv, rs.addr
+		if addr == nil {
+			continue
+		}
 		wg.Add(1)
-		go func() {
+		go func(idx int, srv string, addr *net.UDPAddr) {
 			defer wg.Done()
-			addr, err := resolveMeshUDPAddr(ctx, family, srv)
-			if err != nil || ctx.Err() != nil {
+			if ctx.Err() != nil {
 				return
 			}
 			txid := randomTxID()
@@ -273,13 +565,37 @@ func DiscoverNatFamily(ctx context.Context, hub *UdpHub, servers []string, timeo
 			case m := <-w.ch:
 				m.Server = srv
 				rmu.Lock()
-				results = append(results, m)
+				perServer[idx] = &m
+				ready++
+				hit := ready >= symMinServers
 				rmu.Unlock()
+				if hit {
+					softOnce.Do(func() {
+						go func() {
+							select {
+							case <-time.After(stunSoftSettle):
+							case <-ctx.Done():
+							}
+							close(soft)
+						}()
+					})
+				}
 			case <-ctx.Done():
 			}
-		}()
+		}(idx, srv, addr)
 	}
-	wg.Wait()
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-soft:
+	}
+	results := make([]StunMapping, 0, len(servers))
+	for _, m := range perServer {
+		if m != nil {
+			results = append(results, *m)
+		}
+	}
 	return classifyMappings(results, family)
 }
 
@@ -355,6 +671,12 @@ func classifyMappings(ms []StunMapping, family int) NatAssessment {
 		// 映射一致：锥形；未做 CHANGE-REQUEST 细分，保守 NAT3
 		out.Type = "NAT3"
 		out.Reflexive = first
+	}
+	// 对称 NAT 的端口分配模式：打洞据此在定向预测与宽幅洗牌之间选择。
+	if p, ok := SymmetricPatternOf(ms); ok {
+		out.Pattern = p
+		// 递增型从最大观测起预测，递减型从最小观测起预测（见 SymmetricPattern.BasePort）。
+		out.PortStep = p.Step
 	}
 	return out
 }

@@ -78,6 +78,8 @@ type meshLifecycle struct {
 	seenPunchReply map[NodeID]uint64
 	// hardSymCursor 是硬对称洗牌扫描的游标（每对端一份，跨轮推进、不重复端口）。
 	hardSymCursor map[NodeID]uint32
+	// poolStarted 记录每个对端最近一次已开池的会话号（同一 nonce 不重复开池）。
+	poolStarted map[NodeID]uint64
 
 	// wireVersions 记录每个对端的线速版本（ADR-0016）：控制帧与数据帧都按它编码。
 	// 只从能成功解码的入站帧学习，未知对端按 v2。
@@ -470,22 +472,7 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 		if isNew && m.gossip != nil {
 			go func() {
 				m.refreshNeighbors()
-				payload, err := m.gossip.SnapshotBytes(0)
-				if err != nil {
-					return
-				}
-				var broadcast NodeID
-				for i := range broadcast {
-					broadcast[i] = 0xff
-				}
-				frame, err := (&Frame{
-					Version: m.wireVersionFor(id),
-					Type:    MsgGossip, TTL: DefaultTTL,
-					Src: m.cfg.NodeID, Dst: broadcast, Payload: payload,
-				}).Encode()
-				if err == nil {
-					_ = link.Send(runCtx, frame)
-				}
+				m.sendGossipFrames(runCtx, link, m.wireVersionFor(id))
 			}()
 		}
 	})
@@ -635,14 +622,6 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 				case <-ticker.C:
 					// 反熵：先刷新本机邻居质量，再带全量 LSDB 广播（MobiHop gossip.rs 语义）。
 					m.refreshNeighbors()
-					payload, err := m.gossip.SnapshotBytes(0)
-					if err != nil {
-						continue
-					}
-					var broadcast NodeID
-					for i := range broadcast {
-						broadcast[i] = 0xff
-					}
 					// ⚠️ 版本必须**按对端**分别编码：广播帧只有头字节不同，
 					// 但混合集群里 v1 节点会丢弃 0x02 帧（Gossip 收不到 ⇒ 拓扑永远不收敛）。
 					m.mu.Lock()
@@ -656,16 +635,7 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 					}
 					m.mu.Unlock()
 					for _, p := range pairs {
-						frame, ferr := (&Frame{
-							Version: m.wireVersionFor(p.id),
-							Type:    MsgGossip, TTL: DefaultTTL,
-							Src: m.cfg.NodeID, Dst: broadcast,
-							Payload: payload,
-						}).Encode()
-						if ferr != nil {
-							continue
-						}
-						_ = p.link.Send(runCtx, frame)
+						m.sendGossipFrames(runCtx, p.link, m.wireVersionFor(p.id))
 					}
 				}
 			}
@@ -854,19 +824,52 @@ func (m *meshLifecycle) sendRoomGossip(ctx context.Context, room *WssRoom) {
 		return
 	}
 	m.refreshNeighbors()
-	payload, err := m.gossip.SnapshotBytes(0)
+	// 拆成多条：单个描述符逼近帧上限时，单帧版本只能退化成「只发本地那条」，
+	// 其余节点永远同步不到，拓扑不收敛（见 Gossip.SnapshotFrames）。
+	payloads, err := m.gossip.SnapshotFrames(0)
 	if err != nil {
 		return
 	}
-	frame, err := (&Frame{
-		Version: WireVersionDefault, Type: MsgGossip, TTL: DefaultTTL,
-		Src: m.cfg.NodeID, Dst: broadcastNodeID(), Payload: payload,
-	}).Encode()
-	if err == nil {
-		_ = room.Link(m.cfg.NodeID).Send(ctx, frame)
+	link := room.Link(m.cfg.NodeID)
+	for _, payload := range payloads {
+		frame, err := (&Frame{
+			Version: WireVersionDefault, Type: MsgGossip, TTL: DefaultTTL,
+			Src: m.cfg.NodeID, Dst: broadcastNodeID(), Payload: payload,
+		}).Encode()
+		if err != nil {
+			continue
+		}
+		_ = link.Send(ctx, frame)
 	}
 }
 
+// sendGossipFrames 把当前 LSDB 反熵快照拆帧发给一条链路。
+//
+// 单个描述符逼近帧上限时，单帧版本（SnapshotBytes）只能退化成「只发本地那条」，
+// 其余节点永远同步不到，拓扑不收敛。拆帧后一轮里所有候选都能发出去。
+func (m *meshLifecycle) sendGossipFrames(ctx context.Context, link PeerLink, version byte) {
+	if m.gossip == nil || link == nil {
+		return
+	}
+	payloads, err := m.gossip.SnapshotFrames(0)
+	if err != nil {
+		return
+	}
+	var broadcast NodeID
+	for i := range broadcast {
+		broadcast[i] = 0xff
+	}
+	for _, payload := range payloads {
+		frame, ferr := (&Frame{
+			Version: version, Type: MsgGossip, TTL: DefaultTTL,
+			Src: m.cfg.NodeID, Dst: broadcast, Payload: payload,
+		}).Encode()
+		if ferr != nil {
+			continue
+		}
+		_ = link.Send(ctx, frame)
+	}
+}
 // tunToPeersLoop：TUN 读 IP 包 → 加密 → PeerLink 发送。
 func (m *meshLifecycle) tunToPeersLoop(ctx context.Context) {
 	defer m.wg.Done()

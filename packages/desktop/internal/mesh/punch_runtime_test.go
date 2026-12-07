@@ -79,23 +79,27 @@ func TestCandidateUDP(t *testing.T) {
 	}
 }
 
-func TestNAT4AdvertisesOneObservedIPv4Candidate(t *testing.T) {
+// 对称 NAT 下每条观测端口都不同：必须把观测到的**全部**映射通告出去，
+// 只留第一条会让对端做端口预测时只剩一个样本。
+func TestNAT4AdvertisesAllObservedIPv4Candidates(t *testing.T) {
 	assessment := classifyMappings([]StunMapping{
 		{IP: "203.0.113.5", Port: 5000, Address: "203.0.113.5:5000"},
 		{IP: "203.0.113.5", Port: 5001, Address: "203.0.113.5:5001"},
 	}, 4)
 	lc := &meshLifecycle{nat: assessment}
-	got := 0
+	ports := make(map[string]bool, 4)
 	for _, candidate := range lc.localCandidates() {
 		if candidate.Kind == CandidateServerReflexive && candidate.Addr.V4 != nil {
-			got++
-			if addr := candidateUDP(candidate).String(); addr != "203.0.113.5:5000" {
-				t.Fatalf("IPv4 反射候选=%q", addr)
-			}
+			ports[candidateUDP(candidate).String()] = true
 		}
 	}
-	if got != 1 || assessment.Reflexive != "" {
-		t.Fatalf("NAT4 候选数=%d，稳定映射=%q", got, assessment.Reflexive)
+	for _, want := range []string{"203.0.113.5:5000", "203.0.113.5:5001"} {
+		if !ports[want] {
+			t.Fatalf("缺少反射候选 %q（已通告 %v）", want, ports)
+		}
+	}
+	if assessment.Reflexive != "" {
+		t.Fatalf("对称 NAT 不应给出稳定映射，实际 %q", assessment.Reflexive)
 	}
 }
 

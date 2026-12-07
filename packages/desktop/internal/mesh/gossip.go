@@ -128,6 +128,59 @@ func (g *Gossip) SnapshotBytes(budget int) ([]byte, error) {
 	return (&GossipMessage{Descriptors: cands[:1]}).Encode()
 }
 
+// SnapshotFrames 把反熵快照拆成**多条**不超过 budget 的 Gossip 载荷。
+//
+// SnapshotBytes 只能在预算内截断：一旦单个描述符就逼近 MaxPayload，它只能
+// 退化到「只发本地那条」，其余节点永远同步不到，拓扑不收敛。拆帧后
+// 一轮里所有候选都能发出去，接收端按 (Src, seq) 合并即可。
+//
+// 单个描述符仍装不下时单独成帧——帧体上限由调用方 Encoder 校验，
+// 这里不静默丢弃，让问题在编码处显式报错而不是在网络里消失。
+func (g *Gossip) SnapshotFrames(budget int) ([][]byte, error) {
+	if budget <= 0 || budget > MaxPayload {
+		budget = MaxPayload
+	}
+	g.mu.Lock()
+	g.pruneLocked(time.Now())
+	local := g.localDesc
+	known := make([]NodeDescriptor, 0, len(g.lsdb))
+	for id, d := range g.lsdb {
+		if id == g.selfID {
+			continue
+		}
+		known = append(known, d)
+	}
+	g.mu.Unlock()
+
+	sort.Slice(known, func(i, j int) bool { return lessNodeID(known[i].NodeID, known[j].NodeID) })
+	cands := append([]NodeDescriptor{local}, known...)
+	if len(cands) > gossipMaxDescriptors {
+		cands = cands[:gossipMaxDescriptors]
+	}
+
+	out := make([][]byte, 0, 4)
+	for _, d := range cands {
+		// 逐个描述符落位：能塞进当前帧就塞，塞不下就开新帧。
+		if n := len(out); n > 0 {
+			// 回读上一帧，试加一条再比较长度（比预估精确，且与 Encode 同口径）。
+			prev, derr := DecodeGossip(out[n-1])
+			if derr == nil && prev != nil {
+				prev.Descriptors = append(prev.Descriptors, d)
+				raw, err := prev.Encode()
+				if err == nil && len(raw) <= budget {
+					out[n-1] = raw
+					continue
+				}
+			}
+		}
+		raw, err := (&GossipMessage{Descriptors: []NodeDescriptor{d}}).Encode()
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, raw)
+	}
+	return out, nil
+}
 // pruneLocked 丢弃超过 DescriptorLease 未刷新的条目（本机条目除外）。
 func (g *Gossip) pruneLocked(now time.Time) {
 	changed := false

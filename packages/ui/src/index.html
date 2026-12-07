@@ -11,12 +11,12 @@
       1. 零额外文件 —— Go 版通过 go:embed 打包产物，多一个文件就多一份同步负担
       2. 零网络请求 —— 不会在日志里刷 404
       3. 两个版本（Electron / Go）共用同一份 index.html，天然一致
-    图案与托盘图标同源：紫蓝渐变圆角方块 + 白色 CP。
+    图案与托盘图标同源：系统蓝圆角方块 + 白色 CP。
   -->
   <link
     rel="icon"
     type="image/svg+xml"
-    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%234f7cff'/%3E%3Cstop offset='1' stop-color='%238b5cf6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='7' fill='url(%23g)'/%3E%3Ctext x='16' y='22' font-family='Segoe UI,Arial,sans-serif' font-size='15' font-weight='700' fill='%23fff' text-anchor='middle'%3ECP%3C/text%3E%3C/svg%3E"
+    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23007aff'/%3E%3Ctext x='16' y='22' font-family='Segoe UI,Arial,sans-serif' font-size='15' font-weight='700' fill='%23fff' text-anchor='middle'%3ECP%3C/text%3E%3C/svg%3E"
   />
 
   <style>
@@ -24,42 +24,66 @@
        设计 token —— 与控制面面板共用同一套（见 tmp/design-system.md）
        ============================================================== */
     :root {
-      --bg-base: #090d16;
-      --bg-elevated: #111827;
-      --bg-card: rgba(17, 24, 39, 0.82);
-      --bg-input: #0b111e;
-      --bg-hover: rgba(255, 255, 255, 0.04);
-      --border: rgba(255, 255, 255, 0.08);
-      --border-focus: #3b82f6;
-      --text-main: #f3f4f6;
-      --text-secondary: #9ca3af;
-      --text-muted: #6b7280;
-      --primary: #3b82f6;
-      --primary-hover: #2563eb;
-      --primary-glow: rgba(59, 130, 246, 0.18);
-      --accent: #6366f1;
-      --ok: #10b981;
-      --ok-bg: rgba(16, 185, 129, 0.12);
-      --warn: #f59e0b;
-      --warn-bg: rgba(245, 158, 11, 0.12);
-      --err: #ef4444;
-      --err-bg: rgba(239, 68, 68, 0.12);
-      --radius-sm: 8px;
-      --radius-md: 12px;
-      --radius-lg: 16px;
-      --shadow: 0 10px 30px -10px rgba(0, 0, 0, 0.5);
+      --bg-base: #1c1c1e;
+      --bg-elevated: #2c2c2e;
+      --bg-card: #242426;
+      --bg-input: #1c1c1e;
+      --bg-hover: rgba(255, 255, 255, 0.06);
+      --border: rgba(255, 255, 255, 0.12);
+      --border-focus: #0a84ff;
+      --text-main: #f5f5f7;
+      --text-secondary: #c7c7cc;
+      --text-muted: #aeaeb2;
+      --primary: #0a84ff;
+      --primary-hover: #409cff;
+      --primary-text: #409cff;
+      --primary-fill: #0066d6;
+      --primary-fill-hover: #005bb5;
+      --primary-soft: rgba(10, 132, 255, 0.16);
+      --primary-glow: rgba(10, 132, 255, 0.28);
+      --accent: var(--primary);
+      --ok: #30d158;
+      --ok-bg: rgba(48, 209, 88, 0.14);
+      --warn: #ff9f0a;
+      --warn-bg: rgba(255, 159, 10, 0.14);
+      --err: #ff6961;
+      --err-bg: rgba(255, 69, 58, 0.14);
+      /* 4pt spacing grid */
+      --space-1: 4px;
+      --space-2: 8px;
+      --space-3: 12px;
+      --space-4: 16px;
+      --space-5: 20px;
+      --space-6: 24px;
+      --space-8: 32px;
+      /* Integer type scale (Operate density) */
+      --text-xs: 11px;
+      --text-sm: 12px;
+      --text-base: 13px;
+      --text-md: 15px;
+      --text-lg: 17px;
+      --radius-sm: 6px;
+      --radius-md: 8px;
+      --radius-lg: 10px;
+      --radius-full: 999px;
+      --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Helvetica Neue", "Segoe UI", "Microsoft YaHei", sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.22);
+      --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.34);
+      --shadow: var(--shadow-sm);
+      --surface-subtle: rgba(255, 255, 255, 0.04);
+      --surface-sunken: rgba(0, 0, 0, 0.18);
+      --border-strong: rgba(255, 255, 255, 0.20);
+      --label-text: #e5e5ea;
+      --code-text: #64d2ff;
+      --info-text: #64d2ff;
       /* 终端 / 日志块底色 */
-      --bg-terminal: #060911;
+      --bg-terminal: #161617;
       /* 分段导航的底槽 */
-      --bg-nav: #0d1322;
+      --bg-nav: #2c2c2e;
       /* 普通按钮底色（描边类按钮的兜底） */
-      --bg-btn: #1e293b;
-      --bg-btn-hover: #334155;
-      /*
-        兼容旧变量名：renderer.ts 生成的 HTML 里仍会引用 var(--muted)。
-        注意 —— 自定义属性的 var() 是在「声明它的那一层」就完成替换的，
-        所以亮色模式里必须再声明一次，否则子元素拿到的仍是深色值。
-      */
+      --bg-btn: #3a3a3c;
+      --bg-btn-hover: #48484a;
       --muted: var(--text-secondary);
       --line: var(--border);
     }
@@ -70,31 +94,42 @@
        -------------------------------------------------------------- */
     body.light,
     html[data-theme="light"] body {
-      --bg-base: #f2f5fa;
+      --bg-base: #f5f5f7;
       --bg-elevated: #ffffff;
-      --bg-card: rgba(255, 255, 255, 0.92);
-      --bg-input: #eef2f7;
-      --bg-hover: rgba(0, 0, 0, 0.04);
-      --border: rgba(15, 23, 42, 0.12);
-      --border-focus: #2563eb;
-      --text-main: #0f172a;
-      --text-secondary: #475569;
-      --text-muted: #94a3b8;
-      --primary: #2563eb;
-      --primary-hover: #1d4ed8;
-      --primary-glow: rgba(37, 99, 235, 0.14);
-      --accent: #4f46e5;
-      --ok: #059669;
-      --ok-bg: rgba(5, 150, 105, 0.12);
-      --warn: #d97706;
-      --warn-bg: rgba(217, 119, 6, 0.14);
-      --err: #dc2626;
-      --err-bg: rgba(220, 38, 38, 0.12);
-      --shadow: 0 10px 30px -12px rgba(15, 23, 42, 0.18);
-      --bg-terminal: #f6f8fc;
-      --bg-nav: #ffffff;
-      --bg-btn: #e5eaf2;
-      --bg-btn-hover: #d5dde8;
+      --bg-card: #ffffff;
+      --bg-input: #ffffff;
+      --bg-hover: rgba(0, 0, 0, 0.045);
+      --border: rgba(0, 0, 0, 0.12);
+      --border-focus: #007aff;
+      --text-main: #1d1d1f;
+      --text-secondary: #48484a;
+      --text-muted: #636366;
+      --primary: #007aff;
+      --primary-hover: #005bb5;
+      --primary-text: #0066d6;
+      --primary-fill: #0066d6;
+      --primary-fill-hover: #005bb5;
+      --primary-soft: rgba(0, 122, 255, 0.10);
+      --primary-glow: rgba(0, 122, 255, 0.24);
+      --accent: var(--primary);
+      --ok: #1f7a37;
+      --ok-bg: rgba(31, 122, 55, 0.10);
+      --warn: #9a5b00;
+      --warn-bg: rgba(154, 91, 0, 0.10);
+      --err: #d70015;
+      --err-bg: rgba(215, 0, 21, 0.08);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.10);
+      --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.18);
+      --surface-subtle: rgba(0, 0, 0, 0.035);
+      --surface-sunken: rgba(0, 0, 0, 0.045);
+      --border-strong: rgba(0, 0, 0, 0.22);
+      --label-text: #2c2c2e;
+      --code-text: #0066d6;
+      --info-text: #0066d6;
+      --bg-terminal: #f5f5f7;
+      --bg-nav: #e8e8ed;
+      --bg-btn: #e8e8ed;
+      --bg-btn-hover: #dcdce1;
       --muted: var(--text-secondary);
       --line: var(--border);
     }
@@ -103,70 +138,88 @@
     html, body { height: 100%; }
     body {
       background-color: var(--bg-base);
-      /* 顶部极光渐变：深空灰蓝基调 */
-      background-image:
-        radial-gradient(ellipse 80% 50% at 50% -15%, rgba(59, 130, 246, 0.18), transparent),
-        radial-gradient(ellipse 50% 40% at 85% 10%, rgba(99, 102, 241, 0.1), transparent);
-      background-attachment: fixed;
       color: var(--text-main);
-      font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font: var(--text-base)/1.45 var(--font-sans);
       overflow: hidden;
       -webkit-font-smoothing: antialiased;
     }
-    a { color: var(--primary); text-decoration: none; transition: color .15s; }
-    a:hover { color: #60a5fa; text-decoration: underline; }
+    a { color: var(--primary-text); text-decoration: none; transition: color .15s; }
+    a:hover { color: var(--primary-hover); text-decoration: underline; }
+    :focus-visible {
+      outline: 2px solid var(--primary);
+      outline-offset: 2px;
+    }
+    input:focus-visible, select:focus-visible, textarea:focus-visible {
+      outline-offset: 0;
+    }
+    ::placeholder { color: var(--text-muted); opacity: 1; }
 
     /* 用 height:100% 而不是 100vh：窗口最大化时内容区随窗口一起扩展，
        不会在底部留出大片空白 */
     .app { height: 100%; display: flex; flex-direction: column; }
 
+    /* 线性图标：同一描边/圆角，颜色继承上下文（SF Symbols 式） */
+    .icon {
+      width: 16px; height: 16px; flex: 0 0 auto;
+      fill: none; stroke: currentColor; stroke-width: 1.8;
+      stroke-linecap: round; stroke-linejoin: round;
+      vertical-align: -3px;
+    }
+    .icon use { pointer-events: none; }
+    .card h2 .icon { color: var(--text-secondary); }
+    nav.tabs button .icon { color: var(--text-secondary); }
+    nav.tabs button.active .icon { color: var(--primary); }
+    .icon-inline { width: 13px; height: 13px; color: var(--text-muted); vertical-align: -2px; }
+    #btnTheme .icon { width: 17px; height: 17px; }
+    html[data-theme="light"] #btnTheme .icon-moon { display: none; }
+    html[data-theme="dark"] #btnTheme .icon-sun { display: none; }
+
     /* --------------------------------------------------------------
        顶栏
        -------------------------------------------------------------- */
     header.top {
-      display: flex; align-items: center; gap: 13px;
-      padding: 12px 20px 10px;
+      display: flex; align-items: center; gap: var(--space-3);
+      padding: var(--space-3) var(--space-5) var(--space-2);
       border-bottom: 1px solid var(--border);
       flex: 0 0 auto;
     }
     .logo {
-      width: 34px; height: 34px; border-radius: 10px;
-      background: linear-gradient(135deg, var(--primary), var(--accent));
-      box-shadow: 0 4px 14px rgba(59, 130, 246, 0.32);
+      width: 34px; height: 34px; border-radius: var(--radius-lg);
+      background: var(--primary-fill);
       display: grid; place-items: center;
-      font-weight: 700; font-size: 14px; color: #fff; letter-spacing: .5px;
+      font-weight: 700; font-size: var(--text-md); color: #fff; letter-spacing: .5px;
       flex: 0 0 auto;
     }
     /* logo 下方的版本号：一眼看清跑的是哪个版本 */
-    .logo-box { display: flex; flex-direction: column; align-items: center; gap: 3px; flex: 0 0 auto; }
+    .logo-box { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); flex: 0 0 auto; }
     .app-version {
-      font-size: 10px; line-height: 1; color: var(--text-muted);
+      font-size: var(--text-xs); line-height: 1; color: var(--text-muted);
       font-variant-numeric: tabular-nums; letter-spacing: .02em;
       white-space: nowrap;
     }
     header.top .brand { min-width: 0; }
-    header.top h1 { font-size: 15.5px; font-weight: 600; line-height: 1.25; letter-spacing: -0.01em; }
-    header.top .sub { color: var(--text-secondary); font-size: 12px; line-height: 1.3; margin-top: 2px; }
+    header.top h1 { font-size: var(--text-lg); font-weight: 600; line-height: 1.25; letter-spacing: -0.01em; }
+    header.top .sub { color: var(--text-secondary); font-size: var(--text-sm); line-height: 1.3; margin-top: var(--space-1); }
     .spacer { flex: 1; }
-    .top-actions { display: flex; align-items: center; gap: 8px; }
+    .top-actions { display: flex; align-items: center; gap: var(--space-2); }
 
     /* --------------------------------------------------------------
        胶囊分段导航
        -------------------------------------------------------------- */
     nav.tabs {
-      display: flex; gap: 4px; flex-wrap: wrap;
+      display: flex; gap: 2px; flex-wrap: wrap;
       background: var(--bg-nav); border: 1px solid var(--border);
-      padding: 5px; border-radius: var(--radius-md);
-      margin: 12px auto 0; width: calc(100% - 40px); max-width: 1160px;
+      padding: 2px; border-radius: var(--radius-md);
+      margin: var(--space-3) auto 0; width: calc(100% - 40px); max-width: 1160px;
       flex: 0 0 auto;
     }
     nav.tabs button {
       flex: 1 1 0; min-width: 108px;
       background: transparent; border: none; border-radius: var(--radius-sm);
       color: var(--text-secondary);
-      padding: 8px 12px; font-size: 13px; font-weight: 500;
+      padding: var(--space-2) var(--space-3); font-size: var(--text-base); font-weight: 500;
       font-family: inherit; cursor: pointer;
-      display: inline-flex; align-items: center; justify-content: center; gap: 7px;
+      display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
       transition: all .15s ease;
     }
     /*
@@ -177,9 +230,9 @@
     nav.tabs button[hidden], .subtabs button[hidden], .btn[hidden] { display: none !important; }
     nav.tabs button:hover { color: var(--text-main); background: var(--bg-hover); }
     nav.tabs button.active {
-      background: linear-gradient(135deg, var(--primary), var(--accent));
-      color: #fff; font-weight: 600;
-      box-shadow: 0 2px 10px rgba(59, 130, 246, 0.3);
+      background: var(--bg-elevated);
+      color: var(--text-main); font-weight: 600;
+      box-shadow: var(--shadow-sm);
     }
 
     /*
@@ -188,27 +241,27 @@
       视觉上一重一轻，用户不会误以为切到了别的页面。
     */
     .subtabs {
-      display: inline-flex; gap: 4px; margin-bottom: 12px;
+      display: inline-flex; gap: 2px; margin-bottom: var(--space-3);
       background: var(--bg-nav); border: 1px solid var(--border);
-      padding: 4px; border-radius: var(--radius-md);
+      padding: 2px; border-radius: var(--radius-md);
     }
     .subtabs button {
       background: transparent; border: none; border-radius: var(--radius-sm);
       color: var(--text-secondary);
-      padding: 7px 18px; font-size: 13px; font-weight: 500;
+      padding: var(--space-2) var(--space-4); font-size: var(--text-base); font-weight: 500;
       font-family: inherit; cursor: pointer; transition: all .15s ease;
     }
     .subtabs button:hover { color: var(--text-main); background: var(--bg-hover); }
     .subtabs button.active {
-      background: var(--bg-card); color: var(--text-main); font-weight: 600;
-      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.08);
+      background: var(--bg-elevated); color: var(--text-main); font-weight: 600;
+      box-shadow: var(--shadow-sm);
     }
 
     /* --------------------------------------------------------------
        主体：页面区（滚动）+ 常驻日志面板
        -------------------------------------------------------------- */
     .body { flex: 1 1 auto; display: flex; flex-direction: column; min-height: 0; }
-    .pages { flex: 1 1 auto; overflow-y: auto; padding: 18px 20px 26px; min-height: 0; }
+    .pages { flex: 1 1 auto; overflow-y: auto; padding: var(--space-4) var(--space-5) var(--space-6); min-height: 0; }
     /* 1160px：优选页字段较多，1060px 时两列输入框会被挤得很窄 */
     .page { display: none; max-width: 1160px; margin: 0 auto; }
     .page.active { display: block; }
@@ -284,7 +337,7 @@
       width: 44px;
       height: 3px;
       margin-left: -22px;
-      border-radius: 2px;
+      border-radius: var(--radius-sm);
       background: var(--border);
       transition: background .15s;
     }
@@ -301,7 +354,7 @@
       align-items: center;
       justify-content: space-between;
       /* 用 padding 精确控制高度，配合 line-height 避免高 DPI 下被压扁 */
-      padding: 6px 16px;
+      padding: var(--space-1) var(--space-4);
       min-height: 30px;
       border-bottom: 1px solid var(--border);
       flex: 0 0 auto;
@@ -316,22 +369,22 @@
     .log-head .title {
       display: flex;
       align-items: center;
-      gap: 7px;
-      font-size: 12px;
+      gap: var(--space-2);
+      font-size: var(--text-sm);
       color: var(--text-secondary);
       line-height: 1.2;
     }
     .log-head .arrow {
       color: var(--text-muted);
-      font-size: 10px;
+      font-size: var(--text-xs);
       line-height: 1;
       transition: transform .18s;
     }
     .log-panel.collapsed .log-head .arrow { transform: rotate(-90deg); }
-    .log-head span { font-size: 12px; color: var(--text-secondary); line-height: 1.2; }
+    .log-head span { font-size: var(--text-sm); color: var(--text-secondary); line-height: 1.2; }
     .log-head button {
       background: transparent; border: 1px solid var(--border); color: var(--text-secondary);
-      border-radius: 6px; padding: 2px 9px; font-size: 11.5px; cursor: pointer;
+      border-radius: var(--radius-sm); padding: var(--space-1) var(--space-2); font-size: var(--text-xs); cursor: pointer;
       font-family: inherit; line-height: 1.4;
       /* 按钮也不能被压缩 */
       flex-shrink: 0;
@@ -343,7 +396,7 @@
       flex: 0 0 auto;
       overflow-y: auto;
       overflow-x: hidden;
-      padding: 8px 16px 12px;
+      padding: var(--space-2) var(--space-4) var(--space-3);
       margin: 0;
       /*
        * 用 `vh` 而不是 `%`：
@@ -357,21 +410,21 @@
       height: calc(var(--log-ratio, 0.28) * (100vh - 110px));
       min-height: 60px;
       max-height: calc(100vh - 150px);
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 11.5px;
+      font-family: var(--font-mono);
+      font-size: var(--text-xs);
       line-height: 1.55;
     }
-    .log-line { padding: 1px 0; white-space: pre-wrap; word-break: break-all; }
-    .log-line .t { color: var(--text-muted); margin-right: 8px; }
+    .log-line { padding: var(--space-1) 0; white-space: pre-wrap; word-break: break-all; }
+    .log-line .t { color: var(--text-muted); margin-right: var(--space-2); }
     .log-line.ok { color: var(--ok); }
     .log-line.warn { color: var(--warn); }
     .log-line.err { color: var(--err); }
 
     /* 链式代理的部署输出：等宽 + 可滚动，长日志不撑破卡片 */
     .chain-out {
-      margin: 10px 0 0; padding: 10px 12px; max-height: 260px; overflow: auto;
-      background: var(--bg-input); border: 1px solid var(--border); border-radius: 8px;
-      font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 12px;
+      margin: var(--space-2) 0 0; padding: var(--space-2) var(--space-3); max-height: 260px; overflow: auto;
+      background: var(--bg-input); border: 1px solid var(--border); border-radius: var(--radius-md);
+      font-family: var(--font-mono); font-size: var(--text-sm);
       line-height: 1.55; white-space: pre-wrap; word-break: break-all;
       color: var(--text-secondary);
     }
@@ -390,7 +443,7 @@
 
     /* 矮窗口时把标题条压小一点，避免占掉内容 */
     @media (max-height: 600px) {
-      .log-head { padding: 4px 16px; min-height: 26px; }
+      .log-head { padding: var(--space-1) var(--space-4); min-height: 26px; }
       .log { min-height: 50px; }
     }
 
@@ -399,64 +452,54 @@
        -------------------------------------------------------------- */
     .card {
       background: var(--bg-card);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
       border: 1px solid var(--border);
       border-radius: var(--radius-lg);
-      padding: 20px 22px;
-      margin-bottom: 16px;
-      box-shadow: var(--shadow);
+      padding: var(--space-5) var(--space-5);
+      margin-bottom: var(--space-4);
     }
     .card h2 {
-      display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
-      font-size: 15.5px; font-weight: 600; margin-bottom: 6px; line-height: 1.4;
-    }
-    .card h2 .dot {
-      width: 8px; height: 8px; border-radius: 50%;
-      background: var(--primary); box-shadow: 0 0 8px var(--primary);
-      flex: 0 0 auto;
+      display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap;
+      font-size: var(--text-md); font-weight: 600; margin-bottom: var(--space-1); line-height: 1.4;
     }
     .card .desc {
-      color: var(--text-secondary); font-size: 12.5px;
-      line-height: 1.65; margin-bottom: 14px;
+      color: var(--text-secondary); font-size: var(--text-sm);
+      line-height: 1.5; margin-bottom: var(--space-3);
     }
-    /* 强调卡：一键优选等主推操作 */
+    /* 强调卡：一键优选等主推操作（只用边框层级，不用渐变/发光） */
     .card.accent {
-      border-color: rgba(59, 130, 246, 0.35);
-      background:
-        linear-gradient(135deg, rgba(59, 130, 246, 0.10), rgba(99, 102, 241, 0.05)),
-        var(--bg-card);
-    }
-    body.light .card.accent {
-      border-color: rgba(37, 99, 235, 0.32);
-      background:
-        linear-gradient(135deg, rgba(37, 99, 235, 0.07), rgba(79, 70, 229, 0.04)),
-        var(--bg-card);
+      border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
     }
 
     /* --------------------------------------------------------------
        表单
        -------------------------------------------------------------- */
-    label { display: block; font-size: 12.5px; font-weight: 500; color: #cbd5e1; margin: 0 0 6px; }
-    body.light label { color: #334155; }
+    label { display: block; font-size: var(--text-sm); font-weight: 500; color: var(--label-text); margin: 0 0 var(--space-1); }
     input[type="text"], input[type="password"], input[type="number"], select, textarea {
       width: 100%; background: var(--bg-input); color: var(--text-main);
       border: 1px solid var(--border); border-radius: var(--radius-sm);
-      padding: 9px 12px; font-size: 13px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      padding: var(--space-2) var(--space-3); font-size: var(--text-base);
+      font-family: inherit;
       outline: none;
       transition: border-color .15s, box-shadow .15s;
     }
     input:focus, select:focus, textarea:focus {
       border-color: var(--border-focus);
-      box-shadow: 0 0 0 3px var(--primary-glow);
     }
     select { font-family: inherit; cursor: pointer; }
-    select[multiple] { min-height: 118px; padding: 6px 8px; line-height: 1.7; }
-    textarea { resize: vertical; min-height: 92px; line-height: 1.6; }
-    .field { margin-bottom: 14px; }
-    .grid { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
-    .row { display: flex; gap: 10px; }
+    /* 等宽只用于 token / 域名 / IP / 路径 / 代码等技术标识 */
+    input[type="password"], input[type="number"], textarea,
+    input[id*="Token"], input[id*="Host"], input[id*="Domain"], input[id*="Path"],
+    input[id*="Uuid"], input[id*="Url"], input[id*="Addr"], input[id*="Endpoint"],
+    input[id*="Project"], input[id*="WorkerName"], input[id*="ZoneId"],
+    input[id$="Id"], input[id$="Ip"], input[id$="Vip"], input[id$="Pub"] {
+      font-family: var(--font-mono);
+    }
+    #taskDesc { font-family: inherit; }
+    select[multiple] { min-height: 118px; padding: var(--space-1) var(--space-2); line-height: 1.5; }
+    textarea { resize: vertical; min-height: 92px; line-height: 1.5; }
+    .field { margin-bottom: var(--space-3); }
+    .grid { display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); }
+    .row { display: flex; gap: var(--space-2); }
     .row > * { flex: 1; min-width: 0; }
     .row > .btn { flex: 0 0 auto; }
     /* 分栏容器：一行里的左右两栏，每栏可纵向叠多个字段 */
@@ -477,7 +520,7 @@
       .grid > .span-2 { grid-column: auto; }
     }
     /* 输入框 + 小按钮同一行：输入框吃掉剩余宽度，按钮不收缩 */
-    .field-inline { display: flex; gap: 8px; }
+    .field-inline { display: flex; gap: var(--space-2); }
     .field-inline > input,
     .field-inline > select { flex: 1 1 auto; min-width: 0; }
     .field-inline > .btn { flex: 0 0 auto; }
@@ -493,12 +536,12 @@
     .pair-grid {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 14px 20px;
+      gap: var(--space-3) var(--space-5);
     }
     .pair {
       display: grid;
       grid-template-columns: repeat(2, minmax(0, 1fr));
-      gap: 10px 14px;
+      gap: var(--space-2) var(--space-3);
       align-content: start;
     }
     .pair.trio {
@@ -519,23 +562,21 @@
        提示文字：三级层次（tip 最弱 → hint → muted）
        -------------------------------------------------------------- */
     .tip {
-      color: var(--text-muted); font-size: 11.5px;
-      margin-top: 6px; line-height: 1.7;
+      color: var(--text-muted); font-size: var(--text-xs);
+      margin-top: var(--space-1); line-height: 1.5;
     }
     .tip b { color: var(--text-secondary); font-weight: 500; }
-    .hint { color: var(--text-secondary); font-size: 12.5px; line-height: 1.7; margin: 0 0 14px; }
-    .muted { color: var(--text-muted); font-size: 12.5px; }
+    .hint { color: var(--text-secondary); font-size: var(--text-sm); line-height: 1.5; margin: 0 0 var(--space-3); }
+    .muted { color: var(--text-muted); font-size: var(--text-sm); }
     /* 带边框的说明块（对比度介于 tip 与正文之间） */
     .note {
-      background: rgba(255, 255, 255, 0.025);
+      background: var(--surface-subtle);
       border: 1px solid var(--border);
-      border-left: 3px solid var(--primary);
-      border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
-      padding: 11px 14px; font-size: 12.5px; line-height: 1.8;
+      border-radius: var(--radius-md);
+      padding: var(--space-3) var(--space-3); font-size: var(--text-sm); line-height: 1.55;
       color: var(--text-secondary);
-      margin-top: 10px;
+      margin-top: var(--space-2);
     }
-    body.light .note { background: rgba(37, 99, 235, 0.06); }
     .note b { color: var(--text-main); font-weight: 500; }
 
     /* --------------------------------------------------------------
@@ -543,46 +584,39 @@
        -------------------------------------------------------------- */
     .btn {
       border: 1px solid transparent; border-radius: var(--radius-sm);
-      padding: 8px 15px; font-size: 13px; font-weight: 500;
+      padding: var(--space-2) var(--space-4); font-size: var(--text-base); font-weight: 500;
       cursor: pointer; font-family: inherit; color: var(--text-main);
+      font-variant-numeric: tabular-nums;
       background: var(--bg-btn);
-      display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+      display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1);
       transition: background .15s, border-color .15s, transform .1s, filter .15s;
     }
     .btn:hover:not(:disabled) { background: var(--bg-btn-hover); }
     .btn:active:not(:disabled) { transform: translateY(1px); }
-    /* 主按钮：渐变 + 发光 */
+    /* 主按钮：实色系统蓝 */
     .btn.primary, .btn-primary {
-      background: linear-gradient(135deg, var(--primary), var(--accent));
-      color: #fff; border-color: rgba(255, 255, 255, 0.1);
-      box-shadow: 0 2px 10px rgba(59, 130, 246, 0.25);
+      background: var(--primary-fill);
+      color: #fff; border-color: transparent;
     }
     .btn.primary:hover:not(:disabled), .btn-primary:hover:not(:disabled) {
-      background: linear-gradient(135deg, var(--primary), var(--accent));
-      filter: brightness(1.08);
+      background: var(--primary-fill-hover);
     }
     /* 次按钮：描边 */
     .btn.ghost, .btn-ghost {
-      background: rgba(255, 255, 255, 0.03);
+      background: var(--bg-elevated);
       border-color: var(--border); color: var(--text-main);
     }
     .btn.ghost:hover:not(:disabled), .btn-ghost:hover:not(:disabled) {
-      background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.18);
+      background: var(--bg-hover); border-color: var(--border-strong);
     }
     .btn.danger, .btn-danger {
-      background: var(--err-bg); border-color: rgba(239, 68, 68, 0.3); color: #fca5a5;
+      background: var(--err-bg); border-color: color-mix(in srgb, var(--err) 35%, transparent); color: var(--err);
     }
-    .btn.danger:hover:not(:disabled), .btn-danger:hover:not(:disabled) { background: rgba(239, 68, 68, 0.2); }
-    /* 亮色模式下描边按钮需要实底，否则在半透明白卡片上看不见 */
-    body.light .btn.ghost, body.light .btn-ghost { background: #ffffff; }
-    body.light .btn.ghost:hover:not(:disabled), body.light .btn-ghost:hover:not(:disabled) {
-      background: #eef2f7; border-color: rgba(15, 23, 42, 0.22);
-    }
-    body.light .btn.icon-btn { background: #ffffff; }
-    .btn.sm { padding: 5px 10px; font-size: 12px; border-radius: 6px; }
-    .btn.icon-btn { padding: 6px 10px; font-size: 15px; line-height: 1; }
+    .btn.danger:hover:not(:disabled), .btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--err) 18%, transparent); }
+    .btn.sm { padding: var(--space-1) var(--space-2); font-size: var(--text-sm); border-radius: var(--radius-sm); }
+    .btn.icon-btn { padding: var(--space-1) var(--space-2); font-size: var(--text-md); line-height: 1; }
     .btn:disabled { opacity: .45; cursor: not-allowed; }
-    .btn-row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 6px; }
+    .btn-row { display: flex; gap: var(--space-2); flex-wrap: wrap; margin-top: var(--space-1); }
 
     /* --------------------------------------------------------------
        布尔开关（滑动开关）
@@ -592,21 +626,20 @@
        renderer.ts 读 .checked 的逻辑一行都不用改。
        -------------------------------------------------------------- */
     .switch-box {
-      display: flex; align-items: center; justify-content: space-between; gap: 14px;
-      padding: 11px 14px; border: 1px solid var(--border); border-radius: var(--radius-sm);
-      background: rgba(255, 255, 255, 0.015);
-      margin-bottom: 10px; cursor: pointer;
+      display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
+      padding: var(--space-3) var(--space-3); border: 1px solid var(--border); border-radius: var(--radius-sm);
+      background: var(--surface-subtle);
+      margin-bottom: var(--space-2); cursor: pointer;
       position: relative;
       transition: border-color .2s, background .2s;
     }
-    body.light .switch-box { background: rgba(15, 23, 42, 0.02); }
     .switch-box .sw-info { flex: 1; min-width: 0; }
     .switch-box .sw-title {
-      display: block; font-size: 13.5px; font-weight: 500; color: var(--text-main);
+      display: block; font-size: var(--text-base); font-weight: 500; color: var(--text-main);
     }
     .switch-box .sw-desc {
-      display: block; font-size: 12px; color: var(--text-secondary);
-      margin-top: 3px; line-height: 1.5;
+      display: block; font-size: var(--text-sm); color: var(--text-secondary);
+      margin-top: var(--space-1); line-height: 1.5;
     }
     .switch-box input[type="checkbox"] {
       position: absolute; opacity: 0; width: 1px; height: 1px;
@@ -614,47 +647,44 @@
     }
     .switch {
       position: relative; flex: 0 0 auto;
-      width: 40px; height: 22px; border-radius: 999px;
-      background: rgba(148, 163, 184, 0.35);
+      width: 40px; height: 22px; border-radius: var(--radius-full);
+      background: var(--border-strong);
       border: 1px solid var(--border);
       transition: background .18s, border-color .18s;
     }
     .switch::after {
       content: ''; position: absolute; top: 2px; left: 2px;
       width: 16px; height: 16px; border-radius: 50%;
-      background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+      background: #fff; box-shadow: var(--shadow-sm);
       transition: transform .18s ease;
     }
     .switch-box input[type="checkbox"]:checked + .switch {
-      background: var(--primary); border-color: var(--primary);
+      background: var(--primary-fill); border-color: var(--primary-fill);
     }
     .switch-box input[type="checkbox"]:checked + .switch::after { transform: translateX(18px); }
     .switch-box input[type="checkbox"]:focus-visible + .switch {
-      box-shadow: 0 0 0 3px var(--primary-glow);
+      outline: 2px solid var(--primary);
+      outline-offset: 2px;
     }
     .switch-box:has(input[type="checkbox"]:checked) {
-      border-color: rgba(59, 130, 246, 0.45);
-      background: rgba(59, 130, 246, 0.06);
-    }
-    body.light .switch-box:has(input[type="checkbox"]:checked) {
-      border-color: rgba(37, 99, 235, 0.45);
-      background: rgba(37, 99, 235, 0.05);
+      border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+      background: var(--primary-soft);
     }
 
     /* 单选 / 多选的胶囊样式 */
-    .radios { display: flex; gap: 8px; flex-wrap: wrap; }
+    .radios { display: flex; gap: var(--space-2); flex-wrap: wrap; }
     .chk {
-      display: inline-flex; align-items: center; gap: 7px;
-      padding: 7px 13px; border-radius: var(--radius-sm);
+      display: inline-flex; align-items: center; gap: var(--space-2);
+      padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm);
       border: 1px solid var(--border); background: var(--bg-input);
-      font-size: 13px; color: var(--text-secondary);
+      font-size: var(--text-base); color: var(--text-secondary);
       cursor: pointer; user-select: none; margin: 0;
       transition: all .15s;
     }
-    .chk:hover { border-color: rgba(255, 255, 255, 0.2); color: var(--text-main); }
+    .chk:hover { border-color: var(--border-strong); color: var(--text-main); }
     .chk input { width: 14px; height: 14px; margin: 0; accent-color: var(--primary); cursor: pointer; }
     .chk:has(input:checked) {
-      background: var(--primary-glow); border-color: var(--primary);
+      background: var(--primary-soft); border-color: var(--primary);
       color: var(--text-main); font-weight: 500;
     }
 
@@ -662,25 +692,21 @@
        状态徽标
        -------------------------------------------------------------- */
     .badge {
-      display: inline-flex; align-items: center; gap: 5px;
-      font-size: 11.5px; font-weight: 500;
-      padding: 3px 10px; border-radius: 999px;
+      display: inline-flex; align-items: center; gap: var(--space-1);
+      font-variant-numeric: tabular-nums;
+      font-size: var(--text-xs); font-weight: 500;
+      padding: var(--space-1) var(--space-2); border-radius: var(--radius-full);
       border: 1px solid transparent;
     }
-    .badge.ok { background: var(--ok-bg); color: var(--ok); border-color: rgba(16, 185, 129, 0.3); }
-    .badge.warn { background: var(--warn-bg); color: var(--warn); border-color: rgba(245, 158, 11, 0.3); }
-    .badge.err { background: var(--err-bg); color: var(--err); border-color: rgba(239, 68, 68, 0.3); }
-    .badge.info { background: rgba(59, 130, 246, 0.12); color: #60a5fa; border-color: rgba(59, 130, 246, 0.3); }
-    body.light .badge.ok { border-color: rgba(5, 150, 105, 0.3); }
-    body.light .badge.warn { border-color: rgba(217, 119, 6, 0.3); }
-    body.light .badge.err { border-color: rgba(220, 38, 38, 0.3); }
-    body.light .badge.info { border-color: rgba(37, 99, 235, 0.3); }
+    .badge.ok { background: var(--ok-bg); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
+    .badge.warn { background: var(--warn-bg); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+    .badge.err { background: var(--err-bg); color: var(--err); border-color: color-mix(in srgb, var(--err) 35%, transparent); }
+    .badge.info { background: var(--primary-soft); color: var(--info-text); border-color: color-mix(in srgb, var(--primary) 35%, transparent); }
     .pill {
-      padding: 4px 12px; border-radius: 999px;
-      background: rgba(255, 255, 255, 0.04); border: 1px solid var(--border);
-      font-size: 12.5px; color: var(--text-secondary);
+      padding: var(--space-1) var(--space-3); border-radius: var(--radius-full);
+      background: var(--bg-hover); border: 1px solid var(--border);
+      font-size: var(--text-sm); color: var(--text-secondary);
     }
-    body.light .pill { background: rgba(15, 23, 42, 0.04); }
 
     /* --------------------------------------------------------------
        内核版本三行表（已部署 / 最新发布 / 本程序内置）
@@ -690,37 +716,37 @@
        用户分不清谁是谁。
        -------------------------------------------------------------- */
     .vertable {
-      margin-top: 8px;
-      display: flex; flex-direction: column; gap: 3px;
-      font-size: 12.5px;
+      margin-top: var(--space-2);
+      display: flex; flex-direction: column; gap: var(--space-1);
+      font-size: var(--text-sm);
     }
-    .verrow { display: flex; gap: 10px; align-items: baseline; }
+    .verrow { display: flex; gap: var(--space-2); align-items: baseline; }
     .verlabel {
       color: var(--muted); min-width: 72px; flex: none;
       cursor: help; border-bottom: 1px dotted var(--border);
     }
-    .verval { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--text-main); }
+    .verval { font-family: var(--font-mono); color: var(--text-main); }
     /* 版本表里所有 .dim（整行降级 + 行内的构建指纹）统一走弱化色 */
     .vertable .dim { color: var(--muted); }
     .vertag {
-      margin-left: 6px; font-size: 11px; padding: 1px 6px;
-      border-radius: 999px; background: var(--warn-bg); color: var(--warn);
+      margin-left: var(--space-1); font-size: var(--text-xs); padding: var(--space-1) var(--space-1);
+      border-radius: var(--radius-full); background: var(--warn-bg); color: var(--warn);
     }
 
     /* --------------------------------------------------------------
        提示框
        -------------------------------------------------------------- */
     .secure {
-      background: var(--ok-bg); border: 1px solid rgba(16, 185, 129, 0.22);
-      border-radius: var(--radius-md); padding: 14px 16px;
-      font-size: 12.5px; line-height: 1.9; color: var(--text-secondary);
+      background: var(--ok-bg); border: 1px solid color-mix(in srgb, var(--ok) 30%, transparent);
+      border-radius: var(--radius-md); padding: var(--space-3) var(--space-4);
+      font-size: var(--text-sm); line-height: 1.55; color: var(--text-secondary);
     }
     .secure b { color: var(--ok); }
     /* 警示框：用于「先关代理」这类必须看见的提醒 */
     .warnbox {
-      background: var(--warn-bg); border: 1px solid rgba(245, 158, 11, 0.28);
-      border-radius: var(--radius-md); padding: 13px 15px;
-      font-size: 12.5px; line-height: 1.85; color: var(--text-secondary);
+      background: var(--warn-bg); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+      border-radius: var(--radius-md); padding: var(--space-3) var(--space-4);
+      font-size: var(--text-sm); line-height: 1.55; color: var(--text-secondary);
     }
     .warnbox b { color: var(--warn); }
 
@@ -729,33 +755,33 @@
        —— 多实例选错 KV 会让后续所有功能都作用到错的实例上
        -------------------------------------------------------------- */
     .cred-alert {
-      display: flex; gap: 10px; align-items: flex-start;
-      margin-top: 12px; padding: 14px 16px;
+      display: flex; gap: var(--space-2); align-items: flex-start;
+      margin-top: var(--space-3); padding: var(--space-3) var(--space-4);
       border-radius: var(--radius-md);
       border: 1px solid transparent;
-      font-size: 13px; font-weight: 600; line-height: 1.8;
+      font-size: var(--text-base); font-weight: 600; line-height: 1.55;
     }
     .cred-alert[hidden] { display: none; }
-    .cred-alert .ico { flex: 0 0 auto; font-size: 17px; line-height: 1.35; }
+    .cred-alert .ico { flex: 0 0 auto; display: inline-flex; margin-top: 2px; }
+    .cred-alert .ico .icon { width: 18px; height: 18px; }
     .cred-alert .msg { flex: 1; min-width: 0; }
     .cred-alert .msg code {
-      font-weight: 500; font-size: 11.5px;
-      background: rgba(0, 0, 0, 0.18); border-color: transparent;
+      font-weight: 500; font-size: var(--text-xs);
+      background: var(--surface-sunken); border-color: transparent;
     }
-    .cred-alert.danger { background: var(--err-bg); border-color: rgba(239, 68, 68, 0.45); color: var(--err); }
-    .cred-alert.warn { background: var(--warn-bg); border-color: rgba(245, 158, 11, 0.45); color: var(--warn); }
-    .cred-alert.ok { background: var(--ok-bg); border-color: rgba(16, 185, 129, 0.45); color: var(--ok); }
-    body.light .cred-alert .msg code { background: rgba(0, 0, 0, 0.06); }
+    .cred-alert.danger { background: var(--err-bg); border-color: color-mix(in srgb, var(--err) 45%, transparent); color: var(--err); }
+    .cred-alert.warn { background: var(--warn-bg); border-color: color-mix(in srgb, var(--warn) 45%, transparent); color: var(--warn); }
+    .cred-alert.ok { background: var(--ok-bg); border-color: color-mix(in srgb, var(--ok) 45%, transparent); color: var(--ok); }
 
     /* 运行状态：左右分栏，中间竖线，避免整块占满页面宽度 */
     .rt-grid {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 0 20px;
+      display: grid; grid-template-columns: 1fr 1fr; gap: 0 var(--space-5);
     }
     .rt-col { min-width: 0; }
-    .rt-col + .rt-col { border-left: 1px solid var(--border); padding-left: 20px; }
+    .rt-col + .rt-col { border-left: 1px solid var(--border); padding-left: var(--space-5); }
     @media (max-width: 900px) {
       .rt-grid { grid-template-columns: 1fr; }
-      .rt-col + .rt-col { border-left: none; padding-left: 0; border-top: 1px solid var(--border); padding-top: 10px; }
+      .rt-col + .rt-col { border-left: none; padding-left: 0; border-top: 1px solid var(--border); padding-top: var(--space-2); }
     }
     /* 长文本横向滚动：信息不折行、不撑宽状态框
        位移量 = 内容宽度 − 容器宽度（--mq-delta，由脚本测量后写入）。
@@ -782,80 +808,80 @@
 
     /* 实验性功能：当前状态卡 + 档案列表 */
     .exp-status {
-      margin-bottom: 12px; padding: 10px 12px;
-      border: 1px solid var(--border); border-radius: 8px;
-      background: rgba(255, 255, 255, 0.02);
-      font-size: 12.5px; line-height: 1.7;
+      margin-bottom: var(--space-3); padding: var(--space-2) var(--space-3);
+      border: 1px solid var(--border); border-radius: var(--radius-md);
+      background: var(--surface-subtle);
+      font-size: var(--text-sm); line-height: 1.5;
     }
     .exp-status .t-title { font-weight: 600; color: var(--text-main); }
     .exp-status .t-warn { color: var(--warn); }
     .exp-status .t-ok { color: var(--ok); }
-    .exp-profiles { margin-top: 14px; }
-    .exp-profiles-title { font-size: 12.5px; font-weight: 600; color: var(--text-secondary); margin-bottom: 6px; }
+    .exp-profiles { margin-top: var(--space-3); }
+    .exp-profiles-title { font-size: var(--text-sm); font-weight: 600; color: var(--text-secondary); margin-bottom: var(--space-1); }
     .exp-profile {
-      display: flex; align-items: center; gap: 8px;
-      padding: 6px 0; border-bottom: 1px dashed var(--border);
-      font-size: 12.5px;
+      display: flex; align-items: center; gap: var(--space-2);
+      padding: var(--space-1) 0; border-bottom: 1px dashed var(--border);
+      font-size: var(--text-sm);
     }
     .exp-profile .p-name { flex: 1 1 auto; min-width: 0; }
-    .exp-profile .p-meta { color: var(--text-muted); font-size: 12px; }
-    .exp-profile .p-cur { color: var(--ok); font-size: 11.5px; }
+    .exp-profile .p-meta { color: var(--text-muted); font-size: var(--text-sm); }
+    .exp-profile .p-cur { color: var(--ok); font-size: var(--text-xs); }
 
     /* A/B 对照表 */
-    .effect-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
-    .effect-table th, .effect-table td { padding: 6px 8px; border-bottom: 1px solid var(--border); text-align: right; }
+    .effect-table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); }
+    .effect-table th, .effect-table td { padding: var(--space-1) var(--space-2); border-bottom: 1px solid var(--border); text-align: right; }
     .effect-table th:first-child, .effect-table td:first-child { text-align: left; }
     .effect-table th { color: var(--text-secondary); font-weight: 600; }
     .effect-table .good { color: var(--ok); font-weight: 600; }
     .effect-table .bad { color: var(--err); font-weight: 600; }
 
     /* 用量/额度弹窗 */
-    .usage-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; }
+    .usage-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--space-3); }
     .usage-box {
-      border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px;
-      background: rgba(255, 255, 255, 0.02);
+      border: 1px solid var(--border); border-radius: var(--radius-lg); padding: var(--space-3) var(--space-3);
+      background: var(--surface-subtle);
     }
-    .usage-box h3 { margin: 0 0 4px; font-size: 13px; font-weight: 600; color: var(--text-main); }
-    .usage-box .sub { margin: 0 0 10px; font-size: 11.5px; color: var(--text-secondary); }
+    .usage-box h3 { margin: 0 0 var(--space-1); font-size: var(--text-base); font-weight: 600; color: var(--text-main); }
+    .usage-box .sub { margin: 0 0 var(--space-2); font-size: var(--text-xs); color: var(--text-secondary); }
     .usage-chart { width: 100%; display: block; }
-    .usage-bar-row { display: grid; grid-template-columns: 84px 1fr auto 52px; gap: 8px; align-items: center; margin-bottom: 7px; font-size: 12px; }
-    .usage-bar-track { height: 12px; border-radius: 999px; background: var(--border); overflow: hidden; }
-    .usage-bar-fill { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+    .usage-bar-row { display: grid; grid-template-columns: 84px 1fr auto 52px; gap: var(--space-2); align-items: center; margin-bottom: var(--space-2); font-size: var(--text-sm); }
+    .usage-bar-track { height: 12px; border-radius: var(--radius-full); background: var(--border); overflow: hidden; }
+    .usage-bar-fill { display: block; height: 100%; border-radius: var(--radius-full); background: var(--primary); }
     .usage-bar-fill.warn { background: var(--warn); }
     .usage-bar-fill.danger { background: var(--err); }
     .usage-num { font-variant-numeric: tabular-nums; color: var(--text-secondary); white-space: nowrap; }
     .usage-pct { font-variant-numeric: tabular-nums; font-weight: 600; text-align: right; color: var(--text-main); }
     .usage-pct.warn { color: var(--warn); }
     .usage-pct.danger { color: var(--err); }
-    .usage-kv { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; font-size: 12.5px; line-height: 1.8; }
+    .usage-kv { display: grid; grid-template-columns: auto 1fr; gap: var(--space-1) var(--space-3); font-size: var(--text-sm); line-height: 1.55; }
     .usage-kv .k { color: var(--text-secondary); }
     .usage-kv .v { color: var(--text-main); word-break: break-all; }
     .usage-kv .v.warn { color: var(--warn); font-weight: 600; }
     .usage-kv .v.err { color: var(--err); font-weight: 600; }
-    .usage-tips { margin: 0; padding-left: 18px; font-size: 12px; line-height: 1.9; color: var(--text-secondary); }
-    .usage-tips li { margin-bottom: 2px; }
-    .usage-legend { display: flex; gap: 14px; flex-wrap: wrap; font-size: 11.5px; color: var(--text-secondary); margin-top: 6px; }
-    .usage-legend i { display: inline-block; width: 10px; height: 3px; border-radius: 2px; margin-right: 5px; vertical-align: middle; }
-    .usage-cap { margin: 2px 0 0; font-size: 11px; color: var(--text-muted); }
+    .usage-tips { margin: 0; padding-left: var(--space-4); font-size: var(--text-sm); line-height: 1.55; color: var(--text-secondary); }
+    .usage-tips li { margin-bottom: var(--space-1); }
+    .usage-legend { display: flex; gap: var(--space-3); flex-wrap: wrap; font-size: var(--text-xs); color: var(--text-secondary); margin-top: var(--space-1); }
+    .usage-legend i { display: inline-block; width: 10px; height: 3px; border-radius: var(--radius-sm); margin-right: var(--space-1); vertical-align: middle; }
+    .usage-cap { margin: var(--space-1) 0 0; font-size: var(--text-xs); color: var(--text-muted); }
 
     /* 用量弹窗：加载态与悬浮气泡 */
     .usage-loading {
-      display: flex; align-items: center; gap: 10px;
-      padding: 26px 0; font-size: 13px; color: var(--text-secondary);
+      display: flex; align-items: center; gap: var(--space-2);
+      padding: var(--space-6) 0; font-size: var(--text-base); color: var(--text-secondary);
     }
     .usage-loading[hidden] { display: none; }
     .spinner {
       width: 14px; height: 14px; border-radius: 50%;
-      border: 2px solid var(--border); border-top-color: var(--accent);
+      border: 2px solid var(--border); border-top-color: var(--primary);
       animation: usage-spin .8s linear infinite;
     }
     @keyframes usage-spin { to { transform: rotate(360deg); } }
     .usage-tip {
       position: fixed; z-index: 1200; pointer-events: none;
-      max-width: 320px; padding: 8px 10px; border-radius: 8px;
-      background: var(--bg-elevated, #111827); color: var(--text-main);
-      border: 1px solid var(--border); box-shadow: 0 10px 30px rgba(0, 0, 0, .35);
-      font-size: 12px; line-height: 1.7; white-space: pre-line;
+      max-width: 320px; padding: var(--space-2) var(--space-2); border-radius: var(--radius-md);
+      background: var(--bg-elevated); color: var(--text-main);
+      border: 1px solid var(--border); box-shadow: var(--shadow-lg);
+      font-size: var(--text-sm); line-height: 1.5; white-space: pre-line;
     }
     .usage-tip[hidden] { display: none; }
     .tipable { cursor: help; border-bottom: 1px dotted var(--text-muted); }
@@ -865,61 +891,58 @@
       position: fixed; inset: 0; z-index: 1000;
       background: rgba(0, 0, 0, 0.45);
       display: flex; align-items: center; justify-content: center;
-      padding: 24px;
+      padding: var(--space-6);
     }
     .modal-mask[hidden] { display: none; }
     .modal-box {
       width: min(560px, 100%);
       max-height: 84vh; overflow: auto;
-      background: var(--bg-elevated, #111827);
+      background: var(--bg-elevated);
       border: 1px solid var(--border);
-      border-radius: var(--radius-md, 12px);
-      box-shadow: 0 18px 50px rgba(0, 0, 0, 0.4);
-      padding: 16px;
+      border-radius: var(--radius-lg);
+      box-shadow: var(--shadow-lg);
+      padding: var(--space-4);
     }
     .modal-head {
       display: flex; align-items: center; justify-content: space-between;
-      margin-bottom: 12px;
+      margin-bottom: var(--space-3);
     }
 
     /* --------------------------------------------------------------
        终端块 / 键值行 / 表格 / 进度条
        -------------------------------------------------------------- */
     code {
-      background: var(--bg-input); padding: 2px 6px; border-radius: 5px;
+      background: var(--bg-input); padding: var(--space-1) var(--space-1); border-radius: var(--radius-sm);
       border: 1px solid var(--border);
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 11.5px; color: #93c5fd;
+      font-family: var(--font-mono);
+      font-size: var(--text-xs); color: var(--code-text);
       /* 路径可能很长（安卓上是应用私有目录），窄屏要能折行而不是被截断 */
       overflow-wrap: anywhere;
     }
-    body.light code { color: #1d4ed8; }
     .kv-row {
-      display: flex; justify-content: space-between; align-items: center; gap: 12px;
-      padding: 9px 12px; background: rgba(255, 255, 255, 0.025);
+      display: flex; justify-content: space-between; align-items: center; gap: var(--space-3);
+      padding: var(--space-2) var(--space-3); background: var(--surface-subtle);
       border: 1px solid var(--border); border-radius: var(--radius-sm);
-      margin-bottom: 8px; font-size: 12.5px;
+      margin-bottom: var(--space-2); font-size: var(--text-sm);
     }
-    body.light .kv-row { background: rgba(15, 23, 42, 0.02); }
     .kv-row .k { color: var(--text-secondary); flex: 0 0 auto; white-space: nowrap; }
     .kv-row .v {
-      font-family: ui-monospace, Menlo, monospace; font-size: 12px;
+      font-family: var(--font-mono); font-size: var(--text-sm);
       color: var(--text-main); text-align: right; word-break: break-all;
     }
     .result-box {
       background: var(--bg-terminal); border: 1px solid var(--border);
       border-radius: var(--radius-sm);
-      padding: 12px 14px; font-family: ui-monospace, Menlo, Consolas, monospace;
-      font-size: 12px; white-space: pre-wrap; word-break: break-all;
-      color: #93c5fd; max-height: 240px; overflow-y: auto; margin: 0;
+      padding: var(--space-3) var(--space-3); font-family: var(--font-mono);
+      font-size: var(--text-sm); white-space: pre-wrap; word-break: break-all;
+      color: var(--code-text); max-height: 240px; overflow-y: auto; margin: 0;
     }
-    body.light .result-box { color: #1d4ed8; }
     /* 日志页的内容框：沿用终端块的观感，只是更高一些。
        放在 .result-box 之后，靠同权重覆盖 max-height。 */
     .logview { max-height: 420px; }
-    table { width: 100%; border-collapse: collapse; font-size: 12.5px; margin-top: 14px; }
-    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); }
-    th { color: var(--text-secondary); font-weight: 500; font-size: 11.5px; }
+    table { width: 100%; border-collapse: collapse; font-size: var(--text-sm); margin-top: var(--space-3); font-variant-numeric: tabular-nums; }
+    th, td { text-align: left; padding: var(--space-2) var(--space-2); border-bottom: 1px solid var(--border); }
+    th { color: var(--text-secondary); font-weight: 500; font-size: var(--text-xs); }
     /* 内置来源有几十条：展开后限高内部滚动 + 表头吸顶，不能把整页撑长 */
     .src-table-scroll {
       max-height: 320px; overflow-y: auto;
@@ -934,7 +957,7 @@
     // 所以容器限高内部滚动，并留一个**左下角**手柄让用户自己拖。
     // 放左下角是因为右下角被滚动条占着。
     .table-box { position: relative; }
-    .table-box .src-table-scroll { padding-bottom: 2px; }
+    .table-box .src-table-scroll { padding-bottom: var(--space-1); }
     .table-resizer {
       position: absolute; left: 0; bottom: 0;
       width: 24px; height: 14px;
@@ -954,125 +977,70 @@
     body.resizing * { cursor: ns-resize !important; }
     /* 自定义列表时不参与本次优选的参数：连 label 一起变淡，避免看着像坏了 */
     .field.is-disabled { opacity: 0.5; }
-    tbody tr:hover { background: rgba(255, 255, 255, 0.025); }
-    body.light tbody tr:hover { background: rgba(15, 23, 42, 0.035); }
+    tbody tr:hover { background: var(--surface-subtle); }
     .progress {
-      height: 8px; background: var(--bg-input); border-radius: 999px;
-      overflow: hidden; border: 1px solid var(--border); margin-top: 10px;
+      height: 8px; background: var(--bg-input); border-radius: var(--radius-full);
+      overflow: hidden; border: 1px solid var(--border); margin-top: var(--space-2);
     }
     .progress > i {
       display: block; height: 100%; width: 0;
-      background: linear-gradient(90deg, var(--primary), var(--ok));
+      background: var(--primary);
       transition: width .25s ease;
     }
 
-    /* 折叠区（details）：标题行做凸起斜边、展开内容区做轻凹陷，打开后也能一眼找到标题行收起 */
+    /* 折叠区（details）：实色标题行 + hairline 分隔 */
     .fold {
-      border: 1px solid rgba(148, 163, 184, 0.22);
+      border: 1px solid var(--border);
       border-radius: var(--radius-md);
-      margin: 14px 0;
-      background: rgba(11, 17, 30, 0.72);
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.26);
+      margin: var(--space-3) 0;
+      background: var(--bg-card);
       overflow: hidden;
-    }
-    body.light .fold {
-      border-color: rgba(15, 23, 42, 0.16);
-      background: rgba(248, 250, 252, 0.92);
-      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
     }
     .fold > summary {
       cursor: pointer;
-      padding: 11px 16px;
-      font-size: 13px;
+      padding: var(--space-3) var(--space-4);
+      font-size: var(--text-base);
       font-weight: 600;
       color: var(--text-main);
       list-style: none;
       user-select: none;
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      background: linear-gradient(180deg, rgba(40, 53, 78, 0.92), rgba(23, 32, 50, 0.95));
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.14),
-        inset 0 -1px 0 rgba(0, 0, 0, 0.45),
-        0 1px 3px rgba(0, 0, 0, 0.28);
+      justify-content: flex-start;
+      gap: var(--space-2);
+      background: var(--surface-subtle);
       transition: background .15s ease, box-shadow .15s ease, color .15s ease;
-    }
-    body.light .fold > summary {
-      background: linear-gradient(180deg, #ffffff, #e8eef7);
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.96),
-        inset 0 -1px 0 rgba(15, 23, 42, 0.12),
-        0 1px 2px rgba(15, 23, 42, 0.08);
     }
     .fold > summary::-webkit-details-marker { display: none; }
     .fold > summary::after {
       content: '展开 ▾';
-      font-size: 11.5px;
+      font-size: var(--text-xs);
       font-weight: 500;
       color: var(--text-main);
-      padding: 2px 10px;
-      border-radius: 999px;
+      padding: var(--space-1) var(--space-2);
+      border-radius: var(--radius-full);
       flex: 0 0 auto;
-      background: rgba(15, 23, 42, 0.45);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 1px 2px rgba(0, 0, 0, 0.25);
-    }
-    body.light .fold > summary::after {
-      background: linear-gradient(180deg, #ffffff, #eef2f7);
-      border-color: rgba(15, 23, 42, 0.16);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 1px 2px rgba(15, 23, 42, 0.08);
+      margin-left: auto;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
     }
     .fold[open] > summary {
-      border-left: 3px solid var(--primary);
-      padding-left: 13px;
-      border-bottom: 1px solid rgba(59, 130, 246, 0.3);
-      background: linear-gradient(180deg, rgba(46, 63, 95, 0.96), rgba(27, 39, 62, 0.96));
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.16),
-        0 3px 8px rgba(0, 0, 0, 0.32);
-    }
-    body.light .fold[open] > summary {
-      border-bottom-color: rgba(37, 99, 235, 0.24);
-      background: linear-gradient(180deg, #f8fbff, #e2ecfb);
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.98),
-        0 2px 6px rgba(15, 23, 42, 0.1);
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-subtle);
     }
     .fold[open] > summary::after {
       content: '收起 ▴';
-      background: rgba(59, 130, 246, 0.22);
-      border-color: rgba(96, 165, 250, 0.45);
-      color: #dbeafe;
-    }
-    body.light .fold[open] > summary::after {
-      background: rgba(37, 99, 235, 0.12);
-      border-color: rgba(37, 99, 235, 0.32);
-      color: var(--primary);
+      background: var(--primary-soft);
+      border-color: color-mix(in srgb, var(--primary) 45%, transparent);
+      color: var(--info-text);
     }
     .fold > summary:hover {
-      background: linear-gradient(180deg, rgba(50, 66, 98, 0.96), rgba(30, 42, 66, 0.96));
-      color: #ffffff;
-    }
-    body.light .fold > summary:hover {
-      background: linear-gradient(180deg, #ffffff, #dde7f6);
+      background: var(--bg-hover);
       color: var(--text-main);
     }
-    .fold > summary:active {
-      box-shadow: inset 0 2px 5px rgba(0, 0, 0, 0.42);
-    }
-    body.light .fold > summary:active {
-      box-shadow: inset 0 2px 4px rgba(15, 23, 42, 0.16);
-    }
     .fold-body {
-      padding: 16px;
-      background: rgba(7, 11, 20, 0.55);
-      box-shadow: inset 0 3px 8px rgba(0, 0, 0, 0.28);
-    }
-    body.light .fold-body {
-      background: rgba(241, 245, 249, 0.6);
-      box-shadow: inset 0 2px 6px rgba(15, 23, 42, 0.06);
+      padding: var(--space-4);
+      background: var(--surface-sunken);
     }
 
     /* 字段悬浮气泡（纯 CSS，WebView 里比原生 title 可靠） */
@@ -1080,11 +1048,11 @@
     .has-tip::after {
       content: attr(data-tip);
       position: absolute; left: 0; top: 130%; z-index: 50;
-      width: 300px; padding: 10px 12px;
-      background: #1e2430; color: #e2e8f0;
-      border: 1px solid #3a4455; border-radius: 8px;
-      font-size: 12px; font-weight: 400; line-height: 1.6;
-      white-space: pre-wrap; box-shadow: 0 8px 24px rgba(0,0,0,.4);
+      width: 300px; padding: var(--space-2) var(--space-3);
+      background: var(--bg-elevated); color: var(--text-main);
+      border: 1px solid var(--border-strong); border-radius: var(--radius-md);
+      font-size: var(--text-sm); font-weight: 400; line-height: 1.5;
+      white-space: pre-wrap; box-shadow: var(--shadow-lg);
       opacity: 0; visibility: hidden; transition: opacity .15s;
       pointer-events: none;
     }
@@ -1093,14 +1061,14 @@
     .modal-box .has-tip::after { top: auto; bottom: 135%; }
 
     /* 链接列表 */
-    .links { font-size: 12.5px; line-height: 2.1; color: var(--text-secondary); }
+    .links { font-size: var(--text-sm); line-height: 1.8; color: var(--text-secondary); }
     .links b { color: var(--text-main); font-weight: 500; }
 
     /* 滚动条：细窄、融入主题 */
     ::-webkit-scrollbar { width: 10px; height: 10px; }
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb {
-      background: rgba(148, 163, 184, 0.28); border-radius: 5px; border: 2px solid transparent;
+      background: rgba(148, 163, 184, 0.28); border-radius: var(--radius-sm); border: 2px solid transparent;
       background-clip: content-box;
     }
     ::-webkit-scrollbar-thumb:hover { background: rgba(148, 163, 184, 0.45); background-clip: content-box; }
@@ -1117,10 +1085,8 @@
     .modal-mask {
       position: fixed; inset: 0; z-index: 60;
       display: flex; align-items: center; justify-content: center;
-      padding: 24px;
-      background: rgba(2, 6, 23, 0.62);
-      backdrop-filter: blur(4px);
-      -webkit-backdrop-filter: blur(4px);
+      padding: var(--space-6);
+      background: rgba(0, 0, 0, 0.45);
     }
     .modal-mask[hidden] { display: none; }
     .modal {
@@ -1130,57 +1096,56 @@
       background: var(--bg-card);
       border: 1px solid var(--border);
       border-radius: var(--radius-lg);
-      box-shadow: var(--shadow);
+      box-shadow: var(--shadow-lg);
       overflow: hidden;
     }
     .modal-head, .modal-foot {
-      display: flex; align-items: center; gap: 10px;
-      padding: 12px 16px;
+      display: flex; align-items: center; gap: var(--space-2);
+      padding: var(--space-3) var(--space-4);
       border-bottom: 1px solid var(--border);
       flex: 0 0 auto;
     }
-    .modal-head b { font-size: 14px; }
+    .modal-head b { font-size: var(--text-md); }
     .modal-head .spacer { flex: 1; }
     .modal-foot {
       border-bottom: none; border-top: 1px solid var(--border);
       justify-content: space-between;
     }
     .modal-tools {
-      display: flex; flex-wrap: wrap; gap: 8px;
-      padding: 12px 16px 4px; flex: 0 0 auto;
+      display: flex; flex-wrap: wrap; gap: var(--space-2);
+      padding: var(--space-3) var(--space-4) var(--space-1); flex: 0 0 auto;
     }
     .modal-tools input { flex: 1 1 240px; }
     /* 下拉框默认比文本框高 4px（原生箭头的行高），与同排输入框对齐 */
-    #optCountryGroup { padding-top: 7px; padding-bottom: 7px; }
-    .modal-body { overflow-y: auto; padding: 6px 16px 14px; min-height: 0; }
+    #optCountryGroup { padding-top: var(--space-2); padding-bottom: var(--space-2); }
+    .modal-body { overflow-y: auto; padding: var(--space-1) var(--space-4) var(--space-3); min-height: 0; }
     .country-group h4 {
-      margin: 14px 0 6px;
-      font-size: 12px; font-weight: 600; letter-spacing: .03em;
+      margin: var(--space-3) 0 var(--space-1);
+      font-size: var(--text-sm); font-weight: 600; letter-spacing: .03em;
       color: var(--text-secondary);
     }
     .country-item {
-      display: flex; align-items: center; gap: 8px;
-      padding: 6px 8px; border-radius: 6px;
-      font-size: 13px; cursor: pointer;
+      display: flex; align-items: center; gap: var(--space-2);
+      padding: var(--space-1) var(--space-2); border-radius: var(--radius-sm);
+      font-size: var(--text-base); cursor: pointer;
     }
     .country-item:hover { background: var(--bg-hover); }
     .country-item input { width: auto; flex: 0 0 auto; }
     .country-item .code {
-      color: var(--text-secondary); font-size: 11.5px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--text-secondary); font-size: var(--text-xs);
+      font-family: var(--font-mono);
     }
     .country-item .colos {
-      margin-left: auto; color: var(--text-secondary); font-size: 11px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      margin-left: auto; color: var(--text-secondary); font-size: var(--text-xs);
+      font-family: var(--font-mono);
     }
-    .country-empty { padding: 22px 6px; color: var(--text-secondary); font-size: 13px; }
-    body.light .modal { background: var(--bg-card); }
+    .country-empty { padding: var(--space-5) var(--space-1); color: var(--text-secondary); font-size: var(--text-base); }
 
     /* 窄屏不横向溢出 */
     @media (max-width: 900px) {
       header.top { flex-wrap: wrap; }
-      nav.tabs button { min-width: 92px; padding: 8px 8px; font-size: 12.5px; }
-      .card { padding: 16px; }
+      nav.tabs button { min-width: 92px; padding: var(--space-2) var(--space-2); font-size: var(--text-sm); }
+      .card { padding: var(--space-4); }
       .row { flex-wrap: wrap; }
       /*
        * 分栏的字段在窄屏改成**一行一项**。
@@ -1207,70 +1172,48 @@
        优选历史（历史留底 / 多选复制 / 二次复测）
        ============================================================== */
     .history-item {
-      border: 1px solid rgba(148, 163, 184, 0.2);
-      border-radius: 9px;
-      margin-bottom: 10px;
+      border: 1px solid var(--border);
+      border-radius: var(--radius-lg);
+      margin-bottom: var(--space-2);
       overflow: hidden;
       background: var(--bg-elevated);
-      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
-    }
-    body.light .history-item {
-      border-color: rgba(15, 23, 42, 0.15);
-      box-shadow: 0 1px 4px rgba(15, 23, 42, 0.07);
     }
     .history-head {
       display: flex;
       align-items: center;
-      gap: 10px;
-      padding: 9px 13px;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-3);
       cursor: pointer;
       user-select: none;
-      background: linear-gradient(180deg, rgba(38, 50, 74, 0.88), rgba(22, 31, 49, 0.92));
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.12),
-        inset 0 -1px 0 rgba(0, 0, 0, 0.4);
+      background: var(--surface-subtle);
       transition: background .15s ease, box-shadow .15s ease;
     }
-    body.light .history-head {
-      background: linear-gradient(180deg, #ffffff, #eaf0f8);
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.96),
-        inset 0 -1px 0 rgba(15, 23, 42, 0.12);
-    }
     .history-head:hover {
-      background: linear-gradient(180deg, rgba(48, 63, 94, 0.94), rgba(28, 39, 61, 0.95));
+      background: var(--bg-hover);
     }
-    body.light .history-head:hover {
-      background: linear-gradient(180deg, #ffffff, #dfe8f6);
-    }
-    .history-head .arrow { color: var(--text-main); font-size: 12px; width: 14px; }
-    .history-head .h-at { font-weight: 600; font-size: 13px; }
+    .history-head .arrow { color: var(--text-main); font-size: var(--text-sm); width: 14px; }
+    .history-head .h-at { font-weight: 600; font-size: var(--text-base); }
     .history-head .h-meta {
       color: var(--text-secondary);
-      font-size: 12px;
+      font-size: var(--text-sm);
       flex: 1;
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
     }
     .history-body {
-      padding: 8px 12px 12px;
+      padding: var(--space-2) var(--space-3) var(--space-3);
       border-top: 1px solid var(--border);
-      box-shadow: inset 0 3px 8px rgba(0, 0, 0, 0.24);
     }
-    body.light .history-body {
-      background: rgba(241, 245, 249, 0.55);
-      box-shadow: inset 0 2px 5px rgba(15, 23, 42, 0.06);
-    }
-    .history-body table { margin-top: 6px; }
-    .history-empty { color: var(--text-muted); font-size: 13px; padding: 4px 2px; }
+    .history-body table { margin-top: var(--space-1); }
+    .history-empty { color: var(--text-muted); font-size: var(--text-base); padding: var(--space-1) var(--space-1); }
     .h-del {
       background: none;
       border: none;
       color: var(--text-muted);
       cursor: pointer;
-      font-size: 13px;
-      padding: 2px 6px;
+      font-size: var(--text-base);
+      padding: var(--space-1) var(--space-1);
     }
     .h-del:hover { color: var(--err, #f87171); }
 
@@ -1278,39 +1221,39 @@
     .quality-layout {
       display: grid;
       grid-template-columns: 1fr 1fr;
-      gap: 0 20px;
-      margin-top: 10px;
+      gap: 0 var(--space-5);
+      margin-top: var(--space-2);
     }
     .quality-col { min-width: 0; }
     .quality-col + .quality-col {
       border-left: 1px solid var(--border);
-      padding-left: 20px;
+      padding-left: var(--space-5);
     }
     @media (max-width: 900px) {
       .quality-layout { grid-template-columns: 1fr; }
-      .quality-col + .quality-col { border-left: none; padding-left: 0; border-top: 1px solid var(--border); padding-top: 12px; }
+      .quality-col + .quality-col { border-left: none; padding-left: 0; border-top: 1px solid var(--border); padding-top: var(--space-3); }
     }
     .quality-group-title {
       display: block;
       font-weight: 600;
-      font-size: 12.5px;
+      font-size: var(--text-sm);
       color: var(--text-secondary);
-      margin: 10px 0 4px;
+      margin: var(--space-2) 0 var(--space-1);
     }
     /* 场景适配：独立一块，每个场景一行（结论 + 理由） */
     .quality-scenarios {
-      margin-top: 14px;
-      padding-top: 4px;
+      margin-top: var(--space-3);
+      padding-top: var(--space-1);
       border-top: 1px solid var(--border);
     }
-    .quality-scenarios .quality-group-title { margin-top: 6px; }
+    .quality-scenarios .quality-group-title { margin-top: var(--space-1); }
     .quality-row {
       display: flex;
       align-items: baseline;
-      gap: 8px;
-      padding: 3px 0;
+      gap: var(--space-2);
+      padding: var(--space-1) 0;
       border-bottom: 1px dashed var(--border);
-      font-size: 13px;
+      font-size: var(--text-base);
     }
     .quality-row .q-label {
       cursor: help;
@@ -1319,7 +1262,7 @@
       border-bottom: 1px dotted var(--border-focus);
     }
     .quality-row .q-value { font-variant-numeric: tabular-nums; font-weight: 600; }
-    .quality-row .q-note { color: var(--text-muted); font-size: 12px; }
+    .quality-row .q-note { color: var(--text-muted); font-size: var(--text-sm); }
     .quality-good { color: var(--ok); }
     .quality-warn { color: var(--warn); }
     .quality-bad { color: var(--err); }
@@ -1327,14 +1270,14 @@
       position: fixed;
       z-index: 9999;
       max-width: 320px;
-      padding: 8px 10px;
-      border-radius: 8px;
-      background: var(--bg-elevated, #111827);
+      padding: var(--space-2) var(--space-2);
+      border-radius: var(--radius-md);
+      background: var(--bg-elevated);
       border: 1px solid var(--border-focus);
       color: var(--text-main);
-      font-size: 12px;
+      font-size: var(--text-sm);
       line-height: 1.55;
-      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+      box-shadow: var(--shadow-lg);
       pointer-events: none;
     }
     .quality-tip b { color: var(--text-main); }
@@ -1343,149 +1286,101 @@
 
     /* 优选流程说明（默认折叠的 details，与 .fold 保持统一的凹凸标题行） */
     details.flow-note {
-      border: 1px solid rgba(148, 163, 184, 0.22);
+      border: 1px solid var(--border);
       border-radius: var(--radius-md);
-      margin-top: 12px;
-      background: rgba(11, 17, 30, 0.72);
-      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.24);
+      margin-top: var(--space-3);
+      background: var(--bg-card);
       overflow: hidden;
-    }
-    body.light details.flow-note {
-      border-color: rgba(15, 23, 42, 0.16);
-      background: rgba(248, 250, 252, 0.92);
-      box-shadow: 0 2px 6px rgba(15, 23, 42, 0.08);
     }
     details.flow-note > summary {
       cursor: pointer;
-      padding: 10px 15px;
+      padding: var(--space-2) var(--space-4);
       color: var(--text-main);
-      font-size: 13px;
+      font-size: var(--text-base);
       font-weight: 600;
       list-style: none;
       user-select: none;
       display: flex;
       align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-      background: linear-gradient(180deg, rgba(40, 53, 78, 0.92), rgba(23, 32, 50, 0.95));
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.14),
-        inset 0 -1px 0 rgba(0, 0, 0, 0.45),
-        0 1px 3px rgba(0, 0, 0, 0.28);
+      justify-content: flex-start;
+      gap: var(--space-2);
+      background: var(--surface-subtle);
       transition: background .15s ease, box-shadow .15s ease;
-    }
-    body.light details.flow-note > summary {
-      background: linear-gradient(180deg, #ffffff, #e8eef7);
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.96),
-        inset 0 -1px 0 rgba(15, 23, 42, 0.12),
-        0 1px 2px rgba(15, 23, 42, 0.08);
     }
     details.flow-note > summary::-webkit-details-marker { display: none; }
     details.flow-note > summary::after {
       content: '展开 ▾';
-      font-size: 11.5px;
+      font-size: var(--text-xs);
       font-weight: 500;
       color: var(--text-main);
-      padding: 2px 10px;
-      border-radius: 999px;
+      padding: var(--space-1) var(--space-2);
+      border-radius: var(--radius-full);
       flex: 0 0 auto;
-      background: rgba(15, 23, 42, 0.45);
-      border: 1px solid rgba(255, 255, 255, 0.14);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 1px 2px rgba(0, 0, 0, 0.25);
-    }
-    body.light details.flow-note > summary::after {
-      background: linear-gradient(180deg, #ffffff, #eef2f7);
-      border-color: rgba(15, 23, 42, 0.16);
-      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 1px 2px rgba(15, 23, 42, 0.08);
+      margin-left: auto;
+      background: var(--bg-elevated);
+      border: 1px solid var(--border);
     }
     details.flow-note > summary:hover {
-      background: linear-gradient(180deg, rgba(50, 66, 98, 0.96), rgba(30, 42, 66, 0.96));
-    }
-    body.light details.flow-note > summary:hover {
-      background: linear-gradient(180deg, #ffffff, #dde7f6);
+      background: var(--bg-hover);
     }
     details.flow-note[open] > summary {
-      border-left: 3px solid var(--primary);
-      padding-left: 12px;
-      border-bottom: 1px solid rgba(59, 130, 246, 0.3);
-      background: linear-gradient(180deg, rgba(46, 63, 95, 0.96), rgba(27, 39, 62, 0.96));
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.16),
-        0 3px 8px rgba(0, 0, 0, 0.32);
-    }
-    body.light details.flow-note[open] > summary {
-      border-bottom-color: rgba(37, 99, 235, 0.24);
-      background: linear-gradient(180deg, #f8fbff, #e2ecfb);
-      box-shadow:
-        inset 0 1px 0 rgba(255, 255, 255, 0.98),
-        0 2px 6px rgba(15, 23, 42, 0.1);
+      border-bottom: 1px solid var(--border);
+      background: var(--surface-subtle);
     }
     details.flow-note[open] > summary::after {
       content: '收起 ▴';
-      background: rgba(59, 130, 246, 0.22);
-      border-color: rgba(96, 165, 250, 0.45);
-      color: #dbeafe;
-    }
-    body.light details.flow-note[open] > summary::after {
-      background: rgba(37, 99, 235, 0.12);
-      border-color: rgba(37, 99, 235, 0.32);
-      color: var(--primary);
+      background: var(--primary-soft);
+      border-color: color-mix(in srgb, var(--primary) 45%, transparent);
+      color: var(--info-text);
     }
     details.flow-note .note {
       margin: 0;
       border: none;
       border-radius: 0;
-      padding: 14px 16px;
-      box-shadow: inset 0 3px 8px rgba(0, 0, 0, 0.24);
-    }
-    body.light details.flow-note .note {
-      box-shadow: inset 0 2px 6px rgba(15, 23, 42, 0.06);
+      padding: var(--space-3) var(--space-4);
     }
 
     /* --------------------------------------------------------------
        异地组网：拓扑卡 + 节点列表（+mesh 版）
        -------------------------------------------------------------- */
     .topo-pill {
-      display: inline-flex; align-items: center; gap: 6px;
-      padding: 2px 9px; border-radius: 999px;
-      font-size: 11.5px; font-weight: 600; letter-spacing: .02em;
+      display: inline-flex; align-items: center; gap: var(--space-1);
+      padding: var(--space-1) var(--space-2); border-radius: var(--radius-full);
+      font-size: var(--text-xs); font-weight: 600; letter-spacing: .02em;
       color: var(--text-secondary);
-      background: var(--bg-elevated, rgba(148, 163, 184, .12));
+      background: var(--bg-elevated);
       border: 1px solid var(--border);
     }
     .topo-pill.ghost { font-weight: 500; color: var(--text-muted); }
     .topo-pill.ok {
-      color: #22c55e; border-color: rgba(34, 197, 94, .35);
-      background: rgba(34, 197, 94, .10);
+      color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent);
+      background: var(--ok-bg);
     }
     .topo-pill.warn {
-      color: var(--warn); border-color: rgba(245, 158, 11, .35);
-      background: rgba(245, 158, 11, .10);
+      color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+      background: var(--warn-bg);
     }
 
     .topo-chips {
       display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
-      gap: 10px; margin: 4px 0 14px;
+      gap: var(--space-2); margin: var(--space-1) 0 var(--space-3);
     }
     .topo-chip {
-      min-width: 0; padding: 8px 10px; border-radius: 8px;
-      background: var(--bg-elevated, rgba(148, 163, 184, .06));
+      min-width: 0; padding: var(--space-2) var(--space-2); border-radius: var(--radius-md);
+      background: var(--bg-elevated);
       border: 1px solid var(--border);
     }
-    .topo-chip .k { display: block; font-size: 11.5px; color: var(--text-muted); margin-bottom: 3px; }
+    .topo-chip .k { display: block; font-size: var(--text-xs); color: var(--text-muted); margin-bottom: var(--space-1); }
     .topo-chip .v {
-      display: block; font-size: 12.5px; font-weight: 600; color: var(--text-main);
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      display: block; font-size: var(--text-sm); font-weight: 600; color: var(--text-main);
+      font-family: var(--font-mono);
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
 
     .topo-stage {
       position: relative; width: 100%; height: 380px;
-      background:
-        radial-gradient(circle at 50% 52%, rgba(56, 189, 248, .08), transparent 62%),
-        var(--bg-card);
-      border: 1px solid var(--border); border-radius: 10px; overflow: hidden;
+      background: var(--bg-card);
+      border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden;
     }
     .topo-stage canvas { display: block; width: 100%; height: 100%; }
 
@@ -1493,25 +1388,24 @@
        有对端后加 .hide 淡出（不用 hidden 属性：display 会被覆盖）。 */
     .topo-empty {
       position: absolute; inset: 0; display: flex; flex-direction: column;
-      align-items: center; justify-content: center; gap: 12px;
-      padding: 20px; text-align: center; pointer-events: none;
+      align-items: center; justify-content: center; gap: var(--space-3);
+      padding: var(--space-5); text-align: center; pointer-events: none;
       transition: opacity .28s ease, visibility .28s ease;
     }
     .topo-empty.hide { opacity: 0; visibility: hidden; }
     .topo-empty-ring {
       position: relative; width: 74px; height: 74px; border-radius: 50%;
-      border: 1px dashed rgba(56, 189, 248, .45);
+      border: 1px dashed var(--border-strong);
     }
     .topo-empty-ring::before,
     .topo-empty-ring::after {
       content: ''; position: absolute; inset: 12px; border-radius: 50%;
-      border: 1px solid rgba(56, 189, 248, .22);
+      border: 1px solid var(--border);
     }
     .topo-empty-ring::after { inset: 26px; }
     .topo-empty-ring span {
       position: absolute; left: 50%; top: 50%; width: 12px; height: 12px;
-      margin: -6px 0 0 -6px; border-radius: 50%; background: #38bdf8;
-      box-shadow: 0 0 12px rgba(56, 189, 248, .8);
+      margin: -6px 0 0 -6px; border-radius: 50%; background: var(--primary);
       animation: topo-pulse 1.8s ease-in-out infinite;
     }
     @keyframes topo-pulse {
@@ -1520,206 +1414,203 @@
     }
     .topo-empty-body { max-width: 480px; }
     .topo-empty-body strong {
-      display: block; font-size: 13.5px; color: var(--text-main); margin-bottom: 4px;
+      display: block; font-size: var(--text-base); color: var(--text-main); margin-bottom: var(--space-1);
     }
     .topo-empty-body p {
-      margin: 0; font-size: 12.5px; line-height: 1.7; color: var(--text-secondary);
+      margin: 0; font-size: var(--text-sm); line-height: 1.5; color: var(--text-secondary);
     }
     .topo-empty-actions {
-      display: flex; align-items: center; justify-content: center; gap: 10px;
-      margin-top: 10px; pointer-events: auto;
+      display: flex; align-items: center; justify-content: center; gap: var(--space-2);
+      margin-top: var(--space-2); pointer-events: auto;
     }
     .topo-link {
-      background: none; border: 0; padding: 6px 4px; cursor: pointer;
-      color: var(--accent); font-size: 12.5px;
+      background: none; border: 0; padding: var(--space-1) var(--space-1); cursor: pointer;
+      color: var(--primary-text); font-size: var(--text-sm);
     }
     .topo-link:hover { text-decoration: underline; }
 
     .topo-badge {
       position: absolute; top: 10px; right: 12px;
-      padding: 3px 9px; border-radius: 999px; font-size: 11.5px;
-      color: var(--text-secondary); background: rgba(15, 23, 42, .55);
+      padding: var(--space-1) var(--space-2); border-radius: var(--radius-full); font-size: var(--text-xs);
+      color: var(--text-secondary); background: var(--bg-elevated);
       border: 1px solid var(--border);
-      -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
       pointer-events: auto; cursor: pointer;
     }
-    body.light .topo-badge { background: rgba(255, 255, 255, .78); }
 
     .topo-ip-list {
       position: absolute; top: 38px; right: 12px; z-index: 4;
-      min-width: 190px; max-width: 260px; padding: 8px;
-      border-radius: 8px; background: var(--bg-card);
+      min-width: 190px; max-width: 260px; padding: var(--space-2);
+      border-radius: var(--radius-md); background: var(--bg-card);
       border: 1px solid var(--border);
-      box-shadow: 0 8px 24px rgba(0, 0, 0, .22);
-      font-size: 12px; pointer-events: auto;
+      box-shadow: var(--shadow-lg);
+      font-size: var(--text-sm); pointer-events: auto;
     }
     .topo-ip-list[hidden] { display: none; }
     .topo-ip-row {
-      display: flex; justify-content: space-between; gap: 10px;
-      padding: 5px 6px; border-radius: 5px; cursor: pointer;
-      color: var(--text-main); font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      display: flex; justify-content: space-between; gap: var(--space-2);
+      padding: var(--space-1) var(--space-1); border-radius: var(--radius-sm); cursor: pointer;
+      color: var(--text-main); font-family: var(--font-mono);
     }
-    .topo-ip-row:hover { background: var(--bg-elevated, rgba(148, 163, 184, .12)); }
-    .topo-ip-row .name { color: var(--text-muted); font-family: system-ui, sans-serif; }
+    .topo-ip-row:hover { background: var(--bg-elevated); }
+    .topo-ip-row .name { color: var(--text-muted); font-family: var(--font-sans); }
 
     .copy-ip {
-      color: var(--accent); cursor: pointer; text-decoration: underline dotted;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      color: var(--primary-text); cursor: pointer; text-decoration: underline dotted;
+      font-family: var(--font-mono);
     }
 
     .topo-legend {
       position: absolute; left: 12px; bottom: 10px;
-      display: flex; align-items: center; gap: 12px;
-      font-size: 11.5px; color: var(--text-muted); pointer-events: none;
+      display: flex; align-items: center; gap: var(--space-3);
+      font-size: var(--text-xs); color: var(--text-muted); pointer-events: none;
     }
-    .topo-legend span { display: inline-flex; align-items: center; gap: 5px; }
+    .topo-legend span { display: inline-flex; align-items: center; gap: var(--space-1); }
     .topo-legend i { display: inline-block; width: 8px; height: 8px; border-radius: 50%; }
 
     .topo-ipv6 {
       position: absolute; left: 12px; bottom: 30px; max-width: calc(100% - 24px);
-      padding: 2px 6px; border-radius: 5px;
-      color: var(--text-muted); background: rgba(15, 23, 42, .35);
-      font-size: 10.5px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      padding: var(--space-1) var(--space-1); border-radius: var(--radius-sm);
+      color: var(--text-muted); background: var(--bg-elevated);
+      font-size: var(--text-xs); font-family: var(--font-mono);
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       pointer-events: none;
     }
-    body.light .topo-ipv6 { background: rgba(255, 255, 255, .7); }
 
     .topo-metrics {
       display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
-      gap: 10px; margin-top: 14px;
+      gap: var(--space-2); margin-top: var(--space-3);
     }
     .topo-metric {
-      padding: 9px 11px; border-radius: 8px;
-      background: var(--bg-elevated, rgba(148, 163, 184, .06));
+      padding: var(--space-2) var(--space-3); border-radius: var(--radius-md);
+      background: var(--bg-elevated);
       border: 1px solid var(--border);
     }
     .topo-metric .v {
-      display: block; font-size: 15px; font-weight: 700; color: var(--text-main);
+      display: block; font-size: var(--text-md); font-weight: 700; color: var(--text-main);
       font-variant-numeric: tabular-nums;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-family: var(--font-sans);
     }
-    .topo-metric .k { display: block; margin-top: 2px; font-size: 11.5px; color: var(--text-muted); }
+    .topo-metric .k { display: block; margin-top: var(--space-1); font-size: var(--text-xs); color: var(--text-muted); }
 
-    .topo-peer-empty { color: var(--text-muted); text-align: center; padding: 18px 8px; }
+    .topo-peer-empty { color: var(--text-muted); text-align: center; padding: var(--space-4) var(--space-2); }
 
     /* +mesh：状态条 + 双栏工作区。桌面左栏看拓扑与设备，右栏做当前网络的少量主操作。 */
     .card[hidden] { display: none !important; }
     .mesh-statusbar {
       position: sticky; top: 0; z-index: 20;
-      display: flex; align-items: center; justify-content: space-between; gap: 16px;
-      padding: 12px 16px; margin-bottom: 16px;
+      display: flex; align-items: center; justify-content: space-between; gap: var(--space-4);
+      padding: var(--space-3) var(--space-4); margin-bottom: var(--space-4);
       background: var(--bg-card);
       border: 1px solid var(--border); border-radius: var(--radius-lg);
-      box-shadow: 0 6px 18px rgba(2, 6, 23, .12);
+      box-shadow: var(--shadow-sm);
     }
-    .mesh-status-main { display: flex; align-items: center; gap: 12px; min-width: 0; }
-    .mesh-status-copy { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+    .mesh-status-main { display: flex; align-items: center; gap: var(--space-3); min-width: 0; }
+    .mesh-status-copy { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
     .mesh-status-copy strong {
-      font-size: 14px; font-weight: 650; color: var(--text-main);
+      font-size: var(--text-md); font-weight: 600; color: var(--text-main);
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
     }
-    .mesh-status-copy span { font-size: 12px; color: var(--text-muted); }
+    .mesh-status-copy span { font-size: var(--text-sm); color: var(--text-muted); }
     .mesh-status-copy b {
       color: var(--text-secondary); font-weight: 600;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-family: var(--font-mono);
     }
-    .mesh-status-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; flex-wrap: wrap; }
+    .mesh-status-actions { display: flex; align-items: center; justify-content: flex-end; gap: var(--space-2); flex-wrap: wrap; }
     .mesh-grid {
       display: grid; grid-template-columns: minmax(0, 2fr) minmax(300px, 1fr);
-      gap: 16px; align-items: start;
+      gap: var(--space-4); align-items: start;
     }
-    .mesh-main, .mesh-side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
-    .mesh-card-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+    .mesh-main, .mesh-side { display: flex; flex-direction: column; gap: var(--space-4); min-width: 0; }
+    .mesh-card-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); margin-bottom: var(--space-2); }
     .mesh-card-head h2 { margin: 0; }
-    .mesh-side-card h2 { margin-bottom: 10px; }
+    .mesh-side-card h2 { margin-bottom: var(--space-2); }
     .mesh-side-card select { width: 100%; }
     #meshSetupCard .pair, #meshInviteCard .pair { grid-template-columns: minmax(0, 1fr); }
     #meshInviteCard .pair textarea { min-height: 84px; }
-    .mesh-current-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
-    .mesh-mini-btn { padding: 4px 9px; font-size: 12px; }
-    .mesh-wide-btn { width: 100%; justify-content: center; margin-top: 4px; }
+    .mesh-current-actions { display: flex; gap: var(--space-2); flex-wrap: wrap; margin-top: var(--space-2); }
+    .mesh-mini-btn { padding: var(--space-1) var(--space-2); font-size: var(--text-sm); }
+    .mesh-wide-btn { width: 100%; justify-content: center; margin-top: var(--space-1); }
     .mesh-tabs {
-      display: grid; grid-template-columns: 1fr 1fr; gap: 4px;
-      padding: 3px; margin-bottom: 12px;
-      background: var(--bg-elevated, rgba(148, 163, 184, .08));
-      border: 1px solid var(--border); border-radius: 9px;
+      display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-1);
+      padding: var(--space-1); margin-bottom: var(--space-3);
+      background: var(--bg-elevated);
+      border: 1px solid var(--border); border-radius: var(--radius-lg);
     }
     .mesh-tabs button {
-      border: 0; border-radius: 6px; padding: 7px 8px;
+      border: 0; border-radius: var(--radius-sm); padding: var(--space-2) var(--space-2);
       background: transparent; color: var(--text-muted);
-      font-size: 12.5px; font-weight: 600; cursor: pointer;
+      font-size: var(--text-sm); font-weight: 600; cursor: pointer;
     }
-    .mesh-tabs button.active { background: var(--bg-card); color: var(--text-main); box-shadow: 0 1px 3px rgba(2, 6, 23, .25); }
+    .mesh-tabs button.active { background: var(--bg-elevated); color: var(--text-main); box-shadow: var(--shadow-sm); }
     .mesh-setup-pane .pair { margin-top: 0; }
-    .mesh-setup-pane .tip { margin-top: 10px; }
-    .mesh-invite-list { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+    .mesh-setup-pane .tip { margin-top: var(--space-2); }
+    .mesh-invite-list { display: flex; flex-direction: column; gap: var(--space-2); margin-top: var(--space-3); }
     .mesh-invite-list[hidden] { display: none !important; }
     .mesh-invite-row {
-      display: flex; align-items: flex-start; justify-content: space-between; gap: 10px;
-      padding: 10px; border: 1px solid var(--border); border-radius: 8px;
-      background: var(--bg-elevated, rgba(148, 163, 184, .04));
+      display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2);
+      padding: var(--space-2); border: 1px solid var(--border); border-radius: var(--radius-md);
+      background: var(--bg-elevated);
     }
     .mesh-invite-row .g-main { min-width: 0; flex: 1; }
-    .mesh-invite-row .g-name { display: block; font-size: 12.5px; font-weight: 600; color: var(--text-main); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .mesh-invite-row .g-meta { display: block; margin-top: 2px; font-size: 11.5px; color: var(--text-muted); }
-    .mesh-invite-row .g-actions { display: flex; gap: 6px; flex-shrink: 0; }
-    .mesh-invite-row .g-actions .btn { padding: 3px 7px; font-size: 11.5px; }
+    .mesh-invite-row .g-name { display: block; font-size: var(--text-sm); font-weight: 600; color: var(--text-main); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mesh-invite-row .g-meta { display: block; margin-top: var(--space-1); font-size: var(--text-xs); color: var(--text-muted); }
+    .mesh-invite-row .g-actions { display: flex; gap: var(--space-1); flex-shrink: 0; }
+    .mesh-invite-row .g-actions .btn { padding: var(--space-1) var(--space-2); font-size: var(--text-xs); }
     .mesh-invite-row .g-actions .btn[disabled] { opacity: .55; cursor: default; }
-    .mesh-invite-empty { padding: 10px 0 2px; font-size: 12px; color: var(--text-muted); }
+    .mesh-invite-empty { padding: var(--space-2) 0 var(--space-1); font-size: var(--text-sm); color: var(--text-muted); }
     .mesh-table-scroll { overflow-x: auto; }
     .mesh-table-scroll table { min-width: 700px; }
     .mesh-danger {
-      display: flex; align-items: center; justify-content: space-between; gap: 14px;
-      margin-top: 22px; padding-top: 14px; border-top: 1px solid var(--border);
+      display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
+      margin-top: var(--space-5); padding-top: var(--space-3); border-top: 1px solid var(--border);
     }
-    .mesh-danger b { display: block; font-size: 12.5px; color: var(--text-main); }
-    .mesh-danger p { margin: 3px 0 0; font-size: 11.5px; line-height: 1.6; color: var(--text-muted); }
+    .mesh-danger b { display: block; font-size: var(--text-sm); color: var(--text-main); }
+    .mesh-danger p { margin: var(--space-1) 0 0; font-size: var(--text-xs); line-height: 1.5; color: var(--text-muted); }
     .mesh-advanced-modal {
       width: min(980px, calc(100vw - 48px));
       max-height: calc(100vh - 48px);
     }
-    .mesh-advanced-modal .modal-body { padding: 4px 20px 18px; }
-    .mesh-config-card { padding: 12px 0 0; }
+    .mesh-advanced-modal .modal-body { padding: var(--space-1) var(--space-5) var(--space-4); }
+    .mesh-config-card { padding: var(--space-3) 0 0; }
     .mesh-config-card .pair { margin-top: 0; }
     .mesh-config-card textarea { width: 100%; }
     .mesh-info-modal { width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 32px); }
-    .mesh-info-modal .modal-body { padding: 4px 20px 18px; }
+    .mesh-info-modal .modal-body { padding: var(--space-1) var(--space-5) var(--space-4); }
     .mesh-info-grid {
       display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-      gap: 8px; margin: 12px 0;
+      gap: var(--space-2); margin: var(--space-3) 0;
     }
     .mesh-info-grid > div {
-      min-width: 0; padding: 9px 11px; border-radius: 8px;
-      background: var(--bg-elevated, rgba(148, 163, 184, .06));
+      min-width: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius-md);
+      background: var(--bg-elevated);
       border: 1px solid var(--border);
     }
-    .mesh-info-grid span { display: block; font-size: 11.5px; color: var(--text-muted); }
+    .mesh-info-grid span { display: block; font-size: var(--text-xs); color: var(--text-muted); }
     .mesh-info-grid b {
-      display: block; margin-top: 3px; font-size: 12.5px; color: var(--text-main);
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      display: block; margin-top: var(--space-1); font-size: var(--text-sm); color: var(--text-main);
+      font-family: var(--font-mono);
       overflow-wrap: anywhere;
     }
     .mesh-info-warn {
-      display: flex; align-items: center; justify-content: space-between; gap: 12px;
-      margin: 10px 0 14px; padding: 10px 12px; border-radius: 8px;
-      border: 1px solid rgba(245, 158, 11, .38);
-      background: rgba(245, 158, 11, .08);
+      display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
+      margin: var(--space-2) 0 var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md);
+      border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+      background: var(--warn-bg);
     }
     .mesh-info-warn[hidden] { display: none; }
-    .mesh-info-warn b { display: block; font-size: 12.5px; color: var(--text-main); }
-    .mesh-info-warn span { display: block; margin-top: 3px; font-size: 11.5px; line-height: 1.6; color: var(--text-muted); }
+    .mesh-info-warn b { display: block; font-size: var(--text-sm); color: var(--text-main); }
+    .mesh-info-warn span { display: block; margin-top: var(--space-1); font-size: var(--text-xs); line-height: 1.5; color: var(--text-muted); }
     .mesh-info-warn .btn { flex: 0 0 auto; }
-    .mesh-info-manual { padding-top: 12px; border-top: 1px solid var(--border); }
-    .mesh-info-manual-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-    .mesh-info-manual-head b { font-size: 12.5px; color: var(--text-main); }
+    .mesh-info-manual { padding-top: var(--space-3); border-top: 1px solid var(--border); }
+    .mesh-info-manual-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+    .mesh-info-manual-head b { font-size: var(--text-sm); color: var(--text-main); }
     #meshInfoManual {
-      width: 100%; margin-top: 8px; resize: vertical; min-height: 130px;
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 11.5px; line-height: 1.65;
+      width: 100%; margin-top: var(--space-2); resize: vertical; min-height: 130px;
+      font-family: var(--font-mono);
+      font-size: var(--text-xs); line-height: 1.5;
     }
     @media (max-width: 980px) {
-      .mesh-statusbar { flex-direction: column; align-items: stretch; gap: 10px; position: static; }
+      .mesh-statusbar { flex-direction: column; align-items: stretch; gap: var(--space-2); position: static; }
       .mesh-status-actions { justify-content: flex-start; }
       .mesh-grid { display: flex; flex-direction: column; }
       .mesh-side { order: 1; width: 100%; }
@@ -1728,12 +1619,12 @@
         width: calc(100vw - 24px);
         max-height: calc(100vh - 24px);
       }
-      .mesh-advanced-modal .modal-body { padding: 4px 14px 16px; }
+      .mesh-advanced-modal .modal-body { padding: var(--space-1) var(--space-3) var(--space-4); }
       .mesh-danger { align-items: flex-start; flex-direction: column; }
     }
     @media (max-width: 600px) {
       .mesh-status-actions .btn { flex: 1 1 auto; }
-      .mesh-side-card { padding: 16px; }
+      .mesh-side-card { padding: var(--space-4); }
     }
 
     @media (max-width: 900px) {
@@ -1746,8 +1637,8 @@
 
     /* 盲中继检测：识别到多个实例时的选择行 */
     .edge-pick-row {
-      display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
-      margin-top: 10px;
+      display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap;
+      margin-top: var(--space-2);
     }
     .edge-pick-row label { margin: 0; }
     .edge-pick-row select { max-width: 420px; }
@@ -1785,8 +1676,6 @@
       function apply(v) {
         document.documentElement.setAttribute('data-theme', v)
         document.body.classList.toggle('light', v === LIGHT)
-        var btn = document.getElementById('btnTheme')
-        if (btn) btn.textContent = v === LIGHT ? '☀️' : '🌙'
       }
 
       // 首屏标记（在 body 存在之前）
@@ -1807,6 +1696,40 @@
   </script>
 </head>
 <body>
+  <!-- 线性图标 sprite：currentColor 描边，16px 显示 -->
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <defs>
+      <symbol id="icon-key" viewBox="0 0 24 24"><circle cx="8" cy="15" r="4"/><path d="m11 12 9-9"/><path d="m16 7 3 3"/><path d="m13.5 9.5 2 2"/></symbol>
+      <symbol id="icon-deploy" viewBox="0 0 24 24"><path d="M12 15V4"/><path d="m7.5 8.5 4.5-4.5 4.5 4.5"/><path d="M4 15v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+      <symbol id="icon-mesh" viewBox="0 0 24 24"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="7" r="2.5"/><circle cx="12" cy="18" r="2.5"/><path d="m8.2 7.2 7.3-.2M7.3 8.2l3.2 7.3M16.8 9.2l-3.3 6.3"/></symbol>
+      <symbol id="icon-bolt" viewBox="0 0 24 24"><path d="M13 2 4.5 13.5H11L9.8 22 19 10h-6.5L13 2Z"/></symbol>
+      <symbol id="icon-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.7 2.8 2.7 15.2 0 18M12 3c-2.7 2.8-2.7 15.2 0 18"/></symbol>
+      <symbol id="icon-book" viewBox="0 0 24 24"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5v-15Z"/><path d="M5 18.5A1.5 1.5 0 0 1 6.5 17H19v4H6.5A1.5 1.5 0 0 1 5 19.5Z"/></symbol>
+      <symbol id="icon-doc" viewBox="0 0 24 24"><path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h5M10 17h5"/></symbol>
+      <symbol id="icon-moon" viewBox="0 0 24 24"><path d="M20 15.5A8.5 8.5 0 1 1 8.5 4a7 7 0 0 0 11.5 11.5Z"/></symbol>
+      <symbol id="icon-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></symbol>
+      <symbol id="icon-person" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4.5 21c1.2-3.6 4-5.5 7.5-5.5s6.3 1.9 7.5 5.5"/></symbol>
+      <symbol id="icon-list" viewBox="0 0 24 24"><rect x="6" y="4" width="12" height="17" rx="2"/><path d="M9 4.5V3h6v1.5M9.5 11h5M9.5 15h5"/></symbol>
+      <symbol id="icon-radio" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.6"/><path d="M8.5 8.5a5 5 0 0 0 0 7M15.5 8.5a5 5 0 0 1 0 7M6 6a8.5 8.5 0 0 0 0 12M18 6a8.5 8.5 0 0 1 0 12"/></symbol>
+      <symbol id="icon-chart" viewBox="0 0 24 24"><path d="M4 4v16h16"/><path d="m7 15 4-5 3 3 5-7"/></symbol>
+      <symbol id="icon-link" viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 6 0l3-3a4 4 0 1 0-5.7-5.7L12 6.6"/><path d="M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 1 0 5.7 5.7L12 17.4"/></symbol>
+      <symbol id="icon-return" viewBox="0 0 24 24"><path d="m9 14-5-5 5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/></symbol>
+      <symbol id="icon-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/></symbol>
+      <symbol id="icon-folder" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/></symbol>
+      <symbol id="icon-history" viewBox="0 0 24 24"><path d="M4 5v5h5"/><path d="M4.5 10a8 8 0 1 1-.5 5"/><path d="M12 8v4l3 2"/></symbol>
+      <symbol id="icon-flask" viewBox="0 0 24 24"><path d="M10 3h4M10 3v6l-5.5 9A2 2 0 0 0 6.2 21h11.6a2 2 0 0 0 1.7-3L14 9V3"/><path d="M7.5 15h9"/></symbol>
+      <symbol id="icon-update" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.3-5.6"/><path d="M20 3v5h-5"/></symbol>
+      <symbol id="icon-lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><circle cx="12" cy="15" r="1.4"/></symbol>
+      <symbol id="icon-question" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9.5A2.5 2.5 0 1 1 12 12v1.5"/><path d="M12 17h.01"/></symbol>
+      <symbol id="icon-terminal" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m7 9 3 3-3 3M12.5 15H17"/></symbol>
+      <symbol id="icon-antenna" viewBox="0 0 24 24"><path d="M12 21v-8"/><path d="m7 21 5-8 5 8"/><circle cx="12" cy="10" r="1.6"/><path d="M8.8 6.8a4.5 4.5 0 0 1 6.4 0M6.2 4.2a8 8 0 0 1 11.6 0"/></symbol>
+      <symbol id="icon-receipt" viewBox="0 0 24 24"><path d="M6 3h12v18l-2-1.5L14 21l-2-1.5L10 21l-2-1.5L6 21V3Z"/><path d="M9 8h6M9 12h6"/></symbol>
+      <symbol id="icon-check-circle" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 5-6"/></symbol>
+      <symbol id="icon-warning" viewBox="0 0 24 24"><path d="M12 4 2.8 20h18.4L12 4Z"/><path d="M12 10v4M12 17.5h.01"/></symbol>
+      <symbol id="icon-stop" viewBox="0 0 24 24"><path d="M8 3h8l5 5v8l-5 5H8l-5-5V8l5-5Z"/><path d="M9 9l6 6M15 9l-6 6"/></symbol>
+      <symbol id="icon-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></symbol>
+    </defs>
+  </svg>
   <div class="app">
     <header class="top">
       <div class="logo-box">
@@ -1819,18 +1742,18 @@
       </div>
       <div class="spacer"></div>
       <div class="top-actions">
-        <button class="btn ghost icon-btn" type="button" id="btnTheme" title="切换明暗主题" aria-label="切换明暗主题">🌙</button>
+        <button class="btn ghost icon-btn" type="button" id="btnTheme" title="切换明暗主题" aria-label="切换明暗主题"><svg class="icon icon-moon" aria-hidden="true"><use href="#icon-moon"></use></svg><svg class="icon icon-sun" aria-hidden="true"><use href="#icon-sun"></use></svg></button>
       </div>
     </header>
 
     <nav id="nav" class="tabs">
-      <button type="button" data-page="cred" class="active">🔑 凭据</button>
-      <button type="button" data-page="deploy">🚀 部署</button>
-      <button type="button" data-page="mesh" hidden>🕸️ 组网</button>
-      <button type="button" data-page="scan">⚡ 优选</button>
-      <button type="button" data-page="sources">🌐 数据源</button>
-      <button type="button" data-page="about">📘 说明</button>
-      <button type="button" data-page="logs">📄 日志</button>
+      <button type="button" data-page="cred" class="active"><svg class="icon" aria-hidden="true"><use href="#icon-key"></use></svg> 凭据</button>
+      <button type="button" data-page="deploy"><svg class="icon" aria-hidden="true"><use href="#icon-deploy"></use></svg> 部署</button>
+      <button type="button" data-page="mesh" hidden><svg class="icon" aria-hidden="true"><use href="#icon-mesh"></use></svg> 组网</button>
+      <button type="button" data-page="scan"><svg class="icon" aria-hidden="true"><use href="#icon-bolt"></use></svg> 优选</button>
+      <button type="button" data-page="sources"><svg class="icon" aria-hidden="true"><use href="#icon-globe"></use></svg> 数据源</button>
+      <button type="button" data-page="about"><svg class="icon" aria-hidden="true"><use href="#icon-book"></use></svg> 说明</button>
+      <button type="button" data-page="logs"><svg class="icon" aria-hidden="true"><use href="#icon-doc"></use></svg> 日志</button>
     </nav>
 
     <div class="body">
@@ -1840,7 +1763,7 @@
         <section class="page active" id="page-cred">
           <!-- 账户配置：Token / 账号 / KV 一体，检测账号与检测结果同卡片（置于页顶） -->
           <div class="card">
-            <h2><span class="dot"></span>👤 账户配置 <span class="badge info" id="profileBadge">0 个</span></h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-person"></use></svg> 账户配置 <span class="badge info" id="profileBadge">0 个</span></h2>
             <p class="desc">
               可为多个 Cloudflare 账号各保存一份配置并随时切换。
               每份配置独立保存 Token 与该账号下选择的 KV，互不干扰。<br>
@@ -1908,11 +1831,11 @@
             <!--
               醒目提示：未检测到实例 / 检测到多个实例（选错 KV 会让所有功能作用到错的实例上）
             -->
-            <div class="cred-alert" id="credAlert" hidden style="margin-top:12px">
+            <div class="cred-alert" id="credAlert" hidden style="margin-top:var(--space-3)">
               <span class="ico"></span><span class="msg"></span>
             </div>
 
-            <div class="row" style="margin-top:14px">
+            <div class="row" style="margin-top:var(--space-3)">
               <div class="field">
                 <label>账号检测</label>
                 <div class="row">
@@ -1955,7 +1878,7 @@
             的地方，用户排查回填失败时就在这一页。
           -->
           <div class="card">
-            <h2><span class="dot"></span>🌐 面板请求代理</h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-globe"></use></svg> 面板请求代理</h2>
             <p class="desc">
               优选回填与面板登录要访问你的控制面域名。该域名常是 <code>*.pages.dev</code>，
               部分网络下直连会被阻断（表现为回填失败、TLS 握手超时）。
@@ -1981,7 +1904,7 @@
           </div>
 
           <div class="card">
-            <h2><span class="dot"></span>📋 需要的 Token 权限</h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-list"></use></svg> 需要的 Token 权限</h2>
             <div class="links">
               <b>必需</b><br>
               · Account & Billing / Account Settings / <b>Read</b> —— 读取账号列表（<code>GET /accounts</code>）<br>
@@ -2010,7 +1933,7 @@
           <!-- ===== 盲中继 / 云监测台（基础功能，独立资源） ===== -->
           <div id="edgePanel" hidden>
             <div class="card">
-              <h2><span class="dot"></span>🛰️ 盲中继 / 云监测台（MobiHop 边缘工程）</h2>
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-radio"></use></svg> 盲中继 / 云监测台（MobiHop 边缘工程）</h2>
               <p class="desc">
                 部署独立的 WebSocket 盲中继 Worker（Durable Objects 房间隔离）+ 云监测台 Pages 面板。
                 用于无公网 IP 节点之间的首次发现与保底连通。与上方 CFPilot 代理实例完全独立，互不影响。
@@ -2018,16 +1941,16 @@
               </p>
               <div class="pair-grid">
                 <div class="pair">
-                  <label for="edgeDomain" class="has-tip" data-tip="【必填】*.workers.dev 国内被污染，必须绑定自定义域名。&#10;可在下方选 Zone 自动绑定，或部署后到控制台手动绑定。&#10;示例：relay.example.com">盲中继域名 ⓘ <span class="badge info">必填</span></label>
+                  <label for="edgeDomain" class="has-tip" data-tip="【必填】*.workers.dev 国内被污染，必须绑定自定义域名。&#10;可在下方选 Zone 自动绑定，或部署后到控制台手动绑定。&#10;示例：relay.example.com">盲中继域名 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg> <span class="badge info">必填</span></label>
                   <input type="text" id="edgeDomain" placeholder="如 relay.example.com" />
                   
                 </div>
                 <div class="pair">
-                  <label for="edgeZone" class="has-tip" data-tip="【可选】选域名所在 zone 后工具自动绑定；留空也会按域名后缀自动匹配账号下的 zone。&#10;读取失败时可在下方填写手动 Zone ID。">Cloudflare Zone ⓘ</label>
+                  <label for="edgeZone" class="has-tip" data-tip="【可选】选域名所在 zone 后工具自动绑定；留空也会按域名后缀自动匹配账号下的 zone。&#10;读取失败时可在下方填写手动 Zone ID。">Cloudflare Zone <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label>
                   <select id="edgeZone"><option value="">— 不自动绑定（手动）/ 加载失败 —</option></select>
                 </div>
                 <div class="pair">
-                  <label for="edgeZoneId" class="has-tip" data-tip="【可选】域名下拉读取失败时，直接粘贴 Zone ID（Cloudflare 控制台域名详情页可见）。&#10;不选 Zone 时工具会按域名后缀自动匹配；两者都为空才报错。">手动 Zone ID ⓘ</label>
+                  <label for="edgeZoneId" class="has-tip" data-tip="【可选】域名下拉读取失败时，直接粘贴 Zone ID（Cloudflare 控制台域名详情页可见）。&#10;不选 Zone 时工具会按域名后缀自动匹配；两者都为空才报错。">手动 Zone ID <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label>
                   <input type="text" id="edgeZoneId" class="mono" placeholder="下拉读取失败时可直接粘贴 Zone ID（控制台域名页可见）" />
                   
                 </div>
@@ -2035,7 +1958,7 @@
 
               <label class="switch-box">
                 <span class="sw-info">
-                  <span class="sw-title has-tip" data-tip="【默认勾选】DNS 由 Workers 绑定自动创建，不要预先手动建记录。&#10;若同名主机名已有旧占位记录（AAAA 100:: 或 CNAME→workers.dev/pages.dev），勾选后会自动清理再重试；用户自己的真实记录不会被删除。">自动清理旧记录 ⓘ</span>
+                  <span class="sw-title has-tip" data-tip="【默认勾选】DNS 由 Workers 绑定自动创建，不要预先手动建记录。&#10;若同名主机名已有旧占位记录（AAAA 100:: 或 CNAME→workers.dev/pages.dev），勾选后会自动清理再重试；用户自己的真实记录不会被删除。">自动清理旧记录 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></span>
                 </span>
                 <input type="checkbox" id="edgeAutoDns" checked />
                 <span class="switch"></span>
@@ -2054,11 +1977,11 @@
 
               <div class="pair-grid">
                 <div class="pair">
-                  <label for="edgePassword" class="has-tip" data-tip="【可选】监测台登录密码，至少 8 位。&#10;留空会自动生成 16 位随机密码，并在部署结果中回显，请立即保存。">监测台初始密码 ⓘ <span class="badge info">≥8 位</span></label>
+                  <label for="edgePassword" class="has-tip" data-tip="【可选】监测台登录密码，至少 8 位。&#10;留空会自动生成 16 位随机密码，并在部署结果中回显，请立即保存。">监测台初始密码 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg> <span class="badge info">≥8 位</span></label>
                   <input type="password" id="edgePassword" placeholder="留空则自动生成（日志显示）" />
                 </div>
                 <div class="pair">
-                  <label for="edgeMonitorToken" class="has-tip" data-tip="【可选】节点上报心跳时使用的令牌，需与 Worker 环境变量 MONITOR_TOKEN 一致。&#10;留空自动生成并写入 Worker；部署后可在「组网」页「填入组网配置」自动带入。">上报令牌 ⓘ</label>
+                  <label for="edgeMonitorToken" class="has-tip" data-tip="【可选】节点上报心跳时使用的令牌，需与 Worker 环境变量 MONITOR_TOKEN 一致。&#10;留空自动生成并写入 Worker；部署后可在「组网」页「填入组网配置」自动带入。">上报令牌 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label>
                   <input type="text" id="edgeMonitorToken" placeholder="留空则自动生成" />
                 </div>
               </div>
@@ -2083,7 +2006,7 @@
                 </div>
               </details>
 
-              <div class="btn-row" style="margin-top:12px">
+              <div class="btn-row" style="margin-top:var(--space-3)">
                 <button class="btn btn-primary" id="btnEdgeDeploy">部署盲中继 / 云监测台</button>
                 <button class="btn btn-ghost" id="btnEdgeDetect" title="只读检测：识别账号下已部署的盲中继与监测台，并把信息回填到本页（绝不部署）">检测部署状态</button>
                 <button class="btn btn-ghost" id="btnFillMeshConfig" disabled title="部署成功后解锁：填入盲中继域名与监测台上报信息">填入组网配置</button>
@@ -2098,9 +2021,9 @@
                 <label for="edgeInstancePick">识别到多个实例，选择要回填的那一个：</label>
                 <select id="edgeInstancePick"></select>
               </div>
-              <div id="edgeDetectHint" class="tip" style="margin-top:8px"></div>
+              <div id="edgeDetectHint" class="tip" style="margin-top:var(--space-2)"></div>
               <pre id="edgeResult" class="chain-out" hidden></pre>
-              <p class="tip" style="margin-top:8px">
+              <p class="tip" style="margin-top:var(--space-2)">
                 部署结果（WSS 端点 / 上报令牌 / 面板密码）会显示在下方结果框与日志中，请妥善保存——事后无法再读取明文。
               </p>
 
@@ -2109,7 +2032,7 @@
                 用户第一次进来最关心的是「填什么、点哪个按钮」，权限清单是出错时才查的参考资料，
                 放在页首会把真正要填的表单挤下去。
               -->
-              <details class="fold" style="margin-top:16px">
+              <details class="fold" style="margin-top:var(--space-4)">
                 <summary>需要增加的 Token 权限（基础代理部署不需要）</summary>
                 <div class="fold-body">
                   · Developer Platform / <b>Workers Scripts / Edit</b> —— 建/删盲中继 Worker、上传脚本<br>
@@ -2134,10 +2057,10 @@
             与本页的本地信息不是一回事，所以不混在一起。
           -->
           <div class="card">
-            <h2><span class="dot"></span>📈 运行状态</h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-chart"></use></svg> 运行状态</h2>
             <div class="rt-grid">
               <div class="rt-col">
-                <p class="kv-row" style="margin:0 0 6px">
+                <p class="kv-row" style="margin:0 0 var(--space-1)">
                   <span class="k">本地服务</span><span class="v" id="rtLocal">—</span>
                 </p>
                 <p class="kv-row" style="margin:0">
@@ -2145,7 +2068,7 @@
                 </p>
               </div>
               <div class="rt-col">
-                <p class="kv-row" style="margin:0 0 6px">
+                <p class="kv-row" style="margin:0 0 var(--space-1)">
                   <span class="k">部署实例</span><span class="v rt-marquee" id="rtDeployWrap"><span id="rtDeploy">—</span></span>
                 </p>
                 <p class="kv-row" style="margin:0">
@@ -2153,12 +2076,12 @@
                 </p>
               </div>
             </div>
-            <div class="btn-row" style="margin-top:12px">
+            <div class="btn-row" style="margin-top:var(--space-3)">
               <button class="btn btn-primary" id="btnCheck">检查部署状态</button>
               <button class="btn btn-ghost" id="btnShowCreds">查看面板凭据</button>
               <button class="btn btn-ghost" id="btnRtAnalytics">打开 Cloudflare 控制台</button>
             </div>
-            <p class="tip" id="rtTip" style="margin-top:8px">
+            <p class="tip" id="rtTip" style="margin-top:var(--space-2)">
               请先点击「检查部署状态」比对线上版本后做部署决策。
             </p>
           </div>
@@ -2176,27 +2099,27 @@
                 <strong>面板凭据</strong>
                 <button class="btn btn-ghost" id="btnCredClose">关闭</button>
               </div>
-              <div class="note" style="border-left-color: var(--primary)">
-                <p class="kv-row" style="margin: 0 0 6px">
+              <div class="note">
+                <p class="kv-row" style="margin: 0 0 var(--space-1)">
                   <span class="k">面板地址（生产链接）</span><span class="v" id="credPanelUrl">—</span>
                 </p>
-                <p class="kv-row" style="margin: 0 0 6px">
+                <p class="kv-row" style="margin: 0 0 var(--space-1)">
                   <span class="k">面板地址（自定义域名）</span><span class="v" id="credPanelCustomUrl">—</span>
                 </p>
-                <p class="tip" id="credUrlHint" style="margin: 0 0 6px"></p>
-                <p class="kv-row" style="margin: 0 0 6px">
+                <p class="tip" id="credUrlHint" style="margin: 0 0 var(--space-1)"></p>
+                <p class="kv-row" style="margin: 0 0 var(--space-1)">
                   <span class="k">面板密码</span><span class="v" id="credPanelPw">—</span>
                 </p>
-                <p class="kv-row" style="margin: 0 0 6px">
+                <p class="kv-row" style="margin: 0 0 var(--space-1)">
                   <span class="k">UUID</span><span class="v" id="credUuid">—</span>
                 </p>
                 <p class="kv-row" style="margin: 0">
                   <span class="k">WS 路径</span><span class="v" id="credWsPath">—</span>
                 </p>
-                <div class="btn-row" style="margin-top:10px">
+                <div class="btn-row" style="margin-top:var(--space-2)">
                   <button class="btn btn-ghost" id="btnCopyCreds">复制全部</button>
                 </div>
-                <p class="tip" style="margin-top:8px">
+                <p class="tip" style="margin-top:var(--space-2)">
                   ⚠ 这些值来自<b>本机部署清单</b>。请自行妥善保存 ——
                   Cloudflare 云端的环境变量是加密的，之后无法再读取。
                 </p>
@@ -2206,7 +2129,7 @@
 
 
           <div class="card">
-            <h2><span class="dot"></span>🚀 部署 / 更新</h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-deploy"></use></svg> 部署 / 更新</h2>
             <p class="desc">
               双项目：控制面（面板 + 订阅 + 探针）+ 数据面（代理入站），共用同一个 KV。
             </p>
@@ -2241,7 +2164,7 @@
                 <label class="chk" title="深度集成 Git (GitHub/GitLab)，自动构建便利，开放流量，适合静态网站和无自有域名部署；*.pages.dev 域名直连可访问，无需配置自定义域名！"><input type="radio" name="dataPlane" value="pages" checked /> Pages 模式（默认）</label>
                 <label class="chk" title="极致的动态与边缘控制，适合 API、代理、鉴权、重定向、SSR 渲染以及结合 D1、R2、KV 等全栈后端部署；*.workers.dev 生产域名会被 Cloudflare 阻断，必须填写自定义域名，工具会真实绑定并轮询确认。"><input type="radio" name="dataPlane" value="workers" /> Workers 模式</label>
               </div>
-              <div id="dataHostField" style="margin-top:10px">
+              <div id="dataHostField" style="margin-top:var(--space-2)">
                 <label id="dataHostLabel">节点域名</label>
                 <input type="text" id="dataHost" placeholder="如 w1.example.com" />
                 <p class="tip" id="dataHostHint">
@@ -2347,10 +2270,10 @@
               </div>
             </details>
 
-            <div class="btn-row" style="margin-top:4px">
+            <div class="btn-row" style="margin-top:var(--space-1)">
               <button class="btn btn-primary" id="btnDeploy">开始部署</button>
             </div>
-            <p class="tip" id="deployActionHint" style="margin-top:10px">
+            <p class="tip" id="deployActionHint" style="margin-top:var(--space-2)">
               尚未读取部署状态，可先点击上方「检查状态」确认是否需要更新
             </p>
           </div>
@@ -2366,7 +2289,7 @@
             比任何「解锁检测」都有效。
           -->
           <div class="card">
-            <h2><span class="dot"></span>🔗 链式代理（自建落地节点）</h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-link"></use></svg> 链式代理（自建落地节点）</h2>
             <p class="desc">
               在<b>私有 VPS</b> 装一个带口令的 SOCKS5 落地节点，
               流量走 <b>客户端 → Worker → VPS → 目标站</b>。
@@ -2384,14 +2307,14 @@
               </div>
             </div>
 
-            <div class="btn-row" style="margin-top:4px">
+            <div class="btn-row" style="margin-top:var(--space-1)">
               <button class="btn btn-primary" id="btnChainDeploy">一键部署到 VPS</button>
               <button class="btn btn-ghost" id="btnChainCopy">复制命令（手动执行）</button>
             </div>
 
             <pre id="chainOut" class="chain-out" hidden></pre>
 
-            <p class="tip" style="margin-top:10px">
+            <p class="tip" style="margin-top:var(--space-2)">
               · 需要本机有 <code>ssh</code> 客户端且已配好密钥。<br>
               · <b>无密钥</b>：点「复制命令」在终端里执行 —— 终端 ssh 提示输入密码。<br>
               · 脚本会装 sing-box、生成随机口令、起 systemd 服务，仅支持 Debian/Ubuntu/CentOS 系。<br>
@@ -2404,7 +2327,7 @@
         <!-- ============ 组网（+mesh 变体） ============ -->
         <section class="page" id="page-mesh">
           <div class="card" id="meshNotice" hidden>
-            <h2><span class="dot"></span>当前版本未启用组网模块</h2>
+            <h2>当前版本未启用组网模块</h2>
             <p class="desc">异地组网是 <b>+mesh 变体</b> 的专属能力。普通版（控制面 + 数据面代理）不含此模块。
             如需使用，请下载 +mesh 版，或在桌面版设置中查看当前构建版本。</p>
           </div>
@@ -2429,7 +2352,7 @@
               <div class="mesh-main">
                 <div class="card" id="meshTopoCard">
                   <div class="mesh-card-head">
-                    <h2><span class="dot"></span>网络拓扑</h2>
+                    <h2>网络拓扑</h2>
                     <span class="topo-pill ghost" id="meshTopoSummary">等待启动</span>
                   </div>
                   <div id="topoWrap" class="topo-stage">
@@ -2457,17 +2380,17 @@
                     <div class="topo-metric"><span class="v" id="meshStatNat">—</span><span class="k">NAT 类型</span></div>
                     <div class="topo-metric"><span class="v" id="meshStatReflex">—</span><span class="k">公网映射</span></div>
                   </div>
-                  <div id="meshStatNote" class="tip" style="margin-top:10px"></div>
+                  <div id="meshStatNote" class="tip" style="margin-top:var(--space-2)"></div>
                 </div>
 
                 <div class="card" id="meshPeerCard">
                   <div class="mesh-card-head">
-                    <h2><span class="dot"></span>节点列表</h2>
+                    <h2>节点列表</h2>
                     <span class="topo-pill ghost" id="meshPeerBadge">0 个对端</span>
                   </div>
                   <p class="desc">对端节点与链路状态。断开只在本机生效，可随时恢复。</p>
                   <div class="mesh-table-scroll">
-                    <table class="tbl" style="width:100%;font-size:13px">
+                    <table class="tbl" style="width:100%;font-size: var(--text-base)">
                       <thead>
                         <tr><th>设备名</th><th>对端虚拟 IP</th><th>传输</th><th>状态 / 打洞</th><th>RTT</th><th title="基于 UDP 探针；经 WSS 中继时 100% 不代表中继链路丢包">UDP 探测丢包</th><th>操作</th></tr>
                       </thead>
@@ -2537,7 +2460,7 @@
                     <label for="meshInviteOut">邀请链接</label>
                     <textarea id="meshInviteOut" readonly rows="3" placeholder="生成的邀请链接显示在这里"></textarea>
                   </div>
-                  <div class="btn-row" style="margin-top:8px">
+                  <div class="btn-row" style="margin-top:var(--space-2)">
                     <button class="btn btn-ghost" id="btnMeshCopyInvite">复制链接</button>
                   </div>
                   <p class="tip" id="meshInviteWarning">邀请链接含网络密钥、中继令牌与可选监测令牌，只发给你信任的设备；永久链接泄露后只能更换网络密钥。</p>
@@ -2557,34 +2480,34 @@
               <div class="modal-body">
                 <div class="mesh-config-card" id="meshConfigCard">
                   <p class="desc">网络参数、连接与打洞、服务器中继、监测与手动对端。组网运行时保存会自动重启生效；未运行时下次启动生效。</p>
-                  <div class="dim" style="margin:4px 0 8px;font-weight:600">网络参数</div>
+                  <div class="dim" style="margin:var(--space-1) 0 var(--space-2);font-weight:600">网络参数</div>
                   <div class="pair-grid">
                 <div class="pair"><label for="meshNodeId" class="has-tip" data-tip="【自动生成】本机在网络里的身份证，16 位十六进制，由本地身份密钥派生，无需填写。各节点天然不同；字典序小的作为握手发起方。若克隆了配置导致 ID 冲突，软件会自动重新生成。">本节点 ID（自动生成）ⓘ</label><input type="text" id="meshNodeId" readonly style="opacity:.75;cursor:default" placeholder="启动后自动生成" /></div>
                 <div class="pair"><label for="meshNetwork" class="has-tip" data-tip="留空时，生成邀请链接会自动创建网络名。所有节点使用同一邀请链接即可保持一致。">网络名称</label><input type="text" id="meshNetwork" placeholder="生成邀请链接时自动创建" /></div>
                 <div class="pair"><label for="meshPsk" class="has-tip" data-tip="留空时，生成邀请链接会创建 256 位随机网络密钥。邀请链接含有此密钥，请勿公开分享。">网络密钥</label><input type="password" id="meshPsk" placeholder="生成邀请链接时自动创建" /></div>
                 <div class="pair"><label for="meshVirtualIp" class="has-tip" data-tip="留空时自动分配。所有节点必须在同一 /24 网段。">本机虚拟 IP</label><input type="text" id="meshVirtualIp" placeholder="生成邀请链接时自动分配" /></div>
-                <div class="pair"><label for="meshRelayDomain" class="has-tip" data-tip="【强烈建议】WSS 盲中继域名。&#10;⚠️ 留空时不会打洞：打洞信令只经已建立的中继链路发送，没有中继就只能靠邀请里的地址本身可达来直连，跨 NAT 的两个网络必然连不上。&#10;先在「部署」页部署盲中继，再点「填入组网配置」自动带入。&#10;示例：relay.example.com">盲中继域名 ⓘ</label><input type="text" id="meshRelayDomain" placeholder="部署盲中继后自动填入" /></div>
+                <div class="pair"><label for="meshRelayDomain" class="has-tip" data-tip="【强烈建议】WSS 盲中继域名。&#10;⚠️ 留空时不会打洞：打洞信令只经已建立的中继链路发送，没有中继就只能靠邀请里的地址本身可达来直连，跨 NAT 的两个网络必然连不上。&#10;先在「部署」页部署盲中继，再点「填入组网配置」自动带入。&#10;示例：relay.example.com">盲中继域名 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label><input type="text" id="meshRelayDomain" placeholder="部署盲中继后自动填入" /></div>
                 <input type="hidden" id="meshRelayRoom" />
               </div>
-                  <p class="tip" id="meshRelayGateHint" style="margin-top:8px;line-height:1.8">
+                  <p class="tip" id="meshRelayGateHint" style="margin-top:var(--space-2);line-height:1.8">
                     跨网络组网至少要配置一种中继：上方「盲中继域名」，或下方「服务器中继」。
                     两种都不填时只能同一局域网 / 公网可达直连，跨 NAT 无法握手。
                   </p>
 
-                  <div class="dim" style="margin:18px 0 8px;font-weight:600">连接与打洞</div>
+                  <div class="dim" style="margin:var(--space-4) 0 var(--space-2);font-weight:600">连接与打洞</div>
                   <div class="pair-grid">
-                    <div class="pair"><label for="meshListen" class="has-tip" data-tip="【可选】本机接收对端数据的 UDP 端口，默认 0.0.0.0:51820。同机多节点要改不同端口；有防火墙时放行该 UDP 端口。&#10;示例：0.0.0.0:51831">UDP 监听 ⓘ</label><input type="text" id="meshListen" placeholder="如 0.0.0.0:51820" /></div>
-                    <div class="pair"><label for="meshTunName" class="has-tip" data-tip="【可选】虚拟网卡名，留空=cfpilot0。同机多节点必须不同（如 cfpilotA / cfpilotB），否则冲突。&#10;示例：cfpilotA">TUN 网卡名 ⓘ</label><input type="text" id="meshTunName" placeholder="留空 = cfpilot0" /></div>
+                    <div class="pair"><label for="meshListen" class="has-tip" data-tip="【可选】本机接收对端数据的 UDP 端口，默认 0.0.0.0:51820。同机多节点要改不同端口；有防火墙时放行该 UDP 端口。&#10;示例：0.0.0.0:51831">UDP 监听 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label><input type="text" id="meshListen" placeholder="如 0.0.0.0:51820" /></div>
+                    <div class="pair"><label for="meshTunName" class="has-tip" data-tip="【可选】虚拟网卡名，留空=cfpilot0。同机多节点必须不同（如 cfpilotA / cfpilotB），否则冲突。&#10;示例：cfpilotA">TUN 网卡名 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label><input type="text" id="meshTunName" placeholder="留空 = cfpilot0" /></div>
                   </div>
 
-                  <div class="dim" style="margin:14px 0 8px;font-weight:600">盲中继微调</div>
+                  <div class="dim" style="margin:var(--space-3) 0 var(--space-2);font-weight:600">盲中继微调</div>
                   <div class="pair-grid">
                     <div class="pair"><label for="meshRelayConnectIp" class="has-tip" data-tip="【可选】盲中继 WSS 的优选入口 IP（如从「入口优选」里取一个 Cloudflare IP）。&#10;填了就连这个 IP，TLS SNI/Host 仍是上面的盲中继域名，证书校验不变。&#10;用途：域名解析被污染或延迟高时换到指定边缘 IP；留空=按域名解析（默认行为）。&#10;示例：104.16.123.45">WSS 入口 IP（可选）ⓘ</label><input type="text" id="meshRelayConnectIp" placeholder="留空=按域名解析" /></div>
-                    <div class="pair"><label for="meshRelayIpPick" class="has-tip" data-tip="【可选】直接复用已有优选结果作为 WSS 入口，不用重新测速。&#10;入口优选 = Cloudflare 边缘 IP（一条直连，延迟最低）；反代优选 = 第三方中继入口（可绕过域名/IP 被阻断，但多一跳）。&#10;选完会填入上面的「WSS 入口 IP」；留空则按盲中继域名解析。">从优选结果选择 ⓘ</label><select id="meshRelayIpPick"><option value="">— 手动输入 / 留空按域名解析 —</option></select></div>
+                    <div class="pair"><label for="meshRelayIpPick" class="has-tip" data-tip="【可选】直接复用已有优选结果作为 WSS 入口，不用重新测速。&#10;入口优选 = Cloudflare 边缘 IP（一条直连，延迟最低）；反代优选 = 第三方中继入口（可绕过域名/IP 被阻断，但多一跳）。&#10;选完会填入上面的「WSS 入口 IP」；留空则按盲中继域名解析。">从优选结果选择 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label><select id="meshRelayIpPick"><option value="">— 手动输入 / 留空按域名解析 —</option></select></div>
                   </div>
                   <label class="switch-box">
                     <span class="sw-info">
-                      <span class="sw-title has-tip" data-tip="【可选】开启后，UDP 直连质量差时（连续 3 窗丢包>20% 或 RTT>300ms）自动切到 WSS 中继，恢复后自动回切。默认勾选；没部署盲中继时保持勾选也无害。&#10;示例：保持默认勾选">启用 UDP→WSS 自动降级 ⓘ</span>
+                      <span class="sw-title has-tip" data-tip="【可选】开启后，UDP 直连质量差时（连续 3 窗丢包>20% 或 RTT>300ms）自动切到 WSS 中继，恢复后自动回切。默认勾选；没部署盲中继时保持勾选也无害。&#10;示例：保持默认勾选">启用 UDP→WSS 自动降级 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></span>
                       <span class="sw-desc">链路劣化时自动切到盲中继，恢复后回切</span>
                     </span>
                     <input type="checkbox" id="meshEnableDegrade" checked />
@@ -2607,48 +2530,48 @@
                     <span class="switch"></span>
                   </label>
 
-                  <div class="dim" style="margin:14px 0 8px;font-weight:600">服务器中继（兜底）</div>
-                  <p class="hint" style="line-height:1.8;margin-bottom:8px">
+                  <div class="dim" style="margin:var(--space-3) 0 var(--space-2);font-weight:600">服务器中继（兜底）</div>
+                  <p class="hint" style="line-height:1.8;margin-bottom:var(--space-2)">
                     专用 UDP 中继（如部署在云服务器的 <code>mobihop-relay</code>），直连与盲中继都不可达时兜底。
                     节点启动后自动注册并维持心跳；令牌只以 BLAKE3 摘要上线，原文不落盘。
                   </p>
                   <div class="pair-grid">
-                    <div class="pair"><label for="meshRelayServerId" class="has-tip" data-tip="【必填其一】中继节点 ID，16 位十六进制，由中继服务提供。&#10;示例：aabbccddeeff0011">中继节点 ID ⓘ</label><input type="text" id="meshRelayServerId" placeholder="如 aabbccddeeff0011" /></div>
+                    <div class="pair"><label for="meshRelayServerId" class="has-tip" data-tip="【必填其一】中继节点 ID，16 位十六进制，由中继服务提供。&#10;示例：aabbccddeeff0011">中继节点 ID <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label><input type="text" id="meshRelayServerId" placeholder="如 aabbccddeeff0011" /></div>
                     <div class="pair"><label for="meshRelayServerAddr" class="has-tip" data-tip="【必填其一】中继的 UDP 地址 IP:端口。&#10;示例：203.0.113.10:51830">中继地址（IP:端口）ⓘ</label><input type="text" id="meshRelayServerAddr" placeholder="如 1.2.3.4:51830" /></div>
-                    <div class="pair"><label for="meshRelayServerToken" class="has-tip" data-tip="【令牌中继必填】中继准入令牌，与节点 PSK 分离。只以 BLAKE3 摘要上线，原文不写日志/不落盘。&#10;点「生成服务器部署命令」会自动生成并把同一令牌写进服务器命令。">中继准入令牌 ⓘ</label><input type="password" id="meshRelayServerToken" placeholder="点生成自动生成，或粘贴服务器 init 输出" /></div>
+                    <div class="pair"><label for="meshRelayServerToken" class="has-tip" data-tip="【令牌中继必填】中继准入令牌，与节点 PSK 分离。只以 BLAKE3 摘要上线，原文不写日志/不落盘。&#10;点「生成服务器部署命令」会自动生成并把同一令牌写进服务器命令。">中继准入令牌 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label><input type="password" id="meshRelayServerToken" placeholder="点生成自动生成，或粘贴服务器 init 输出" /></div>
                   </div>
                   <p class="tip">令牌中继需要三项；零知识盲中继只需节点 ID + 地址（令牌留空）。地址留空则不使用服务器中继。</p>
                   <div class="pair-grid">
-                    <div class="pair"><label for="meshRelayServerMode" class="has-tip" data-tip="【二选一】令牌中继：中继持有准入令牌，注册时必须出示 BLAKE3 摘要。&#10;零知识盲中继：mobihop-relay --relay-only，不带令牌、按 PSK 派生的房间标签分房。">准入模式 ⓘ</label><select id="meshRelayServerMode"><option value="token">令牌中继（需要令牌）</option><option value="blind">零知识盲中继（--relay-only）</option></select></div>
+                    <div class="pair"><label for="meshRelayServerMode" class="has-tip" data-tip="【二选一】令牌中继：中继持有准入令牌，注册时必须出示 BLAKE3 摘要。&#10;零知识盲中继：mobihop-relay --relay-only，不带令牌、按 PSK 派生的房间标签分房。">准入模式 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label><select id="meshRelayServerMode"><option value="token">令牌中继（需要令牌）</option><option value="blind">零知识盲中继（--relay-only）</option></select></div>
                   </div>
                   <div class="btn-row">
                     <button class="btn btn-ghost" id="btnMeshRelayDeployCmd">生成服务器部署命令</button>
                     <button class="btn btn-ghost" id="btnMeshRelayFillFromInit">粘贴部署输出回填</button>
                   </div>
-                  <textarea id="meshRelayDeployOut" readonly hidden placeholder="点「生成服务器部署命令」后显示：整段粘到服务器 root shell 执行" style="width:100%;min-height:150px;margin-top:8px;font-family:monospace;font-size:11px"></textarea>
-                  <textarea id="meshRelayInitOut" placeholder="把服务器上 mobihop-relay --init 的输出整段粘到这里，点「粘贴部署输出回填」自动填 NodeId / 地址 / 令牌" style="width:100%;min-height:80px;margin-top:8px;font-family:monospace;font-size:11px"></textarea>
+                  <textarea id="meshRelayDeployOut" readonly hidden placeholder="点「生成服务器部署命令」后显示：整段粘到服务器 root shell 执行" style="width:100%;min-height:150px;margin-top:var(--space-2);font-family: var(--font-mono);font-size: var(--text-xs)"></textarea>
+                  <textarea id="meshRelayInitOut" placeholder="把服务器上 mobihop-relay --init 的输出整段粘到这里，点「粘贴部署输出回填」自动填 NodeId / 地址 / 令牌" style="width:100%;min-height:80px;margin-top:var(--space-2);font-family: var(--font-mono);font-size: var(--text-xs)"></textarea>
 
-                  <div class="dim" style="margin:14px 0 8px;font-weight:600">云监测台上报</div>
-                  <p class="hint" style="line-height:1.8;margin-bottom:8px">
+                  <div class="dim" style="margin:var(--space-3) 0 var(--space-2);font-weight:600">云监测台上报</div>
+                  <p class="hint" style="line-height:1.8;margin-bottom:var(--space-2)">
                     部署「盲中继 / 云监测台」后，节点可定期把自身状态上报给 Worker，监测台据此展示设备列表。
                     <b>默认关闭</b>：地址或令牌留空就完全不上报。
                   </p>
                   <div class="pair-grid">
-                    <div class="pair"><label for="meshMonitorEndpoint" class="has-tip" data-tip="【可选】云监测台的上报地址（Worker 根地址）。留空=不上报。&#10;示例：https://cfpilot-relay.xxx.workers.dev">上报地址 ⓘ</label><input type="text" id="meshMonitorEndpoint" placeholder="部署监测台后自动填入" /></div>
-                    <div class="pair"><label for="meshMonitorToken" class="has-tip" data-tip="【可选】与 Worker 环境变量 MONITOR_TOKEN 相同的令牌，请求头 X-Monitor-Token 携带。&#10;部署监测台时生成，点「填入组网配置」自动带入；泄露后需在 Worker 端更换">上报令牌 ⓘ</label><input type="text" id="meshMonitorToken" placeholder="部署监测台后自动填入" /></div>
+                    <div class="pair"><label for="meshMonitorEndpoint" class="has-tip" data-tip="【可选】云监测台的上报地址（Worker 根地址）。留空=不上报。&#10;示例：https://cfpilot-relay.xxx.workers.dev">上报地址 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label><input type="text" id="meshMonitorEndpoint" placeholder="部署监测台后自动填入" /></div>
+                    <div class="pair"><label for="meshMonitorToken" class="has-tip" data-tip="【可选】与 Worker 环境变量 MONITOR_TOKEN 相同的令牌，请求头 X-Monitor-Token 携带。&#10;部署监测台时生成，点「填入组网配置」自动带入；泄露后需在 Worker 端更换">上报令牌 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label><input type="text" id="meshMonitorToken" placeholder="部署监测台后自动填入" /></div>
                     <div class="pair"><label for="meshMonitorInterval" class="has-tip" data-tip="【可选】上报间隔（秒），范围 5–3600，默认 30。&#10;太短会增加 Worker 请求量与 D1 写入；太长监测台会显示离线（判定阈值约 90 秒）。&#10;示例：30">上报间隔（秒）ⓘ</label><input type="number" id="meshMonitorInterval" min="5" max="3600" placeholder="30" /></div>
-                    <div class="pair"><label for="meshMonitorAlias" class="has-tip" data-tip="【可选】监测台上显示的设备名，便于区分多台机器。留空则用主机名。&#10;示例：home-nas">设备名 ⓘ</label><input type="text" id="meshMonitorAlias" placeholder="留空=主机名" /></div>
+                    <div class="pair"><label for="meshMonitorAlias" class="has-tip" data-tip="【可选】监测台上显示的设备名，便于区分多台机器。留空则用主机名。&#10;示例：home-nas">设备名 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label><input type="text" id="meshMonitorAlias" placeholder="留空=主机名" /></div>
                   </div>
 
-                  <div class="dim" style="margin:14px 0 8px;font-weight:600">对端节点（手动添加）</div>
+                  <div class="dim" style="margin:var(--space-3) 0 var(--space-2);font-weight:600">对端节点（手动添加）</div>
                   <div class="pair-grid">
                     <div class="pair"><label for="peerNodeId" class="has-tip" data-tip="【添加对端时必填】对方节点 ID（16 位 hex），就是对方「本节点 ID」的值。两端要互相添加对方。&#10;示例：0200000000000002">对端 ID（16 hex）ⓘ</label><input type="text" id="peerNodeId" placeholder="如 0200000000000002" /></div>
                     <div class="pair"><label for="peerAddr" class="has-tip" data-tip="【添加对端时必填】对方可达的 IP:端口。同机测试用 127.0.0.1:端口；异地用对方公网 IP/域名；端口是对方的「UDP 监听」端口。&#10;示例：10.0.0.2:51820">对端地址（IP:端口）ⓘ</label><input type="text" id="peerAddr" placeholder="如 10.0.0.2:51820" /></div>
                     <div class="pair"><label for="peerPub" class="has-tip" data-tip="【添加对端时必填】对方的 X25519 静态公钥（64 位 hex），由对方节点生成后提供给你。用于端到端加密身份验证，填错会握手失败。&#10;示例：对方给出的 64 位公钥字符串">对端静态公钥（64 hex）ⓘ</label><input type="text" id="peerPub" placeholder="X25519 公钥" /></div>
-                    <div class="pair"><label for="peerVip" class="has-tip" data-tip="【添加对端时必填】对方的虚拟 IP，就是对方「本节点虚拟 IP」的值。用于 IP 包→对端的路由查表。&#10;【必须】与本节点同一网段（前三段相同），只有最后一段不同。&#10;示例：本机 10.97.0.1，对端填 10.97.0.2">对端虚拟 IP ⓘ</label><input type="text" id="peerVip" placeholder="如 10.97.0.2" /></div>
+                    <div class="pair"><label for="peerVip" class="has-tip" data-tip="【添加对端时必填】对方的虚拟 IP，就是对方「本节点虚拟 IP」的值。用于 IP 包→对端的路由查表。&#10;【必须】与本节点同一网段（前三段相同），只有最后一段不同。&#10;示例：本机 10.97.0.1，对端填 10.97.0.2">对端虚拟 IP <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label><input type="text" id="peerVip" placeholder="如 10.97.0.2" /></div>
                   </div>
                   <div class="btn-row"><button class="btn btn-ghost" id="btnAddPeer">添加对端</button></div>
-                  <div id="peerList" class="dim" style="margin-top:8px;font-size:12.5px">暂无对端</div>
+                  <div id="peerList" class="dim" style="margin-top:var(--space-2);font-size: var(--text-sm)">暂无对端</div>
 
                   <div class="mesh-danger">
                     <div>
@@ -2674,7 +2597,7 @@
                 <button class="btn btn-ghost" id="btnMeshInfoClose">关闭</button>
               </div>
               <div class="modal-body">
-                <p class="desc" style="margin-top:2px">
+                <p class="desc" style="margin-top:var(--space-1)">
                   其他设备不需要填写网络名、密钥或节点 ID。点下方「生成邀请链接」，
                   让对方在「使用邀请」里粘贴即可加入。下面的参数仅供核对或邀请链接不可用时手动填写。
                 </p>
@@ -2699,7 +2622,7 @@
                     <button class="btn btn-ghost mesh-mini-btn" id="btnMeshInfoReveal">显示密钥</button>
                   </div>
                   <textarea id="meshInfoManual" readonly rows="7" spellcheck="false"></textarea>
-                  <div class="btn-row" style="margin-top:8px">
+                  <div class="btn-row" style="margin-top:var(--space-2)">
                     <button class="btn btn-ghost" id="btnMeshInfoCopy">复制参数（含密钥）</button>
                     <span class="tip" style="margin:0">含网络密钥与中继令牌，只发给信任的设备。</span>
                   </div>
@@ -2735,7 +2658,7 @@
             所以放在页签外面、最靠前的位置 —— 填一次，两个方向都生效。
           -->
           <div class="card" id="sourceCard">
-            <h2><span class="dot"></span>① 数据面与候选来源</h2>
+            <h2>① 数据面与候选来源</h2>
             <p class="desc">
               两种优选<b>共用</b>以下三项参数：入口优选做校验，反代优选开隧道。
             </p>
@@ -2762,7 +2685,7 @@
               </div>
             </div>
             <!-- 候选来源单独一行：与上面两个输入框同宽，表格高度才对得齐 -->
-            <div class="grid" style="margin-top:12px">
+            <div class="grid" style="margin-top:var(--space-3)">
               <div class="field">
                 <label title="默认：入口优选按网段权重采样 Cloudflare 候选；反代优选使用内置 Proxy IP 源。&#10;自定义列表：直接用你导入的 IP 或域名，跳过网段采样。">候选来源</label>
                 <select id="optSourceMode">
@@ -2771,10 +2694,10 @@
                 </select>
               </div>
             </div>
-            <p class="tip" id="srcModeParamsHint" hidden style="margin-top:8px">
+            <p class="tip" id="srcModeParamsHint" hidden style="margin-top:var(--space-2)">
               自定义列表已启用：候选用导入的地址，<b>候选采样数 / 地址族</b>不参与本次优选（已置灰）；机房国家、测速与保留条数等仍照常生效。
             </p>
-            <div id="customSourceBox" hidden style="margin-top:12px">
+            <div id="customSourceBox" hidden style="margin-top:var(--space-3)">
               <div class="field">
                 <label title="每行一个：IP、IP:Port、域名、域名:Port、带 #备注 都行；CSV 整行粘贴也可以（会自动找地址那一列）。">IP / 域名列表</label>
                 <textarea id="optCandidateText" rows="6" placeholder="1.2.3.4&#10;5.6.7.8:443&#10;cdn.example.com:443#优选域名&#10;（也可以整行粘贴 CSV）"></textarea>
@@ -2792,7 +2715,7 @@
 
           <div id="scanPanelEntry">
           <div class="card">
-            <h2><span class="dot"></span>⚡ 本地真连接优选</h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-bolt"></use></svg> 本地真连接优选</h2>
             <p class="desc">
               以自有域名执行 <b>TLS 握手</b> + <b>WebSocket 101</b> +
               <b>响应体内容</b>三层校验，仅保留<b>真正连通且数据面有响应</b>的
@@ -2885,10 +2808,10 @@
               不同网络档案的历史**互不混用**（档案 ID 参与统计），
               所以换运营商/地区/接入方式时不会把旧结论带过来。
             -->
-            <details class="fold" style="margin-top:12px" id="expFold">
+            <details class="fold" style="margin-top:var(--space-3)" id="expFold">
               <summary>实验性功能（默认关闭）</summary>
               <div class="fold-body">
-                <p class="tip" id="expModeHint" hidden style="margin:0 0 10px">
+                <p class="tip" id="expModeHint" hidden style="margin:0 0 var(--space-2)">
                   当前是「自定义列表」：自适应网段权重与探索比例只作用于默认模式的网段采样，本次优选不生效；这里仍可保存，切回默认模式时会用上。
                 </p>
                 <!--
@@ -2906,7 +2829,7 @@
                   <input type="checkbox" id="optAdaptive" />
                   <span class="switch"></span>
                 </label>
-                <div class="row" style="margin-top:10px">
+                <div class="row" style="margin-top:var(--space-2)">
                   <div class="field">
                     <label for="optExpIsp">运营商</label>
                     <select id="optExpIsp">
@@ -2935,7 +2858,7 @@
                     <p class="tip">· 探索比例越高，越不容易被历史结论锁死；默认 20%</p>
                   </div>
                 </div>
-                <div class="btn-row" style="margin-top:10px">
+                <div class="btn-row" style="margin-top:var(--space-2)">
                   <button class="btn btn-ghost" id="btnExpSave">保存实验性设置</button>
                   <span class="tip" id="expHint"></span>
                 </div>
@@ -2988,12 +2911,12 @@
               </div>
             </details>
 
-            <div class="btn-row" style="margin-top:16px">
+            <div class="btn-row" style="margin-top:var(--space-4)">
               <button class="btn btn-primary" id="btnScan">开始优选</button>
               <button class="btn btn-ghost" id="btnSaveTask" title="把当前优选参数存成定时任务，到点自动跑，结果进「定时优选任务」页的本地优选 IP 池。">保存为定时任务</button>
               <button class="btn btn-ghost" id="btnEnvCheck">检测网络环境</button>
             </div>
-            <div class="warnbox" style="margin-top:12px">
+            <div class="warnbox" style="margin-top:var(--space-3)">
               <b>⚠️ 运行前请关闭所有代理工具</b>（Clash / Mihomo / v2rayN / sing-box / Surge 等），
               含 <b>TUN 模式</b>与<b>系统代理</b><br>
               点击<b>「检测网络环境」</b>检测干扰/代理状态/本机 IPv6 支持
@@ -3010,7 +2933,7 @@
           -->
           <div id="scanPanelMesh" hidden>
             <div class="card">
-              <h2><span class="dot"></span>🛰️ 组网入口优选（盲中继专用）</h2>
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-radio"></use></svg> 组网入口优选（盲中继专用）</h2>
               <p class="desc">
                 对候选入口做<b>盲中继真实探测</b>：TLS（SNI 为盲中继域名）→ WebSocket 升级到 Worker 房间路径，
                 只保留能 101 且握手最快的入口。每个候选使用一次性探测标识，不影响正在运行的组网。
@@ -3066,7 +2989,7 @@
           <!-- ============ 反代优选（出站链路体检） ============ -->
           <div id="scanPanelRelay" hidden>
             <div class="card">
-              <h2><span class="dot"></span>↩️ 反代优选（出站链路体检）</h2>
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-return"></use></svg> 反代优选（出站链路体检）</h2>
               <p class="desc">
                 验证候选代理<b>SNI可达数据面</b>。优选链路
                 「本机 →（隧道）→ Worker → 候选代理 → Cloudflare → 数据面」，
@@ -3099,13 +3022,13 @@
                   <textarea id="optRelayVerifyHosts" class="mono" rows="3" placeholder="留空使用内置清单（cloudflare.com / chatgpt.com / canva.com / discord.com / x.com）。可自行填写使用 Cloudflare 网段的网站，每行一个；解析结果不在 Cloudflare 网段的网址会被自动剔除。"></textarea>
                 </div>
               </div>
-              <div class="btn-row" style="margin-top:12px">
+              <div class="btn-row" style="margin-top:var(--space-3)">
                 <button class="btn btn-primary" id="btnRelayRun">开始反代优选</button>
                 <button class="btn btn-ghost" id="btnRelayCancel">取消</button>
               </div>
-              <div id="relayProgressWrap" hidden style="margin-top:8px">
+              <div id="relayProgressWrap" hidden style="margin-top:var(--space-2)">
                 <div class="progress"><i id="relayBar"></i></div>
-                <p class="tip" id="relayProgressText" style="margin:5px 0 0"></p>
+                <p class="tip" id="relayProgressText" style="margin:var(--space-1) 0 0"></p>
               </div>
               <p class="tip" id="relayHint">
                 「候选来源」：<b>默认</b>内置 Proxy IP 源，可自定义。结果写入面板
@@ -3114,9 +3037,9 @@
             </div>
 
             <div class="card">
-              <h2><span class="dot"></span>📋 反代 IP 优选结果</h2>
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-list"></use></svg> 反代 IP 优选结果</h2>
               <div class="result-box" id="relayOut">暂无结果</div>
-              <div class="btn-row" style="margin-top:10px">
+              <div class="btn-row" style="margin-top:var(--space-2)">
                 <button class="btn btn-ghost" id="btnRelayPushAppend" disabled
                   title="保留反代入口池里已有的条目，只补真正新的。">增量写入反代入口池</button>
                 <button class="btn btn-ghost" id="btnRelayPushOverwrite" disabled
@@ -3141,7 +3064,7 @@
           -->
           <div id="scanPanelTask" hidden>
             <div class="card">
-              <h2><span class="dot"></span>⏰ 定时优选任务</h2>
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-clock"></use></svg> 定时优选任务</h2>
               <p class="desc">
                 任务归属账号：<b id="taskAccountName">（读取中…）</b>
                 <span class="muted" id="taskAccountHint"></span>
@@ -3154,13 +3077,13 @@
                 <b>同一账号最多启用 <span id="taskEnabledLimit">3</span> 个定时任务</b>
                 （当前已启用 <span id="taskEnabledCount">0</span> 个）。
               </p>
-              <div class="warnbox" id="taskWarn" hidden style="margin-top:10px"></div>
-              <div class="btn-row" style="margin-top:12px">
+              <div class="warnbox" id="taskWarn" hidden style="margin-top:var(--space-2)"></div>
+              <div class="btn-row" style="margin-top:var(--space-3)">
                 <button class="btn btn-ghost" id="btnTaskRefresh" title="重新读取任务清单与 IP 池。">↻ 刷新</button>
                 <button class="btn btn-ghost" id="btnTaskDelete" disabled
                   title="删除勾选的任务。内置任务不可删除 —— 那一列没有勾选框，选不中。">删除所选</button>
               </div>
-              <div class="table-box" id="taskTableBox" style="margin-top:12px">
+              <div class="table-box" id="taskTableBox" style="margin-top:var(--space-3)">
                 <div class="src-table-scroll" id="taskTableScroll" style="max-height:520px">
                   <table id="taskTable">
                     <thead><tr>
@@ -3185,13 +3108,13 @@
             </div>
 
             <div class="card">
-              <h2><span class="dot"></span>🗂️ 本地优选 IP 池</h2>
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-folder"></use></svg> 本地优选 IP 池</h2>
               <p class="hint">
                 定时任务结果累计存档。重复 IP 再次入池会被<b>最新结果覆盖</b>。<br>
                 <b>覆盖回填</b>清空面板优选池已有 IP（含面板手填的「手动指定 IP」）；
                 <b>增量回填</b>面板优选池添加新 IP。
               </p>
-              <div class="btn-row" style="margin-top:10px">
+              <div class="btn-row" style="margin-top:var(--space-2)">
                 <button class="btn btn-ghost" id="btnPoolCopy" disabled
                   title="把勾选的 IP 复制到剪贴板（格式 IP:端口#备注，可直接粘贴）。">复制选中 IP</button>
                 <button class="btn btn-ghost" id="btnPoolPushReplace" disabled
@@ -3201,7 +3124,7 @@
                 <button class="btn btn-ghost" id="btnPoolRemove" disabled
                   title="从本地池移除勾选的条目（不影响面板）。">移除选中</button>
               </div>
-              <div class="src-table-scroll" style="margin-top:12px">
+              <div class="src-table-scroll" style="margin-top:var(--space-3)">
                 <table id="poolTable">
                   <thead><tr>
                     <th style="width:34px"><input type="checkbox" id="poolCheckAll" title="全选 / 全不选" /></th>
@@ -3221,14 +3144,14 @@
           </div>
 
           <div class="card" id="entryResultCard">
-            <h2><span class="dot"></span>📋 入口 IP 优选结果</h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-list"></use></svg> 入口 IP 优选结果</h2>
             <div class="result-box" id="scanOut">暂无结果，填写上方参数后点击「开始优选」</div>
-            <div id="scanProgressWrap" hidden style="margin-top:8px">
-              <div style="height:8px;border-radius:999px;background:var(--border);overflow:hidden"><i id="scanProgressBar" style="display:block;height:100%;width:0%;border-radius:999px;background:var(--accent);transition:width .25s ease"></i></div>
-              <p class="tip" id="scanProgressStage" style="margin:5px 0 0"></p>
+            <div id="scanProgressWrap" hidden style="margin-top:var(--space-2)">
+              <div style="height:8px;border-radius: var(--radius-full);background:var(--border);overflow:hidden"><i id="scanProgressBar" style="display:block;height:100%;width:0%;border-radius: var(--radius-full);background:var(--primary);transition:width .25s ease"></i></div>
+              <p class="tip" id="scanProgressStage" style="margin:var(--space-1) 0 0"></p>
             </div>
-            <div class="btn-row" style="margin-top: 10px">
-              <p class="tip" id="scanProgressText" style="margin:0 2px 0 0"></p>
+            <div class="btn-row" style="margin-top: var(--space-2)">
+              <p class="tip" id="scanProgressText" style="margin:0 var(--space-1) 0 0"></p>
               <!--
                 三个按钮的作用一律用 title 悬浮气泡说明（不再占页面高度的折叠卡片）。
                 回填拆成增量 / 覆盖：增量保留面板优选池里已有的 IP，覆盖清空后写入。
@@ -3241,10 +3164,10 @@
                 title="清空面板优选池后写入本次结果，订阅里就只有这一批。&#10;同样现取 10 分钟有效的临时令牌；会连带清掉面板里手填的「手动指定 IP」。&#10;想保留原有节点请用「增量回填」。">覆盖回填</button>
             </div>
             <!-- 本轮是否用了自适应采样（实验性），由后端在 scan-result 里带回 -->
-            <p class="tip" id="scanAdaptiveNote" hidden style="margin:8px 0 0"></p>
+            <p class="tip" id="scanAdaptiveNote" hidden style="margin:var(--space-2) 0 0"></p>
 
             <!-- 回填进度 / 结果反馈 -->
-            <p class="tip" id="pushHint" style="margin-top: 8px"></p>
+            <p class="tip" id="pushHint" style="margin-top: var(--space-2)"></p>
             <table id="scanTable" hidden>
               <thead><tr><th>#</th><th>地址</th><th>机房</th><th>TLS握手(ms)</th><th>TCP(ms)</th><th>下行(MB/s)</th><th>质量检测</th></tr></thead>
               <tbody></tbody>
@@ -3260,7 +3183,7 @@
             复测用的是该次会话**保存的域名 / WS 路径**，不受当前表单影响。
           -->
           <div class="card">
-            <h2><span class="dot"></span>🕓 优选历史</h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-history"></use></svg> 优选历史</h2>
             <p class="desc">
               每次优选成功自动留底（保留最近 <b>30</b> 次）。展开一次结果，
               勾选任意 IP 即可<b>复制</b>或<b>二次复测可用性</b>。
@@ -3268,16 +3191,16 @@
             <div id="historyList">
               <p class="history-empty">加载中…</p>
             </div>
-            <div class="btn-row" style="margin-top: 10px; align-items: center">
+            <div class="btn-row" style="margin-top: var(--space-2); align-items: center">
               <button class="btn btn-ghost" id="btnHistoryCopy" disabled>复制选中 IP</button>
               <button class="btn btn-primary" id="btnHistoryRetest" disabled>复测选中</button>
               <button class="btn btn-ghost" id="btnHistoryRefresh">刷新</button>
-              <label style="display:inline-flex;align-items:center;gap:6px;margin-left:auto;color:var(--text-secondary);font-size:12.5px;cursor:pointer">
+              <label style="display:inline-flex;align-items:center;gap:var(--space-1);margin-left:auto;color:var(--text-secondary);font-size: var(--text-sm);cursor:pointer">
                 <input type="checkbox" id="optHistorySpeed" checked />
                 复测带测速（慢）
               </label>
             </div>
-            <p class="tip" id="historyHint" style="margin-top: 8px">
+            <p class="tip" id="historyHint" style="margin-top: var(--space-2)">
               复测按「TCP → TLS → WS 101」分层报告，能看出是哪一层挂了；
               勾选「带测速」会同时重新测下行速度（每 IP 约多花 4 秒）。
             </p>
@@ -3293,8 +3216,8 @@
             放在**最下方**且**默认折叠**：它是实验性能力的验收工具，
             日常用不到 —— 摆在中间会让人以为它是优选流程的一环。
           -->
-          <details class="fold" id="adaptiveCard" style="margin-top:12px">
-            <summary>🧪 自适应效果对照（实验性，默认折叠）</summary>
+          <details class="fold" id="adaptiveCard" style="margin-top:var(--space-3)">
+            <summary><svg class="icon" aria-hidden="true"><use href="#icon-flask"></use></svg> 自适应效果对照（实验性，默认折叠）</summary>
             <div class="fold-body">
               <p class="desc" style="margin-top:0">
                 同一档案、同一域名下「开启 / 关闭」自适应采样的分阶段通过率对照。
@@ -3303,7 +3226,7 @@
               <div id="adaptiveEffect">
                 <p class="history-empty">加载中…</p>
               </div>
-              <div class="btn-row" style="margin-top: 10px; align-items: center">
+              <div class="btn-row" style="margin-top: var(--space-2); align-items: center">
                 <button class="btn btn-ghost" id="btnEffectRefresh">刷新对照</button>
                 <span class="tip" id="effectHint"></span>
               </div>
@@ -3314,22 +3237,22 @@
         <!-- ============ 说明 ============ -->
         <section class="page" id="page-about">
           <div class="card">
-            <h2><span class="dot"></span>⬆️ 检查更新 <span class="badge info" id="updateBadge">未检查</span></h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-update"></use></svg> 检查更新 <span class="badge info" id="updateBadge">未检查</span></h2>
             <p class="desc">从 GitHub Releases 获取最新版本并下载安装包到程序目录下的 updates 文件夹，请退出程序后手动替换。</p>
             <div class="btn-row">
               <button class="btn btn-ghost" id="btnCheckUpdate">检查更新</button>
               <button class="btn btn-primary" id="btnUpdate" disabled>重启并更新应用</button>
             </div>
-            <p class="tip" id="updateHint" style="margin-top:10px">
+            <p class="tip" id="updateHint" style="margin-top:var(--space-2)">
               没有新版本时会提示当前版本。下载完成后按提示替换旧程序即可。
             </p>
             <div class="progress" id="updateProgressWrap" hidden><i id="updateBar"></i></div>
-            <p class="tip" id="updateProgressText" style="margin-top:6px" hidden></p>
-            <div class="links" id="updateNotes" hidden style="margin-top:10px"></div>
+            <p class="tip" id="updateProgressText" style="margin-top:var(--space-1)" hidden></p>
+            <div class="links" id="updateNotes" hidden style="margin-top:var(--space-2)"></div>
           </div>
 
           <div class="card">
-            <h2><span class="dot"></span>📘 功能说明</h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-book"></use></svg> 功能说明</h2>
             <p class="hint" style="line-height:1.9">
               CFPilot 的图形化部署与维护工具。功能与命令行版
               <code>cfpilot deploy</code> / <code>cfpilot scan</code> 一致，
@@ -3365,7 +3288,7 @@
           </div>
           <!-- 三套教程：默认折叠，避免说明页过长 -->
           <div class="card">
-            <h2><span class="dot"></span>📖 使用教程（点击展开）</h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-book"></use></svg> 使用教程（点击展开）</h2>
 
             <details class="fold" id="tutorialEdge">
               <summary>① 盲中继 / 云监测台部署（所有版本）</summary>
@@ -3438,7 +3361,7 @@
           </div>
 
           <div class="card">
-            <h2><span class="dot"></span>🔒 安全说明</h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-lock"></use></svg> 安全说明</h2>
             <div class="secure">
               <b>API Token</b> 与<b>面板密码</b>仅写入本机
               <code id="pathSecrets">本机数据目录</code>，<b>不会上传</b>到任何服务器，
@@ -3452,7 +3375,7 @@
           </div>
 
           <div class="card">
-            <h2><span class="dot"></span>🔗 相关链接</h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-link"></use></svg> 相关链接</h2>
             <div class="links">
               <div><a href="#" data-url="https://dash.cloudflare.com/profile/api-tokens">创建 API Token</a></div>
               <div><a href="#" data-url="https://github.com/xmwengxing/CFPilot">项目仓库 / 检查新版本</a></div>
@@ -3462,7 +3385,7 @@
           </div>
 
           <div class="card">
-            <h2><span class="dot"></span>❓ 常见问题</h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-question"></use></svg> 常见问题</h2>
             <div class="links">
               <b>面板无法打开？</b>面板路径是随机生成的，部署日志中会打印。<br><br>
               <b>优选结果全是 -1？</b>检查域名与 WS 路径是否与客户端一致，端口是否为 443 等 TLS 端口。<br><br>
@@ -3475,34 +3398,34 @@
         <!-- ============ 日志 ============ -->
         <section class="page" id="page-logs">
           <div class="card">
-            <h2><span class="dot"></span>📄 运行日志 <span class="badge info" id="logsBadge">未加载</span></h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-doc"></use></svg> 运行日志 <span class="badge info" id="logsBadge">未加载</span></h2>
             <p class="desc">
               程序日志写入 <code id="pathLog">本机数据目录</code>。
               下方显示的是文件末尾的若干行；如需查看完整内容或用其它工具分析，
               请点击「打开日志文件所在文件夹」。
             </p>
 
-            <p class="kv-row" style="margin:0 0 6px">
+            <p class="kv-row" style="margin:0 0 var(--space-1)">
               <span class="k">文件路径</span><span class="v" id="logsPath">—</span>
             </p>
-            <p class="kv-row" style="margin:0 0 6px">
+            <p class="kv-row" style="margin:0 0 var(--space-1)">
               <span class="k">文件大小</span><span class="v" id="logsSize">—</span>
             </p>
             <p class="kv-row" style="margin:0">
               <span class="k">总行数</span><span class="v" id="logsTotal">—</span>
             </p>
 
-            <div class="btn-row" style="margin-top:12px">
+            <div class="btn-row" style="margin-top:var(--space-3)">
               <button class="btn btn-primary" id="btnLogsRefresh">刷新</button>
               <button class="btn btn-ghost" id="btnLogsOpenFolder" disabled>打开日志文件所在文件夹</button>
             </div>
-            <p class="tip" id="logsHint" style="margin-top:8px">
+            <p class="tip" id="logsHint" style="margin-top:var(--space-2)">
               切换到本页时会自动加载一次；如需最新内容请点击「刷新」。
             </p>
           </div>
 
           <div class="card">
-            <h2><span class="dot"></span>🖨️ 日志内容</h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-terminal"></use></svg> 日志内容</h2>
             <pre class="result-box logview" id="logsView">（尚未加载日志）</pre>
           </div>
         </section>
@@ -3510,40 +3433,40 @@
         <!-- ============ 外部 IP 数据源 ============ -->
         <section class="page" id="page-sources">
           <div class="card">
-            <h2><span class="dot"></span>🌐 外部 IP 本地候选池 <span class="badge info" id="srcPoolBadge">—</span></h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-globe"></use></svg> 外部 IP 本地候选池 <span class="badge info" id="srcPoolBadge">—</span></h2>
             <p class="desc">
               外部清单定期同步到本机 <code>~/.cfpilot/external-candidates.json</code>，
               入池只做 <b>TCP + TLS 轻量校验</b>，储备可用候选 IP。
             </p>
-            <p class="kv-row" style="margin:0 0 6px">
+            <p class="kv-row" style="margin:0 0 var(--space-1)">
               <span class="k">池内候选</span><span class="v" id="srcPoolSummary">—</span>
             </p>
-            <p class="kv-row" style="margin:0 0 6px">
+            <p class="kv-row" style="margin:0 0 var(--space-1)">
               <span class="k">定时同步</span><span class="v" id="srcSchedSummary">—</span>
             </p>
             <p class="kv-row" style="margin:0">
               <span class="k">最近操作</span><span class="v" id="srcLastAction">—</span>
             </p>
-            <div class="btn-row" style="margin-top:12px;align-items:center">
+            <div class="btn-row" style="margin-top:var(--space-3);align-items:center">
               <button class="btn btn-primary" id="btnSrcSync" type="button">立即同步</button>
               <button class="btn btn-ghost" id="btnSrcRefresh" type="button">刷新</button>
               <span class="tip" id="srcSyncScope" style="margin:0">当前 — 个来源参与同步</span>
             </div>
-            <p class="tip" id="srcTopHint" style="margin-top:8px">
+            <p class="tip" id="srcTopHint" style="margin-top:var(--space-2)">
               「立即同步」只写本地磁盘、不写 KV。
             </p>
           </div>
 
           <div class="card">
-            <h2><span class="dot"></span>📡 数据源 <span class="badge info" id="srcSourcesBadge">0 个</span></h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-antenna"></use></svg> 数据源 <span class="badge info" id="srcSourcesBadge">0 个</span></h2>
             <p class="desc">
               清单型（GitHub Raw / 自定义 HTTPS）与 API 型（RIPEstat）共存。默认只接受 HTTPS。
             </p>
-            <p class="tip" style="margin-top:6px">
+            <p class="tip" style="margin-top:var(--space-1)">
               <b>「参与同步」</b>定时自动同步或「立即同步」拉取（TCP + TLS 轻量校验后写入本地候选池）。
               暂停同步影响后续采集，已入池候选仍保留。
             </p>
-            <p class="kv-row" style="margin:0 0 8px">
+            <p class="kv-row" style="margin:0 0 var(--space-2)">
               <span class="k">清单概览</span><span class="v" id="srcSourcesSummary">—</span>
             </p>
             <div class="btn-row">
@@ -3552,8 +3475,8 @@
               <button class="btn btn-ghost" id="btnSrcConfigSave" type="button">保存全部更改</button>
             </div>
 
-            <div id="srcSourcesListWrap" hidden style="margin-top:12px">
-              <div class="row" style="margin-bottom:8px">
+            <div id="srcSourcesListWrap" hidden style="margin-top:var(--space-3)">
+              <div class="row" style="margin-bottom:var(--space-2)">
                 <div class="field" style="flex:2"><label for="srcFilterKeyword">搜索名称 / ID / 链接</label><input type="text" id="srcFilterKeyword" placeholder="天诚 / 域名 / cmliu…" /></div>
                 <div class="field"><label for="srcFilterKind">类别</label>
                   <select id="srcFilterKind">
@@ -3567,8 +3490,8 @@
                   </select>
                 </div>
               </div>
-              <div class="btn-row" style="margin:0 0 8px;align-items:center">
-                <label style="display:inline-flex;align-items:center;gap:6px;margin:0">
+              <div class="btn-row" style="margin:0 0 var(--space-2);align-items:center">
+                <label style="display:inline-flex;align-items:center;gap:var(--space-1);margin:0">
                   <input type="checkbox" id="srcSourcesCheckAll" /> 全选当前筛选
                 </label>
                 <span class="tip" id="srcSourcesSelected" style="margin:0">已选 0 条</span>
@@ -3589,9 +3512,9 @@
               <p class="tip" id="srcSourcesFilterHint" hidden></p>
             </div>
 
-            <div class="note" id="srcFormWrap" hidden style="margin-top:14px">
+            <div class="note" id="srcFormWrap" hidden style="margin-top:var(--space-3)">
               <b id="srcFormTitle">新增数据源</b>
-              <div class="row" style="margin-top:8px">
+              <div class="row" style="margin-top:var(--space-2)">
                 <div class="field"><label for="srcFormId">ID（唯一）</label><input type="text" id="srcFormId" placeholder="如 cf_ips_github" /></div>
                 <div class="field"><label for="srcFormName">显示名称</label><input type="text" id="srcFormName" placeholder="可留空，默认同 ID" /></div>
                 <div class="field"><label for="srcFormType">类型</label>
@@ -3602,30 +3525,30 @@
                   </select>
                 </div>
               </div>
-              <div class="row" style="margin-top:6px">
+              <div class="row" style="margin-top:var(--space-1)">
                 <div class="field" style="flex:2"><label for="srcFormUrl">主链接（仅清单型）</label><input type="text" id="srcFormUrl" placeholder="https://…/ips.txt" /></div>
                 <div class="field"><label for="srcFormMirrors">镜像链接（逗号分隔，可空）</label><input type="text" id="srcFormMirrors" placeholder="https://…" /></div>
                 <div class="field"><label for="srcFormInterval">同步间隔（小时）</label><input type="number" id="srcFormInterval" min="1" max="720" value="12" /></div>
               </div>
-              <div class="row" style="margin-top:6px">
+              <div class="row" style="margin-top:var(--space-1)">
                 <div class="field" style="flex:3"><label for="srcFormQuery">API 查询串（ripe-stat 填 ASN）</label><input type="text" id="srcFormQuery" placeholder="AS13335" /></div>
                 <div class="field"><label for="srcFormMaxResults">单次取样上限</label><input type="number" id="srcFormMaxResults" min="1" max="2000" value="200" /></div>
               </div>
-              <p class="tip" id="srcFormTypeHint" style="margin-top:6px">清单型填「主链接」，API 型填「查询串」；两者互斥。</p>
-              <label style="display:inline-flex;align-items:center;gap:6px;margin-top:8px">
+              <p class="tip" id="srcFormTypeHint" style="margin-top:var(--space-1)">清单型填「主链接」，API 型填「查询串」；两者互斥。</p>
+              <label style="display:inline-flex;align-items:center;gap:var(--space-1);margin-top:var(--space-2)">
                 <input type="checkbox" id="srcFormEnabled" checked /> 参与同步
               </label>
-              <div class="btn-row" style="margin-top:10px">
+              <div class="btn-row" style="margin-top:var(--space-2)">
                 <button class="btn btn-primary btn-sm" id="btnSrcFormSave" type="button">保存来源</button>
                 <button class="btn btn-ghost btn-sm" id="btnSrcFormClear" type="button">清空表单</button>
               </div>
-              <p class="tip" style="margin-top:6px">保存后立即生效；上方批量「参与同步 / 暂停同步 / 删除选中」也会立即保存，不需要再点一次。</p>
+              <p class="tip" style="margin-top:var(--space-1)">保存后立即生效；上方批量「参与同步 / 暂停同步 / 删除选中」也会立即保存，不需要再点一次。</p>
             </div>
-            <p class="tip" style="margin-top:8px">随版本内置的来源默认不参与同步，需要先用「参与同步」批量勾选；在「⚡ 优选」页点「加载数据源清单」可直接勾选任意来源作为候选，不要求参与同步。内置条目和普通来源一样可以编辑、暂停同步或删除。</p>
+            <p class="tip" style="margin-top:var(--space-2)">随版本内置的来源默认不参与同步，需要先用「参与同步」批量勾选；在「优选」页点「加载数据源清单」可直接勾选任意来源作为候选，不要求参与同步。内置条目和普通来源一样可以编辑、暂停同步或删除。</p>
           </div>
 
           <div class="card">
-            <h2><span class="dot"></span>🧾 采集记录 <span class="badge info" id="srcRunsBadge">0 条</span></h2>
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-receipt"></use></svg> 采集记录 <span class="badge info" id="srcRunsBadge">0 条</span></h2>
             <table id="srcRunsTable" hidden>
               <thead><tr><th>时间</th><th>数据源</th><th>结果</th><th>新增</th><th>刷新</th><th>拒绝</th><th>耗时</th></tr></thead>
               <tbody id="srcRunsBody"></tbody>
@@ -3634,8 +3557,8 @@
           </div>
 
           <div class="card">
-            <h2><span class="dot"></span>🗂️ 本地候选池 <span class="badge info" id="srcTableBadge">0 条</span></h2>
-            <div class="row" style="margin-bottom:8px">
+            <h2><svg class="icon" aria-hidden="true"><use href="#icon-folder"></use></svg> 本地候选池 <span class="badge info" id="srcTableBadge">0 条</span></h2>
+            <div class="row" style="margin-bottom:var(--space-2)">
               <div class="field" style="flex:2"><label for="srcFilterText">搜索 IP / 来源</label><input type="text" id="srcFilterText" placeholder="104.16 / github…" /></div>
               <div class="field"><label for="srcFilterStatus">状态</label>
                 <select id="srcFilterStatus"><option value="">全部</option><option value="pending">pending</option><option value="active">active</option><option value="failed">failed</option><option value="disabled">disabled</option><option value="expired">expired</option></select>
@@ -3648,7 +3571,7 @@
                 <select id="srcSort"><option value="lastSeen">最近发现</option><option value="ip">IP</option><option value="successCount">历史成功</option><option value="status">状态</option></select>
               </div>
             </div>
-            <div class="btn-row" style="margin-bottom:8px">
+            <div class="btn-row" style="margin-bottom:var(--space-2)">
               <button class="btn btn-ghost btn-sm" id="btnSrcSelectAll" type="button">全选本页</button>
               <button class="btn btn-ghost btn-sm" id="btnSrcDisable" type="button">禁用候选</button>
               <button class="btn btn-ghost btn-sm" id="btnSrcEnable" type="button">启用候选</button>
@@ -3664,7 +3587,7 @@
               <tbody id="srcPoolBody"></tbody>
             </table>
             <p class="tip" id="srcPoolEmpty">本地池还是空的，先添加数据源并同步。</p>
-            <div class="btn-row" style="margin-top:10px">
+            <div class="btn-row" style="margin-top:var(--space-2)">
               <button class="btn btn-ghost btn-sm" id="btnSrcPrev" type="button">上一页</button>
               <span class="tip" id="srcPageInfo" style="margin:0">第 1 页</span>
               <button class="btn btn-ghost btn-sm" id="btnSrcNext" type="button">下一页</button>
@@ -3759,13 +3682,13 @@
               </div>
               <div class="note" style="margin-top:0">
                 <b>代理环境</b>
-                <div id="envProxyList" style="margin-top:4px"><span class="muted">（未检测）</span></div>
+                <div id="envProxyList" style="margin-top:var(--space-1)"><span class="muted">（未检测）</span></div>
               </div>
               <div class="note">
                 <b>IPv6 环境</b>
-                <div id="envV6List" style="margin-top:4px"><span class="muted">（未检测）</span></div>
+                <div id="envV6List" style="margin-top:var(--space-1)"><span class="muted">（未检测）</span></div>
               </div>
-              <p class="tip" style="margin-top:10px">
+              <p class="tip" style="margin-top:var(--space-2)">
                 两项都是<b>只读检测</b>：不改配置、不写网络档案。<br />
                 · 代理环境异常 → 优选测到的是<b>代理的延迟</b>，结果会失真<br />
                 · IPv6 环境不通 → 自动退回纯 IPv4，<b>不会浪费采样预算</b>（详见「地址族」气泡）
@@ -3788,7 +3711,7 @@
                   <button class="btn btn-ghost" id="btnUsageClose">关闭</button>
                 </div>
               </div>
-              <p class="tip" id="usageNotice" style="margin:0 0 12px">读取中…</p>
+              <p class="tip" id="usageNotice" style="margin:0 0 var(--space-3)">读取中…</p>
               <div class="usage-loading" id="usageLoading" hidden>
                 <span class="spinner"></span><span>正在向 Cloudflare 采集用量…</span>
               </div>
@@ -3806,7 +3729,7 @@
                   <svg class="usage-chart" id="usageChartWorkers" viewBox="0 0 320 140" preserveAspectRatio="none"></svg>
                   <p class="usage-cap" id="usageCapWorkers"></p>
                   <div class="usage-legend">
-                    <span><i style="background:var(--accent)"></i>每日请求</span>
+                    <span><i style="background:var(--primary)"></i>每日请求</span>
                     <span><i style="background:var(--warn)"></i>日上限</span>
                   </div>
                 </div>
@@ -3819,7 +3742,7 @@
                   <svg class="usage-chart" id="usageChartKvWrite" viewBox="0 0 320 110" preserveAspectRatio="none"></svg>
                   <p class="usage-cap" id="usageCapKvWrite"></p>
                   <div class="usage-legend">
-                    <span><i style="background:var(--accent)"></i>读</span>
+                    <span><i style="background:var(--primary)"></i>读</span>
                     <span><i style="background:var(--ok)"></i>写</span>
                     <span><i style="background:var(--warn)"></i>日上限</span>
                   </div>
@@ -3884,24 +3807,24 @@
                     <p class="tip">0 = 不过滤；低于该值的候选淘汰。</p>
                   </div>
                 </div>
-                <label class="switch-box" style="margin-top:12px">
+                <label class="switch-box" style="margin-top:var(--space-3)">
                   <span class="sw-info">
-                    <span class="sw-title has-tip" data-tip="打开后每轮会先把面板「本地真连接池」里现有的 IP 拉进候选队列，和本任务采样的新 IP 一起做 TCP / TLS / WS 101 与下行测速，再把最快的前 N 条（N = 保留条数）写回面板。&#10;&#10;⚠️ 回填是覆盖写入：面板池会被清空后重写，用户手填的 IP 与没赢下竞速的旧 IP 都会消失。&#10;⚠️ 面板池为空时会先按普通模式跑，跑完写入本轮最快的 N 条。&#10;&#10;需要控制面面板密码（用于登录取一次性回填令牌）；取不到时本轮扫描照常完成，只是不会写面板。">竞速回填 ⓘ</span>
+                    <span class="sw-title has-tip" data-tip="打开后每轮会先把面板「本地真连接池」里现有的 IP 拉进候选队列，和本任务采样的新 IP 一起做 TCP / TLS / WS 101 与下行测速，再把最快的前 N 条（N = 保留条数）写回面板。&#10;&#10;⚠️ 回填是覆盖写入：面板池会被清空后重写，用户手填的 IP 与没赢下竞速的旧 IP 都会消失。&#10;⚠️ 面板池为空时会先按普通模式跑，跑完写入本轮最快的 N 条。&#10;&#10;需要控制面面板密码（用于登录取一次性回填令牌）；取不到时本轮扫描照常完成，只是不会写面板。">竞速回填 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></span>
                     <span class="sw-desc">面板池旧 IP 一起竞速，跑完覆盖面板池</span>
                   </span>
                   <input type="checkbox" id="taskRaceBackfill" />
                   <span class="switch"></span>
                 </label>
-                <div class="field" style="margin-top:12px">
+                <div class="field" style="margin-top:var(--space-3)">
                   <label>任务说明（可选）</label>
                   <textarea id="taskDesc" rows="2" maxlength="200" placeholder="这条任务是做什么的"></textarea>
                 </div>
-                <div class="field" style="margin-top:12px">
+                <div class="field" style="margin-top:var(--space-3)">
                   <label>优选参数（只读）</label>
                   <p class="tip" id="taskScanSummary" style="margin:0">—</p>
-                  <p class="tip" style="margin:4px 0 0">优选参数不可编辑。要调整请删除任务后，在「入口优选」页重新配置并保存。</p>
+                  <p class="tip" style="margin:var(--space-1) 0 0">优选参数不可编辑。要调整请删除任务后，在「入口优选」页重新配置并保存。</p>
                 </div>
-                <p class="tip" id="taskModalHint" style="margin:10px 0 0"></p>
+                <p class="tip" id="taskModalHint" style="margin:var(--space-2) 0 0"></p>
               </div>
             </div>
           </div>

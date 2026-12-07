@@ -200,7 +200,7 @@ for (const [label, ok, desc] of credChecks) {
 // 说明页：检查更新卡片置顶 + 发布说明渲染
 const aboutSection = uiHtml.match(/<section class="page" id="page-about">([\s\S]*?)<\/section>/)
 const updateCardChecks = [
-  ['检查更新卡片在说明页最上方', Boolean(aboutSection) && aboutSection[1].trimStart().startsWith('<div class="card">') && aboutSection[1].includes('⬆️ 检查更新'), '用户进说明页第一眼看到更新'],
+  ['检查更新卡片在说明页最上方', Boolean(aboutSection) && aboutSection[1].trimStart().startsWith('<div class="card">') && aboutSection[1].includes('#icon-update') && aboutSection[1].includes('检查更新'), '用户进说明页第一眼看到更新'],
   ['发布说明容器存在', uiHtml.includes('id="updateNotes"'), '检查更新后展示更新内容'],
   ['renderer 消费 notes 渲染发布说明', /renderUpdateNotes\(/.test(rendererSrc), '不能只拿版本号不拿说明'],
 ]

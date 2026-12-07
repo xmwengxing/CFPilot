@@ -1137,7 +1137,7 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
     if (!box) return
     const icon = document.createElement('span')
     icon.className = 'ico'
-    icon.textContent = kind === 'ok' ? '✅' : kind === 'warn' ? '⚠️' : '⛔'
+    icon.innerHTML = '<svg class="icon" aria-hidden="true"><use href="#icon-' + (kind === 'ok' ? 'check-circle' : kind === 'warn' ? 'warning' : 'stop') + '"></use></svg>'
     // ⚠️ 类名不能叫 body —— 全局 .body 是应用布局的 flex 列，会把提示文字拆成一行一个
     const body = document.createElement('span')
     body.className = 'msg'
@@ -7265,7 +7265,7 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
     if (!el) return
     if (meshPeers.length === 0) { el.textContent = '暂无对端'; return }
     el.innerHTML = meshPeers.map((p, i) =>
-      `<div style="padding:4px 0;border-bottom:1px solid var(--border)">` +
+      `<div style="padding:var(--space-1) 0;border-bottom:1px solid var(--border)">` +
       `<code>${escapeHtml(p.nodeId)}</code> ${escapeHtml(p.name || '')} ${escapeHtml(p.addr)} ${escapeHtml(p.virtualIp)} ` +
       `<a href="#" data-peer-del="${i}" style="color:var(--err)">删除</a></div>`
     ).join('')
@@ -7465,7 +7465,7 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       }
       sourceListBody.innerHTML = list
         .map((s) =>
-          '<label data-src-row="' + escapeHtml(s.name) + '" style="display:flex;align-items:center;gap:8px;padding:5px 2px;cursor:pointer">' +
+          '<label data-src-row="' + escapeHtml(s.name) + '" style="display:flex;align-items:center;gap:var(--space-2);padding:var(--space-1) var(--space-1);cursor:pointer">' +
           '<input type="checkbox" data-src-id="' + escapeHtml(s.id) + '" />' +
           '<span>' + escapeHtml(s.name) + '</span></label>'
         )
@@ -7926,7 +7926,7 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       return
     }
     const parts: string[] = []
-    if (version) parts.push(`<b>📋 ${escapeHtml(version)} 更新内容</b><br>`)
+    if (version) parts.push(`<b><svg class="icon" aria-hidden="true"><use href="#icon-list"></use></svg> ${escapeHtml(version)} 更新内容</b><br>`)
     for (const raw of body.split('\n')) {
       const line = escapeHtml(raw.trim())
       if (!line) {
@@ -8810,7 +8810,7 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
         '<td>' + srcEsc(s.type) + '</td>' +
         '<td style="max-width:220px;word-break:break-all">' + srcEsc(s.url || s.query || '—') +
         (s.url ? '' : '<br><span class="muted">上限 ' + (s.maxResults || 200) + '</span>') + '</td>' +
-        '<td>' + (s.enabled ? '✅' : '⏸') + '</td>' +
+        '<td>' + (s.enabled ? '启用' : '暂停') + '</td>' +
         '<td>' + s.intervalHours + '</td>' +
         '<td>' + srcTime(s.lastSyncAt) + '</td>' +
         '<td>' + state + '</td>' +
@@ -8885,11 +8885,11 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
     $text('srcPoolEmpty').hidden = true
     tbody.innerHTML = slice.map((c) => {
       const light = c.lightCheck
-        ? (c.lightCheck.tcpOk && c.lightCheck.tlsOk ? '✅ ' + (c.lightCheck.tlsMs || 0) + 'ms' : '❌')
+        ? (c.lightCheck.tcpOk && c.lightCheck.tlsOk ? '✓ ' + (c.lightCheck.tlsMs || 0) + 'ms' : '✗')
         : '未测'
       const full = c.fullTest && c.fullTest.wsOk
-        ? '✅ ' + (c.fullTest.speedMBps || 0).toFixed(1) + ' MB/s ' + (c.fullTest.colo || '')
-        : (c.fullTest && c.fullTest.wsOk === false ? '❌' : '—')
+        ? '✓ ' + (c.fullTest.speedMBps || 0).toFixed(1) + ' MB/s ' + (c.fullTest.colo || '')
+        : (c.fullTest && c.fullTest.wsOk === false ? '✗' : '—')
       return '<tr>' +
         '<td><input type="checkbox" data-src-key="' + srcEsc(c.key) + '"' + (srcSelected.has(c.key) ? ' checked' : '') + ' /></td>' +
         '<td><code>' + srcEsc(c.key) + '</code></td>' +

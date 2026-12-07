@@ -19,9 +19,11 @@ jobs:
         with:
           node-version: 22
 
-      - name: 双通体检更新 data/relay-ips.txt
+      - name: CF+X 双通 + YouTube 锚点体检更新 data/relay-ips.txt
         # 老条目失败重试 2 次（--retained-retries）：单次探测抖动不该把健康入口踢出清单，
         # 入口从清单消失会让哈希环把域名重映射到别的出口。
+        # CF+X 决定成员；YouTube 只保证至少一条评论区可用锚点（见脚本头部说明）。
+        # 通过 CF+X 的老条目按原顺序保留，只有失败槽位才补新候选。
         run: node scripts/update-relay-feed.mjs --max 28 --limit 180 --concurrency 16 --retained-retries 2 --out data/relay-ips.txt
 
       - name: 变更时自动提交
@@ -33,5 +35,5 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git add data/relay-ips.txt
-          git commit -m "chore(relay): 定时更新 CF+X 双通反代入口清单"
+          git commit -m "chore(relay): 定时更新 CF+X 双通与 YouTube 锚点反代清单"
           git push

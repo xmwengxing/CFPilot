@@ -143,15 +143,27 @@ func TestHardSymTargetsDedupSameIP(t *testing.T) {
 		{Addr: NewV4Addr([4]byte{203, 0, 113, 7}, 51822), Kind: CandidateServerReflexive},
 	}
 	targets := lc.hardSymTargets(NodeID{2}, cands, hardSymBatch)
-	if len(targets) != hardSymBatch {
-		t.Fatalf("同 IP 应只扫一次，目标数 = %d（期望 %d）", len(targets), hardSymBatch)
+	// 三条观测端口连续（step=1）⇒ 先给一批定向预测点，再给宽扫；两者都必须只覆盖
+	// 这一个公网 IP，且同一批目标里不许出现重复端口。
+	if len(targets) == 0 {
+		t.Fatal("应生成扫描目标")
 	}
-	seen := make(map[int]bool, hardSymBatch)
+	seen := make(map[string]bool, len(targets))
+	ipCount := make(map[string]struct{}, 2)
 	for _, a := range targets {
-		if seen[int(a.Port)] {
-			t.Fatalf("端口 %d 重复", a.Port)
+		ipCount[a.IP.String()] = struct{}{}
+		key := a.String()
+		if seen[key] {
+			t.Fatalf("目标 %s 重复", key)
 		}
-		seen[int(a.Port)] = true
+		seen[key] = true
+	}
+	if len(ipCount) != 1 {
+		t.Fatalf("同 IP 只应扫一次，实际覆盖 %d 个 IP", len(ipCount))
+	}
+	// 宽扫部分固定是 hardSymBatch 个端口；定向预测点排在最前面。
+	if len(targets) < hardSymBatch {
+		t.Fatalf("目标数 %d 少于宽扫批量 %d", len(targets), hardSymBatch)
 	}
 }
 
@@ -206,7 +218,7 @@ func TestPublicAddrCandidateIsFirstAndFixed(t *testing.T) {
 	if cands[0].Kind != CandidateServerReflexive {
 		t.Errorf("public_addr 应为 ServerReflexive，实际 %s", cands[0].Kind)
 	}
-		// 裸 IPv6 带端口也必须能解析（用户最常见的写法）。
+	// 裸 IPv6 带端口也必须能解析（用户最常见的写法）。
 	if bare := lc.cfg.PublicAddr; bare != "240e:37c:1c3c:8e01::1:51820" {
 		t.Fatalf("测试自身写错了: %s", bare)
 	}

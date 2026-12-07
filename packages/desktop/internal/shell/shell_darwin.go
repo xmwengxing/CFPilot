@@ -33,6 +33,23 @@ static NSString* const kCFPCommandHandlerName = @"cfpilotShellCommand";
   return NO;
 }
 
+// 红点隐藏后，点 Dock 图标 / 在访达里再次双击应用 / Cmd-Tab 切回来，
+// 都应该把窗口唤回来 —— 这是 macOS 单窗口应用的默认预期。
+//
+// 本来应该实现 NSApplicationDelegate 的
+// applicationShouldHandleReopen:hasVisibleWindows:，但 NSApp 的 delegate
+// 已被托盘库（energye/systray 的 SystrayAppDelegate）占用且它没有实现
+// reopen，覆盖 delegate 会弄坏托盘。改走通知：应用被激活时若窗口
+// 不可见（且不是最小化状态，最小化由系统自己恢复），就把它置前。
+// 副作用是 Cmd-Tab 切到本应用也会唤回窗口，与多数单窗口应用一致。
+- (void)applicationDidBecomeActive:(NSNotification*)notification {
+  if (self.window == nil || [self.window isVisible] ||
+      [self.window isMiniaturized]) {
+    return;
+  }
+  [self.window makeKeyAndOrderFront:nil];
+}
+
 // 页面里的 window.cfpilotShellCommand(...) → Go。
 - (void)userContentController:(WKUserContentController*)controller
       didReceiveScriptMessage:(WKScriptMessage*)message {
@@ -50,6 +67,7 @@ static NSString* const kCFPCommandHandlerName = @"cfpilotShellCommand";
 // WKUserContentController 会强引用 handler，不 remove 就是循环引用 + 退出前
 // 一直挂着已销毁窗口的回调。
 - (void)tearDown {
+  [[NSNotificationCenter defaultCenter] removeObserver:self];
   [self.webView stopLoading];
   [self.webView.configuration.userContentController
       removeScriptMessageHandlerForName:kCFPCommandHandlerName];
@@ -86,6 +104,84 @@ bool cfpShellGUIAvailable(void) {
 
 bool cfpShellIsMainThread(void) { return pthread_main_np() != 0; }
 
+// 安装最小主菜单。没有主菜单时，macOS 的标准快捷键全部失效：
+// Cmd+Q 退出、Cmd+W 关窗、Cmd+M 最小化、Cmd+H 隐藏，
+// 以及文本框里的 Cmd+C/V/X/A/Z（粘贴 Token 就靠它）。
+// 托盘库不建主菜单，这里补上 App / 编辑 / 窗口 三组，
+// 动作都走响应链（target=nil），与系统应用一致。
+static void cfpInstallMainMenu(NSString* appName) {
+  if ([NSApp mainMenu] != nil) {
+    return;
+  }
+  NSMenu* mainMenu = [[NSMenu alloc] init];
+
+  NSMenuItem* appItem = [[NSMenuItem alloc] init];
+  NSMenu* appMenu = [[NSMenu alloc] init];
+  [appMenu addItemWithTitle:[NSString stringWithFormat:@"关于 %@", appName]
+                     action:@selector(orderFrontStandardAboutPanel:)
+              keyEquivalent:@""];
+  [appMenu addItem:[NSMenuItem separatorItem]];
+  [appMenu addItemWithTitle:[NSString stringWithFormat:@"隐藏 %@", appName]
+                     action:@selector(hide:)
+              keyEquivalent:@"h"];
+  NSMenuItem* hideOthers =
+      [appMenu addItemWithTitle:@"隐藏其他"
+                         action:@selector(hideOtherApplications:)
+                  keyEquivalent:@"h"];
+  [hideOthers setKeyEquivalentModifierMask:(NSEventModifierFlagCommand |
+                                            NSEventModifierFlagOption)];
+  [appMenu addItemWithTitle:@"全部显示"
+                     action:@selector(unhideAllApplications:)
+              keyEquivalent:@""];
+  [appMenu addItem:[NSMenuItem separatorItem]];
+  [appMenu addItemWithTitle:[NSString stringWithFormat:@"退出 %@", appName]
+                     action:@selector(terminate:)
+              keyEquivalent:@"q"];
+  [appItem setSubmenu:appMenu];
+  [mainMenu addItem:appItem];
+
+  NSMenuItem* editItem = [[NSMenuItem alloc] initWithTitle:@"编辑"
+                                                    action:nil
+                                             keyEquivalent:@""];
+  NSMenu* editMenu = [[NSMenu alloc] initWithTitle:@"编辑"];
+  [editMenu addItemWithTitle:@"撤销" action:@selector(undo:) keyEquivalent:@"z"];
+  NSMenuItem* redo =
+      [editMenu addItemWithTitle:@"重做" action:@selector(redo:) keyEquivalent:@"z"];
+  [redo setKeyEquivalentModifierMask:(NSEventModifierFlagCommand |
+                                      NSEventModifierFlagShift)];
+  [editMenu addItem:[NSMenuItem separatorItem]];
+  [editMenu addItemWithTitle:@"剪切" action:@selector(cut:) keyEquivalent:@"x"];
+  [editMenu addItemWithTitle:@"拷贝" action:@selector(copy:) keyEquivalent:@"c"];
+  [editMenu addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
+  [editMenu addItemWithTitle:@"全选"
+                      action:@selector(selectAll:)
+               keyEquivalent:@"a"];
+  [editItem setSubmenu:editMenu];
+  [mainMenu addItem:editItem];
+
+  NSMenuItem* windowItem = [[NSMenuItem alloc] initWithTitle:@"窗口"
+                                                      action:nil
+                                               keyEquivalent:@""];
+  NSMenu* windowMenu = [[NSMenu alloc] initWithTitle:@"窗口"];
+  [windowMenu addItemWithTitle:@"最小化"
+                        action:@selector(performMiniaturize:)
+                 keyEquivalent:@"m"];
+  [windowMenu addItemWithTitle:@"缩放"
+                        action:@selector(performZoom:)
+                 keyEquivalent:@""];
+  [windowMenu addItem:[NSMenuItem separatorItem]];
+  // Cmd+W 走 performClose:，最终落到 windowShouldClose: 隐藏窗口，
+  // 与点红点语义一致。
+  [windowMenu addItemWithTitle:@"关闭"
+                        action:@selector(performClose:)
+                 keyEquivalent:@"w"];
+  [windowItem setSubmenu:windowMenu];
+  [mainMenu addItem:windowItem];
+  [NSApp setWindowsMenu:windowMenu];
+
+  [NSApp setMainMenu:mainMenu];
+}
+
 bool cfpShellCreate(const char* title, const char* url, const char* script, double width, double height) {
   // Go 侧已经校验过线程，这里只做兜底：不是主线程就直接失败，
   // 让调用方回退浏览器，而不是让 AppKit 抛异常把整个进程带走。
@@ -96,6 +192,7 @@ bool cfpShellCreate(const char* title, const char* url, const char* script, doub
   [NSApplication sharedApplication];
   // 有 Dock 图标用户才知道程序在跑；托盘图标另有 systray 负责。
   [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+  cfpInstallMainMenu(@"CFPilot");
 
   NSRect frame = NSMakeRect(0, 0, width > 320 ? width : 320, height > 240 ? height : 240);
 
@@ -107,6 +204,8 @@ bool cfpShellCreate(const char* title, const char* url, const char* script, doub
                                                      defer:NO];
   // releasedWhenClosed 必须是 NO：关窗只是隐藏，窗口对象还要复用。
   [window setReleasedWhenClosed:NO];
+  // 单窗口应用：禁止系统标签页合并，避免绿点旁冒出标签栏。
+  [window setTabbingMode:NSWindowTabbingModeDisallowed];
   [window setTitle:[NSString stringWithUTF8String:title]];
   [window setMinSize:NSMakeSize(900, 600)];
   [window center];
@@ -132,6 +231,13 @@ bool cfpShellCreate(const char* title, const char* url, const char* script, doub
   host.window = window;
   host.webView = webView;
   gHost = host;
+
+  // 红点隐藏后靠「应用被激活」唤回窗口，见 applicationDidBecomeActive:。
+  [[NSNotificationCenter defaultCenter]
+      addObserver:host
+         selector:@selector(applicationDidBecomeActive:)
+             name:NSApplicationDidBecomeActiveNotification
+           object:nil];
 
   NSURL* target = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
   if (target == nil) {

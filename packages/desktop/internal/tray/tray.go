@@ -402,6 +402,11 @@ func (a *App) onReady() {
 	systray.AddSeparator()
 	a.mQuit = systray.AddMenuItem("退出 CFPilot", "停止服务并退出")
 
+	// macOS 必须显式把菜单挂到状态栏图标上：energye/systray 在 darwin
+	// 上默认不挂菜单、也不接点击事件，不调 CreateMenu 的话菜单栏图标
+	// 左右键点了都没反应（Windows / Linux 上是空操作）。
+	systray.CreateMenu()
+
 	a.refresh()
 
 	// ---- 启动提示（气泡通知）----

@@ -69,55 +69,7 @@ export const BUILTIN_RELAY_DOMAINS: readonly string[] = [
   '155.248.181.189',
   '38.244.150.113',
   '64.181.255.215',
-  // YouTube 评论区锚点：Google 把出口 IP 绑进会话，页面与
-  // `POST /youtubei/v1/next` 必须从同一出口出去；该入口实测两项都通。
-  '47.251.95.178',
 ]
-
-/**
- * 评论区专用的稳定反代入口。
- *
- * YouTube 评论请求与页面共用会话出口：如果页面从一个入口出去、评论从另一个
- * 入口出去，Google 会把评论请求判成自动查询并返回 403；表现为页面能打开、
- * 评论区一直转圈。这里列出的入口必须优先用于所有 `youtube.com` 主机，
- * 且在入口可用时不再让哈希环换到别的出口。
- */
-export const YOUTUBE_RELAY_DOMAINS: readonly string[] = [
-  '47.251.95.178',
-]
-
-/**
- * 需要固定出口的 YouTube 主机。
- *
- * 只覆盖页面 / 评论入口，**不要扩大到所有子域**：`upload.youtube.com`、
- * `studio.youtube.com` 会有大流量上传，而反代入口存在单连接转发上限，
- * 强制改道会打断上传。视频分片（`*.googlevideo.com`）也不在此列。
- */
-const YOUTUBE_RELAY_HOSTS: ReadonlySet<string> = new Set([
-  'youtube.com',
-  'www.youtube.com',
-  'm.youtube.com',
-])
-
-/** 是否为需要固定 YouTube 出口的主机名（不含上传与视频分片域名）。 */
-export function isYouTubeHost(hostname: string): boolean {
-  return YOUTUBE_RELAY_HOSTS.has(String(hostname ?? '').trim().toLowerCase())
-}
-
-/**
- * 返回 YouTube 主机应优先尝试的静态锚点。
- *
- * 锚点独立于动态清单：即使清单还没刷新、或清单里没有锚点，新内核也能
- * 从第一次请求起固定同一个出口。调用方负责逐个尝试并在成功后记住出口。
- */
-export function preferredRelayEndpointsFor(hostname: string): RelayEndpoint[] {
-  if (!isYouTubeHost(hostname)) return []
-  return YOUTUBE_RELAY_DOMAINS.map((ip) => ({
-    ip,
-    port: 443,
-    label: `YouTube 锚点 ${ip}`,
-  }))
-}
 
 /**
  * 动态反代清单源（项目仓库定时筛选产出的纯文本 IP 列表，经 jsDelivr CDN 分发）。

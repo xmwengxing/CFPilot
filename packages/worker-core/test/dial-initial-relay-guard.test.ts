@@ -103,38 +103,6 @@ describe('初始建连失败后的反代兜底', () => {
     expect(records.some((r) => r.host === RELAY)).toBe(true)
   })
 
-  it('YouTube 页面在直连之前先走反代，页面与评论不换出口', async () => {
-    const result = await dial(dialOptions({ hostname: 'www.youtube.com' }))
-    expect(result.isRelay).toBe(true)
-    expect(records[0]).toEqual({ host: RELAY, port: 443 })
-    // 直连一次都不试：直连返回的 403 是 HTTP 层响应，拨号层不会重拨
-    expect(records.some((r) => r.host === 'www.youtube.com')).toBe(false)
-  })
-
-  it('没有用户入口时 YouTube 先走内置锚点', async () => {
-    const result = await dial(
-      dialOptions({
-        hostname: 'www.youtube.com',
-        relayPool: { useBuiltin: true, useRemoteFeed: false },
-      })
-    )
-    expect(result.isRelay).toBe(true)
-    expect(records[0]).toEqual({ host: '47.251.95.178', port: 443 })
-  })
-
-  it('非 YouTube 目标仍保持直连优先', async () => {
-    const result = await dial(dialOptions({ hostname: TARGET }))
-    expect(result.isRelay).toBeFalsy()
-    expect(records[0]).toEqual({ host: TARGET, port: 443 })
-  })
-
-  it('YouTube 上传子域不强制反代，避免大流量被入口上限截断', async () => {
-    const target = 'upload.youtube.com'
-    const result = await dial(dialOptions({ hostname: target }))
-    expect(result.isRelay).toBeFalsy()
-    expect(records[0]).toEqual({ host: target, port: 443 })
-  })
-
   it('buildDialOptions 把 pinnedHosts 的 noredial 带进 DialOptions', () => {
     const config = {
       ...DEFAULT_CONFIG,

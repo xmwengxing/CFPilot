@@ -1364,8 +1364,8 @@ export async function handleWebSocket(
     // 实测常在 1.2~8.8s，确认窗口内没等到字节**不能证明入口坏了**。旧实现
     // 在这里直接 immediateCool（等于 2 次失败 → 立刻冷却），于是一条只是慢一点的
     // 健康入口被踢进冷却 → 健康排序把它压到末尾 → 同一页面里的下一条连接换了
-    // 出口 IP → Google 把 /youtubei/v1/next 判成会话不一致（403 automated queries）
-    // → 评论区永远转圈。真机表现：偶发一次成功、刷新后必定失败（冷却 30s 起、翻倍到 5min）。
+    // 出口 IP → 目标站把会话判成不一致而失败。真机表现：偶发一次成功、
+    // 刷新后必定失败（冷却 30s 起、翻倍到 5min）。
     //
     // 「零下行 EOF」「TLS 致命告警」才是真坏，仍然立即冷却（见 pumpDown 的 alert 分支
     // 与重拨循环里的拨号失败分支）。
@@ -1389,6 +1389,7 @@ export async function handleWebSocket(
       port: targetInfo.port,
       userProxyConfigured: proxies.length > 0 || Boolean(config.proxyIp),
       aggressive: config.aggressiveRedial === true,
+      hostname: targetInfo.hostname,
     })
     if (!verdict.allowed) {
       DIAG_COUNTERS.guardedRedials++
@@ -1430,17 +1431,14 @@ export async function handleWebSocket(
     //
     //   1. **本次会话不重试同一条入口**（`triedRelays`）；
     //   2. **按目标名走哈希环**（`orderRelayCandidatesFor`）——
-    //      反代的出口 IP 就是入口 IP，Google / X 会把出口 IP 绑进会话。
-    //      早前这里直接用动态清单的原顺序，而清理由 CI 每天重排重选，
-    //      于是同一域名的出口每天换一个 IP、同一次页面加载里的多条连接
-    //      还会因健康降权换到不同 IP —— 真机表现就是「YouTube 页面正常、
-    //      评论区 POST /youtubei/v1/next 恒定 403、评论区永远转圈」。
-    //      该域名**上次成功的入口**排第一（`confirmRelaySuccess` 写的记忆，
-    //      此前只写不读，等于白记）。
+    //      反代的出口 IP 就是入口 IP，有会话态的站点会把出口 IP 绑进会话。
+    //      动态清单每天重排重选，用下标哈希会让同一域名的出口整体漂移；
+    //      哈希环只在增删的局部变动，出口跨清单版本稳定。
+    //      该域名**上次成功的入口**排第一（`confirmRelaySuccess` 写的记忆）。
     //   3. **健康记忆做稳定排序**（把已被冷却的坏反代压到末尾，不删候选）。
     //
     // 4. **首选入口固定在最前，健康排序只排尾巴** —— 健康排序若把首选压到末尾，
-    //    等于「一次慢首字节换一次出口 IP」。出口 IP 变了 Google 的会话就对不上，
+    //    等于「一次慢首字节换一次出口 IP」。出口 IP 变了会话就对不上，
     //    所以首选必须稳定；它真坏了由本次会话的 `triedRelays` 推进到下一个，
     //    而不是让跨会话的冷却打乱首选顺序。
     const ordered = orderRelayCandidatesFor(

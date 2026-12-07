@@ -27,10 +27,17 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
 	"strings"
+	"time"
 
+	"github.com/xmwengxing/cfpilot/packages/desktop/internal/proxy"
 	"github.com/xmwengxing/cfpilot/packages/desktop/internal/update"
 )
 
@@ -123,6 +130,95 @@ func isChannelNewer(channel, builtin *KernelVersionManifest) bool {
 		channel.Build != builtin.Build
 }
 
+// KernelPin 是「用户点名的内核版本」—— 回滚到指定版本，或钉在某一个版本。
+//
+// 与 CLI 的 `normalizeKernelPin` 同口径取值：
+//
+//   - 内核 tag：kernel-v<UTC>（如 kernel-v202612070814），带清单与 SHA256SUMS；
+//   - 发行版版本号：0.73.1 / v0.73.1（包 Release 里的内核资产）。
+//
+// 与通道判据（isChannelNewer）的关键差别：点名版本时**不比较新旧** ——
+// 回滚就是要退回旧版，按「比内置新」筛一遍等于把它又升回去。
+type KernelPin struct {
+	// Version 是规范化后的版本号（可安全拼进缓存目录）：k202612051139 / 0.73.0
+	Version string
+	// Label 是给人看的来源标签：k<seq> 或 semver
+	Label string
+	// Info 是下载描述（复用 FetchRemoteKernel 的下载 / 校验 / 缓存链路）
+	Info *RemoteInfo
+}
+
+// kernelTagPrefix 是内核 tag 前缀。
+const kernelTagPrefix = "kernel-v"
+
+// ParseKernelPin 解析用户给出的内核版本；无法识别返回 nil（不猜）。
+//
+// ⚠️ 必须严格：版本号最终会拼进下载路径与缓存目录，
+// 宽松解析等于放开路径穿越（与 CLI 的 normalizeKernelPin 同口径）。
+//
+// pinSemverRe 只认完整三段 semver（可带预发布 / 构建元数据），拒绝任何尾随垃圾。
+var pinSemverRe = regexp.MustCompile(`^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$`)
+
+func ParseKernelPin(input string) *KernelPin {
+	text := strings.TrimSpace(input)
+	if text == "" {
+		return nil
+	}
+	// 内核 tag：kernel-v<UTC>；允许省略 kernel- / v 前缀直接写 12 位 UTC
+	rest := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(text, "kernel-"), "v"), "")
+	seqText := ""
+	if isDigits(rest) && len(rest) == 12 {
+		seqText = rest
+	}
+	if seqText != "" {
+		seq, err := strconv.ParseInt(seqText, 10, 64)
+		if err != nil || seq <= 0 {
+			return nil
+		}
+		tag := kernelTagPrefix + seqText
+		return &KernelPin{
+			Version: "k" + seqText,
+			Label:   "k" + seqText,
+			Info: &RemoteInfo{
+				Version:      "k" + seqText,
+				Tag:          tag,
+				ControlURL:   officialAssetURL(tag, ControlAssetName),
+				DataURL:      officialAssetURL(tag, DataAssetName),
+				ChecksumsURL: officialAssetURL(tag, ChecksumsAssetName),
+			},
+		}
+	}
+	// 发行版版本号：0.73.1 / v0.73.1（必须整段是三段 semver）
+	version := strings.TrimPrefix(text, "v")
+	if !pinSemverRe.MatchString(version) {
+		return nil
+	}
+	tag := "v" + version
+	return &KernelPin{
+		Version: version,
+		Label:   version,
+		Info: &RemoteInfo{
+			Version:      version,
+			Tag:          tag,
+			ControlURL:   officialAssetURL(tag, ControlAssetName),
+			DataURL:      officialAssetURL(tag, DataAssetName),
+			ChecksumsURL: officialAssetURL(tag, ChecksumsAssetName),
+		},
+	}
+}
+
+// isDigits 判断整段是否都是十进制数字。
+func isDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, c := range s {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
 // channelRemoteInfo 把通道清单包装成 RemoteInfo，
 // 复用 FetchRemoteKernel 的下载 / 校验 / 缓存链路。
 func channelRemoteInfo(channel *KernelVersionManifest) *RemoteInfo {
@@ -165,6 +261,116 @@ func CheckChannelUpdate(ctx context.Context, currentVersion string) (info *Remot
 	return channelRemoteInfo(channel), true
 }
 
+// ListPinnedVersions 列出可指定 / 回滚的内核版本（新的在前）。
+//
+// 两个来源合并：内核 tag（kernel-v<UTC>，按序号降序）与带内核资产的发行版。
+// 任一来源查询失败只少一批结果，**不报错**（离线是正常情况）。
+// 返回值可直接作为 ParseKernelPin 的入参。
+func ListPinnedVersions(ctx context.Context) []string {
+	out := []string{}
+	seen := map[string]bool{}
+	for _, tag := range fetchKernelTags(ctx) {
+		pin := ParseKernelPin(tag)
+		if pin == nil || seen[pin.Label] {
+			continue
+		}
+		seen[pin.Label] = true
+		out = append(out, pin.Label)
+	}
+	releases, err := update.FetchReleases(ctx)
+	if err == nil {
+		for _, release := range releases {
+			version := strings.TrimPrefix(strings.TrimSpace(release.Tag), "desktop-v")
+			version = strings.TrimPrefix(version, "v")
+			if version == "" || seen[version] || !hasBothKernelAssets(release.Assets) {
+				continue
+			}
+			if pin := ParseKernelPin(version); pin != nil {
+				seen[pin.Label] = true
+				out = append(out, pin.Label)
+			}
+		}
+	}
+	if len(out) > kernelPinListLimit {
+		out = out[:kernelPinListLimit]
+	}
+	return out
+}
+
+// kernelPinListLimit 是列出版本的上限（界面下拉框不需要更多）。
+const kernelPinListLimit = 12
+
+// hasBothKernelAssets 判断发行版是否带了完整的内核产物。
+func hasBothKernelAssets(assets []update.Asset) bool {
+	control, data := false, false
+	for _, a := range assets {
+		if a.Name == ControlAssetName {
+			control = true
+		} else if a.Name == DataAssetName {
+			data = true
+		}
+	}
+	return control && data
+}
+
+// fetchKernelTags 列出内核 tag，新的在前；查询失败返回空切片。
+//
+// 走 GitHub tags 接口并带镜像回退（与发行版列表同一套镜像前缀）。
+func fetchKernelTags(ctx context.Context) []string {
+	qctx, cancel := context.WithTimeout(ctx, remoteQueryTimeout)
+	defer cancel()
+	tagsURL := strings.TrimSuffix(update.APIBase, "/releases") + "/tags?per_page=100"
+	sources := []string{tagsURL}
+	for _, m := range update.Mirrors {
+		sources = append(sources, m.Prefix+tagsURL)
+	}
+	for _, url := range sources {
+		raw, err := fetchURL(qctx, url)
+		if err != nil {
+			continue
+		}
+		var items []struct {
+			Name string `json:"name"`
+		}
+		if err := json.Unmarshal(raw, &items); err != nil {
+			continue
+		}
+		tags := []string{}
+		for _, item := range items {
+			if strings.HasPrefix(item.Name, kernelTagPrefix) {
+				tags = append(tags, item.Name)
+			}
+		}
+		if len(tags) == 0 {
+			continue
+		}
+		sort.Sort(sort.Reverse(sort.StringSlice(tags)))
+		return tags
+	}
+	return nil
+}
+
+// apiQueryTimeout 是列版本接口的超时（与发行版列表同量级）。
+const apiQueryTimeout = 20 * time.Second
+
+// fetchURL 取一个 JSON 接口的原始响应体。
+func fetchURL(ctx context.Context, url string) ([]byte, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "CFPilot-Desktop")
+	req.Header.Set("Accept", "application/vnd.github+json")
+	res, err := proxy.Resolve().Client(apiQueryTimeout).Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("HTTP %d", res.StatusCode)
+	}
+	return io.ReadAll(res.Body)
+}
 // Target 描述「现在部署会用哪一份内核」。
 //
 // ## 为什么需要它

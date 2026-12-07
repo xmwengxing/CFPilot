@@ -53,7 +53,13 @@ import {
   type DomainReadiness,
 } from './domain'
 import { randomPanelPath, randomPassword, randomWorkerName, randomWsPath } from './utils'
-import { extractBuildVersion, loadBuiltinBundle, loadKernelBundle } from './kernel-remote'
+import {
+  extractBuildVersion,
+  loadBuiltinBundle,
+  loadKernelBundle,
+  loadKernelPin,
+  normalizeKernelPin,
+} from './kernel-remote'
 import { compareSemver } from '../shared/version-util'
 import { VERSION } from '../shared/version'
 
@@ -158,6 +164,14 @@ export interface PagesSplitDeployOptions {
    * 内置内核取应用版本）。只在调用方**自己提供**产物时需要显式指定。
    */
   kernelVersion?: string
+  /**
+   * 指定内核版本（回滚 / 钉版本）。
+   *
+   * 传了就**不再**按「通道 > Release > 内置」自动选版，直接用这一版：
+   * 回滚的要义是退回旧版，自动选版只会把它又升回去。
+   * 取值见 `normalizeKernelPin`；不传则保持原有的自动选版。
+   */
+  kernelPin?: string
   log?: (message: string) => void
 }
 
@@ -791,6 +805,43 @@ async function resolveKernel(
         version: options.kernelVersion ?? '',
         build: extractBuildVersion(explicitControl),
         source: '不可用',
+      }
+    }
+  }
+
+  // ---- 1.5 指定内核版本（回滚 / 钉版本）----
+  //
+  // ⚠️ 必须排在远程自动选版**之前**：自动选版只会挑「更新」的，
+  // 回滚时那样做等于把用户刚退回去的版本又升回来。
+  const pin = options.kernelPin?.trim()
+  if (pin) {
+    const parsed = normalizeKernelPin(pin)
+    if (!parsed) {
+      warnings.push(`内核版本 ${JSON.stringify(pin)} 无法识别，已按自动选版处理`)
+    } else {
+      try {
+        const bundle = await loadKernelPin(parsed, { timeoutMs: 20000 })
+        log(`· 内核来源：${bundle.source}`)
+        return {
+          control: bundle.control,
+          data: bundle.data,
+          version: bundle.version,
+          build: extractBuildVersion(bundle.control),
+          source: bundle.source,
+        }
+      } catch (err) {
+        // 点名版本的产物取不到（离线 / 该版本没有完整资产）→ 明确告警，
+        // 但**不回落到自动选版**：那样会静默把用户部署成别的版本。
+        warnings.push(
+          `指定内核 ${parsed.label} 获取失败：${err instanceof Error ? err.message : String(err)}`
+        )
+        return {
+          control: '',
+          data: '',
+          version: parsed.label,
+          build: '',
+          source: '不可用',
+        }
       }
     }
   }

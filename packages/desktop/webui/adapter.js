@@ -381,6 +381,14 @@
       return post('/api/deploy/check', { kvNamespaceId: kvNamespaceId || '' })
     },
 
+    // 可指定 / 回滚的内核版本（只读，不部署）。
+    //
+    // 浏览器与容器外壳没有这个方法，界面必须 feature-detect ——
+    // 所以这里是可选的（?），与 globals.d.ts 的声明一致。
+    listKernelVersions: function () {
+      return get('/api/deploy/kernels')
+    },
+
     // 读取清单里保存的面板凭据（面板地址 / 密码 / UUID / WS 路径）。
     //
     // 云端环境变量是加密的，所以这是用户拿回面板密码的唯一途径。

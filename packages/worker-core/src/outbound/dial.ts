@@ -35,7 +35,7 @@ import {
   TargetRejectedError,
 } from './proxy-health'
 import { isIpv4 } from '../protocols/address'
-import { canSwitchToBuiltinRelay } from '../protocols/relay-guard'
+import { canSwitchToBuiltinRelay, prefersDirectOutbound } from '../protocols/relay-guard'
 import { resolveEndpointIps } from './doh'
 import {
   collectRelayEndpoints,
@@ -1029,8 +1029,11 @@ export async function dial(options: DialOptions): Promise<DialResult> {
   //   - 否则 → 完全不解析，等 primary 全失败后再分批解析（正常路径零开销）
   //
   // 反代与 CF 网段目标的竞速策略见下面注释。
-  let relay = [...(options.relay ?? [])]
-  const relayNeeded = resolvedAllCf || targetIsCfIp
+  // Google 自有域名一律直连（见 `prefersDirectOutbound`）：反代出口会让会话判定失败，
+  // 连预解析备用都不要做，省掉一条与可用通路无关的 DoH。
+  const relayForbidden = prefersDirectOutbound(options.hostname)
+  let relay = relayForbidden ? [] : [...(options.relay ?? [])]
+  const relayNeeded = !relayForbidden && (resolvedAllCf || targetIsCfIp)
   if (relayNeeded && options.relayPool) {
     relay = await collectRelay(relay, { ...options.relayPool, deadline })
   }
@@ -1393,6 +1396,7 @@ export async function dial(options: DialOptions): Promise<DialResult> {
       userProxyConfigured: false,
       noRedial: options.noRedial,
       aggressive: options.aggressiveRedial,
+      hostname: options.hostname,
     }).allowed
       ? await dialRelay()
       : null

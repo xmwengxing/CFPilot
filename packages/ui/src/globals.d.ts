@@ -318,6 +318,13 @@ interface Window {
      */
     checkEdgeDeployment?(): Promise<CFPilotEdgeCheckResult>
 
+    /**
+     * 列出可指定 / 回滚的内核版本（只读，不部署）。
+     *
+     * 查询失败返回空列表；界面据此提示「查不到」，不影响部署入口。
+     */
+    listKernelVersions?(): Promise<{ versions: string[]; current: string }>
+
     runDeploy(
       params: {
         mode: 'auto' | 'fresh' | 'update'
@@ -347,6 +354,14 @@ interface Window {
          * ⚠️ 与账户里的 panelPassword（改已部署面板密码用）严格分开。
          */
         panelPassword?: string
+        /**
+         * 指定本次部署的内核版本（回滚 / 钉版本）。
+         *
+         * 留空 = 自动选版（内核通道 → 包 Release → 内置）。
+         * 传了就**不再**自动选版 —— 回滚要的是旧版，自动选版会把它升回去。
+         * 取值：202612051139 / kernel-v202612051139 / 0.73.0。
+         */
+        kernelVersion?: string
       },
       kvNamespaceId?: string    ): Promise<{
       /**

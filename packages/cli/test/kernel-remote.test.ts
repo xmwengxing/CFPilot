@@ -8,7 +8,10 @@ import {
   fetchRemoteKernelInfo,
   hasKernelUpdate,
   isChannelNewer,
+  listKernelPins,
   loadKernelBundle,
+  loadKernelPin,
+  normalizeKernelPin,
   parseKernelVersionManifest,
   resolveKernelTarget,
   versionFromTag,
@@ -580,5 +583,87 @@ describe('内核更新判定的口径（线上 vs 目标）', () => {
     const target = await resolveKernelTarget('0.60.0')
     expect(target.blocked).toBe(true)
     expect(hasKernelUpdate(target, 'aaa-1111')).toBe(false)
+  })
+})
+
+// 内核版本回滚 / 钉版本。
+//
+// 与通道的关键差别：点名版本时**不比较新旧** —— 回滚就是要退回旧版。
+describe('内核版本回滚', () => {
+  it('识别内核序号 / 内核 tag / 发行版版本号', () => {
+    for (const input of ['202612051139', 'kernel-v202612051139', 'v202612051139']) {
+      const pin = normalizeKernelPin(input)
+      expect(pin?.label).toBe('k202612051139')
+      expect(pin?.version).toBe('k202612051139')
+      expect(pin?.seq).toBe(202612051139)
+    }
+    for (const input of ['0.73.0', 'v0.73.0']) {
+      const pin = normalizeKernelPin(input)
+      expect(pin?.label).toBe('0.73.0')
+      expect(pin?.seq).toBeNull()
+    }
+  })
+
+  it('拒绝无法识别的版本号（不猜）', () => {
+    for (const input of ['', '  ', 'latest', 'v', '1.2', '../../evil', '0.73.0/../x', '12345']) {
+      expect(normalizeKernelPin(input)).toBeNull()
+    }
+  })
+
+  it('下载地址按官方模板构造（不取 API 里的 URL）', () => {
+    const pin = normalizeKernelPin('202612051139')
+    expect(pin?.controlUrl).toContain('/download/kernel-v202612051139/' + CONTROL_ASSET_NAME)
+    expect(pin?.checksumsUrl).toContain('/download/kernel-v202612051139/' + CHECKSUMS_ASSET_NAME)
+    const rel = normalizeKernelPin('0.73.0')
+    expect(rel?.dataUrl).toContain('/download/v0.73.0/' + DATA_ASSET_NAME)
+  })
+
+  it('点名旧版本时照用那一版（不因「比内置旧」被自动升级）', async () => {
+    const control = 'export default {control:"rollback"}'
+    const data = 'export default {data:"rollback"}'
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: unknown) => {
+      const url = String(input)
+      if (url.includes('SHA256SUMS')) return textResponse(checksumsFor(control, data))
+      if (url.includes('control.js')) return textResponse(control)
+      if (url.includes('dataplane.js')) return textResponse(data)
+      throw new Error('unexpected url: ' + url)
+    })
+
+    const bundle = await loadKernelPin(normalizeKernelPin('202601010000')!)
+    expect(bundle.control).toBe(control)
+    expect(bundle.version).toBe('k202601010000')
+    expect(bundle.source).toContain('指定内核')
+  })
+
+  it('摘要不匹配时拒绝使用（与通道同口径）', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: unknown) => {
+      const url = String(input)
+      if (url.includes('SHA256SUMS')) return textResponse(checksumsFor('good-control', 'good-data'))
+      if (url.includes('control.js')) return textResponse('tampered-control')
+      if (url.includes('dataplane.js')) return textResponse('good-data')
+      throw new Error('unexpected url: ' + url)
+    })
+
+    await expect(loadKernelPin(normalizeKernelPin('202601010000')!)).rejects.toThrow(/摘要不匹配/)
+  })
+
+  it('列出可回滚版本时合并内核 tag 与发行版', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: unknown) => {
+      const url = String(input)
+      if (url.includes('/tags')) {
+        return jsonResponse([
+          { name: 'kernel-v202612051139' },
+          { name: 'kernel-v202612070814' },
+          { name: 'v0.73.1' },
+        ])
+      }
+      if (url.includes('/releases')) return jsonResponse([release('v0.73.1'), release('v0.73.0')])
+      throw new Error('unexpected url: ' + url)
+    })
+
+    const pins = await listKernelPins({ limit: 10 })
+    const labels = pins.map((p) => p.label)
+    // 内核 tag 在前且按序号降序；发行版去重后追加
+    expect(labels).toEqual(['k202612070814', 'k202612051139', '0.73.1', '0.73.0'])
   })
 })

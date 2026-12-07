@@ -25,6 +25,8 @@ import {
   fetchRemoteKernelInfo,
   hasKernelUpdate,
   loadBuiltinBundle,
+  listKernelPins,
+  normalizeKernelPin,
   resolveKernelTarget,
 } from './kernel-remote'
 import { normalizeDataHost, pickActivePagesDomain, resolveDataHostZone } from './domain'
@@ -113,6 +115,25 @@ export async function listKvInstances(client: CloudflareClient, accountId: strin
 }
 
 
+/**
+ * 列出可回滚的内核版本（新的在前）。
+ *
+ * 只读：不部署、不写 KV、不碰账号资源。查询失败只少几条结果。
+ */
+export async function listKernelVersions(): Promise<void> {
+  const pins = await listKernelPins({ limit: 12, timeoutMs: 12000 })
+  if (pins.length === 0) {
+    process.stdout.write('查不到可回滚的内核版本（网络不通、或尚未发布过内核）。\n')
+    return
+  }
+  process.stdout.write('可指定 / 回滚的内核版本（新的在前）：\n')
+  for (const pin of pins) {
+    process.stdout.write(`  ${pin.label}\n`)
+  }
+  process.stdout.write(
+    '\n指定某个版本部署（可回退到旧版）：cfpilot deploy --kv <id> --kernel-version <版本>\n'
+  )
+}
 /**
  * 解析本次部署要用的账号。
  *
@@ -257,6 +278,12 @@ export async function runDeployCommand(args: ParsedArgs): Promise<void> {
 
   // --list-kv：只列出账号下的实例，不部署（与 KV 无关）
   const listKv = flagBool(args, 'list-kv')
+
+  // --list-kernels：只列出可指定的内核版本（不部署、与 KV 无关）
+  if (flagBool(args, 'list-kernels')) {
+    await listKernelVersions()
+    return
+  }
 
   const resolution = await resolveDeployAccount(client, {
     accountFlag: flagString(args, 'account') || '',
@@ -409,6 +436,16 @@ export async function runDeployCommand(args: ParsedArgs): Promise<void> {
   const uuid = flagString(args, 'uuid') || ''
   const trojanPassword = flagString(args, 'trojan-password') || ''
 
+  // 指定内核版本（回滚 / 钉版本）：取值形如 202612051139 / kernel-v202612051139 / 0.73.0
+  const kernelPin = flagString(args, 'kernel-version') || ''
+  if (kernelPin && !normalizeKernelPin(kernelPin)) {
+    process.stderr.write(`✗ --kernel-version 无法识别：${kernelPin}\n`)
+    process.stderr.write('  可写内核序号（202612051139）、内核 tag（kernel-v202612051139）或发行版版本号（0.73.0）\n')
+    process.stderr.write('  查看可用版本：cfpilot deploy --list-kernels\n')
+    process.exitCode = 1
+    return
+  }
+
   // 本地产物版本：构建时由 build.mjs 注入，这里从产物里读出来
   const localBuild = await readLocalBuild()
 
@@ -441,6 +478,8 @@ export async function runDeployCommand(args: ParsedArgs): Promise<void> {
       ? true
       : flagBool(args, 'resolve-preferred'),
     localBuild,
+    // 指定内核版本（回滚 / 钉版本）；不传 = 按「通道 > Release > 内置」自动选版
+    kernelPin: kernelPin || undefined,
     log: (m) => process.stdout.write(`${m}\n`),
   })
 

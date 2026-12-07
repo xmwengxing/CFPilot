@@ -20,6 +20,12 @@ ${NAME} deploy —— 双面部署（控制面 Pages + 数据面 Pages/Workers�
   --kv-title <title>     新建 KV 时使用的标题
   --new-kv               强制新建一个 KV 命名空间（用于部署第 2、3… 个实例）
   --list-kv              列出该账号下的 KV 与其中的 CFPilot 实例，不执行部署
+  --kernel-version <版本> 指定本次部署的内核版本（回滚用）
+                         取值：内核序号 202612051139 / 内核 tag kernel-v202612051139
+                         或发行版版本号 0.73.0；不传 = 自动用最新内核
+                         指定后不再自动选版，因此可以退回旧内核
+  --list-kernels         列出可指定的内核版本，不执行部署
+
   --control <name>       控制面 Pages 项目名（默认随机）
   --data <name>          数据面名称（Pages 项目名 / Worker 脚本名，默认随机）
   --data-plane <mode>    数据面部署形态：pages（默认）/ workers

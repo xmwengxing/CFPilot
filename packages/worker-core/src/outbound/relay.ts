@@ -496,7 +496,7 @@ export function selectRelayDomains(
  * ## 为什么必须「稳定」而不是「竞速挑最快」
  *
  * 反代是第三方按 SNI 转发的服务器，**出口 IP 就是它的 IP**。
- * 有登录态 / 会做 Bot 判定的站点（X、Google 等）会把出口 IP 绑进会话：
+ * 有登录态 / 会做 Bot 判定的站点会把出口 IP 绑进会话：
  * 同一会话的请求一会儿从这个 IP 来、一会儿从那个 IP 来，会被判成
  * 机器人或会话劫持 —— 真机表现就是「有时能打开，刷新一下又 403 / 掉线」。
  *
@@ -517,10 +517,10 @@ export function stableRelayIndex(target: string, count: number): number {
  *
  * ## 为什么必须是**环**，而不是 `hash % count`
  *
- * 反代入口的出口 IP 就是入口自身的 IP。Google / X 这类站点会把出口 IP
- * 绑进会话：同一会话的请求一会儿从这个 IP 出去、一会儿从那个 IP 出去，
- * 会被判成机器人（真机表现：页面能打开，但 YouTube 评论区的
- * `POST /youtubei/v1/next` 恒定 403「automated queries」、评论区永远转圈）。
+ * 反代入口的出口 IP 就是入口自身的 IP。有会话态的站点会把出口 IP 绑进会话：
+ * 同一会话的请求一会儿从这个 IP 出去、一会儿从那个 IP 出去，会被判成机器人
+ * （真机表现：同样的请求偶发成功，刷新一次就 403 / 掉登录）。
+ * Google 自有域名因此完全不走反代（见 `prefersDirectOutbound`）。
  *
  * 而动态反代清单由 CI **每天重排重选**（头部 IP 每天变），
  * 若用「表内下标哈希」，**清单任何一次增删都会让同一域名的出口整体漂移**。

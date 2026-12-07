@@ -51,6 +51,8 @@ func (s *Server) registerDeployRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/panel/password", s.guard(s.handlePanelPassword))
 	mux.HandleFunc("/api/deploy/check", s.guard(s.handleDeployCheck))
 	mux.HandleFunc("/api/deploy/credentials", s.guard(s.handleDeployCredentials))
+	// 可指定 / 回滚的内核版本列表（只读）
+	mux.HandleFunc("/api/deploy/kernels", s.guard(s.handleDeployKernels))
 	// 纯本地的部署信息（不联网、不用 Token）：运行状态卡片常态用
 	mux.HandleFunc("/api/deploy/local", s.guard(s.handleDeployLocal))
 	mux.HandleFunc("/api/account/detect", s.guard(s.handleAccountDetect))
@@ -321,6 +323,13 @@ type deployRequest struct {
 	// KVNamespaceID 可选，留空用当前账户里保存的
 	KVNamespaceID string `json:"kvNamespaceId"`
 
+	// KernelVersion 可选：指定本次部署的内核版本（回滚 / 钉版本）。
+	//
+	// 留空 = 自动选版（通道 → 包 Release → 内嵌）。
+	// 传了就**不再**自动选版：回滚要的是旧版，自动选版会把它又升回去。
+	// 取值同 CLI 的 --kernel-version：202612051139 / kernel-v202612051139 / 0.73.0。
+	KernelVersion string `json:"kernelVersion"`
+
 	// PanelPassword 是**本次部署**要设置的面板密码（可选）。
 	//
 	// 留空表示随机生成（首次）或沿用清单原密码（更新）。
@@ -391,7 +400,7 @@ func (s *Server) handleDeployRun(w http.ResponseWriter, r *http.Request) {
 	// ⚠️ 用 LoadPreferred 而不是 Load：远程若有**更新的内核**，
 	// 就用远程的部署（应用版本不再绑死部署用的代码）。
 	loadCtx, cancelLoad := context.WithTimeout(context.Background(), 90*time.Second)
-	artifacts, err := s.loadKernelArtifacts(loadCtx)
+	artifacts, err := s.loadKernelArtifactsPinned(loadCtx, req.KernelVersion)
 	cancelLoad()
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": err.Error()})
@@ -715,6 +724,30 @@ func (s *Server) panelPasswordDeployOptions(
 //
 // ⚠️ 远程不可用（离线）时**自动回退到内嵌产物**，绝不让部署失败。
 func (s *Server) loadKernelArtifacts(ctx context.Context) (*kernel.Artifacts, error) {
+	return s.loadKernelArtifactsPinned(ctx, "")
+}
+
+// loadKernelArtifactsPinned 同 loadKernelArtifacts，但可以**点名内核版本**。
+//
+// kernelVersion 为空 → 自动选版（原有行为）。
+// 点名版本取不到时**直接失败**，不回落自动选版：静默部署成别的内核，
+// 用户事后无法从界面上发现。
+func (s *Server) loadKernelArtifactsPinned(ctx context.Context, kernelVersion string) (*kernel.Artifacts, error) {
+	if strings.TrimSpace(kernelVersion) != "" {
+		pin := kernel.ParseKernelPin(kernelVersion)
+		if pin == nil {
+			return nil, fmt.Errorf(
+				"内核版本 %q 无法识别。可写内核序号（202612051139）、内核 tag（kernel-v202612051139）或发行版版本号（0.73.0）",
+				kernelVersion)
+		}
+		a, err := kernel.LoadPinned(ctx, pin)
+		if err != nil {
+			return nil, err
+		}
+		log.Printf("[cfpilot] 已指定内核 %s（control=%dKB data=%dKB，build=%s）",
+			a.Source, len(a.Control)/1024, len(a.Data)/1024, a.Build)
+		return a, nil
+	}
 	a, info, err := kernel.LoadPreferred(ctx, Version())
 	if err != nil && a == nil {
 		return nil, fmt.Errorf(
@@ -1028,6 +1061,26 @@ type kernelStatus struct {
 	RemoteErr string
 }
 
+// handleDeployKernels 列出可指定 / 回滚的内核版本。
+//
+// 只读：不部署、不写 KV。两个来源合并 —— 内核 tag（kernel-v<UTC>，
+// 按序号降序）与带内核资产的发行版版本号。查询失败返回空列表，
+// 界面据此提示「查不到」，绝不因此让部署入口不可用。
+func (s *Server) handleDeployKernels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost && r.Method != http.MethodGet {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "仅支持 GET / POST"})
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	labels := kernel.ListPinnedVersions(ctx)
+	writeJSON(w, http.StatusOK, map[string]any{
+		// versions 是可直接回填到请求里 kernelVersion 的取值。
+		"versions": labels,
+		// current 是本程序内嵌的内核版本，界面上标一下「当前」更好选。
+		"current": Version(),
+	})
+}
 // Updatable 判断远程内核是否比线上更新。
 //
 // 内核热更新通道判定「有更新」时（ChannelNewer）无条件可升级 ——

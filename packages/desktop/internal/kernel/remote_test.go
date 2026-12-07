@@ -191,6 +191,119 @@ func useCacheDir(t *testing.T) string {
 	return dir
 }
 
+// ---------- 指定内核版本（回滚） ----------
+
+// 识别内核序号 / 内核 tag / 发行版版本号。
+func TestParseKernelPin(t *testing.T) {
+	for _, in := range []string{"202612051139", "kernel-v202612051139", "v202612051139", "kernel-202612051139"} {
+		pin := ParseKernelPin(in)
+		if pin == nil {
+			t.Fatalf("%q 应该能解析", in)
+		}
+		if pin.Label != "k202612051139" || pin.Version != "k202612051139" {
+			t.Fatalf("%q 解析结果不对：label=%q version=%q", in, pin.Label, pin.Version)
+		}
+		if pin.Info == nil || !strings.Contains(pin.Info.ControlURL, "/download/kernel-v202612051139/"+ControlAssetName) {
+			t.Fatalf("%q 的下载地址不对：%+v", in, pin.Info)
+		}
+	}
+	for _, in := range []string{"0.73.0", "v0.73.0"} {
+		pin := ParseKernelPin(in)
+		if pin == nil || pin.Label != "0.73.0" {
+			t.Fatalf("%q 应该解析成 0.73.0，实际 %+v", in, pin)
+		}
+		if pin.Info == nil || !strings.Contains(pin.Info.DataURL, "/download/v0.73.0/"+DataAssetName) {
+			t.Fatalf("%q 的下载地址不对：%+v", in, pin.Info)
+		}
+	}
+
+	// 非法输入一律拒绝 —— 版本号会被拼进下载路径与缓存目录
+	for _, in := range []string{"", "   ", "latest", "v", "1.2", "0.73.0/../x", "../../evil", "12345"} {
+		if pin := ParseKernelPin(in); pin != nil {
+			t.Fatalf("%q 不该被接受：%+v", in, pin)
+		}
+	}
+}
+
+// 点名旧版本时照用那一版：不因「比内置旧」被自动升级，也不去看通道。
+func TestLoadPinnedUsesOldVersion(t *testing.T) {
+	useCacheDir(t)
+	withoutMirrors(t)
+	srv, _ := fakeGitHub(t, func(base string) []map[string]any {
+		return []map[string]any{releaseJSON("v0.99.0", base, true)}
+	}, map[string][]byte{
+		ControlAssetName: []byte(fakeControlJS),
+		DataAssetName:    []byte(fakeDataJS),
+	})
+	withGitHubBase(t, srv.URL)
+
+	pin := ParseKernelPin("202601010000")
+	if pin == nil {
+		t.Fatal("pin 解析失败")
+	}
+	a, err := LoadPinned(context.Background(), pin)
+	if err != nil {
+		t.Fatalf("不该报错：%v", err)
+	}
+	if a.Version != "k202601010000" {
+		t.Fatalf("版本号应为点名的那个，实际 %q", a.Version)
+	}
+	if string(a.Control) != fakeControlJS || string(a.Data) != fakeDataJS {
+		t.Fatal("产物内容不对")
+	}
+}
+
+// 摘要不匹配必须拒绝（与通道同口径 fail-closed）。
+func TestLoadPinnedRejectsBadDigest(t *testing.T) {
+	useCacheDir(t)
+	withoutMirrors(t)
+	srv, _ := fakeGitHub(t, func(base string) []map[string]any {
+		return []map[string]any{releaseJSON("v0.99.0", base, true)}
+	}, map[string][]byte{
+		ControlAssetName: []byte("tampered"),
+		DataAssetName:    []byte(fakeDataJS),
+		ChecksumsAssetName: []byte(fmt.Sprintf("%x  %s\n%x  %s\n",
+			sha256.Sum256([]byte(fakeControlJS)), ControlAssetName,
+			sha256.Sum256([]byte(fakeDataJS)), DataAssetName)),
+	})
+	withGitHubBase(t, srv.URL)
+
+	if _, err := LoadPinned(context.Background(), ParseKernelPin("202601010000")); err == nil {
+		t.Fatal("摘要不匹配时应当报错")
+	}
+}
+
+// 列版本时合并内核 tag 与发行版，内核 tag 在前。
+func TestListPinnedVersions(t *testing.T) {
+	withoutMirrors(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		base := "http://" + r.Host
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/tags"):
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				{"name": "kernel-v202612051139"},
+				{"name": "kernel-v202612070814"},
+				{"name": "v0.73.1"},
+			})
+		case strings.HasSuffix(r.URL.Path, "/releases"):
+			_ = json.NewEncoder(w).Encode([]map[string]any{
+				releaseJSON("v0.73.1", base, true),
+				releaseJSON("v0.73.0", base, true),
+			})
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	withGitHubBase(t, srv.URL)
+
+	got := ListPinnedVersions(context.Background())
+	want := []string{"k202612070814", "k202612051139", "0.73.1", "0.73.0"}
+	if strings.Join(got, ",") != strings.Join(want, ",") {
+		t.Fatalf("版本列表不对：%v，期望 %v", got, want)
+	}
+}
 // ---------- FetchRemoteInfo ----------
 
 // 能从发行版里找到两个内核资产，并且取版本号最高的那个。

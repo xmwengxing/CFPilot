@@ -33,6 +33,42 @@ export type OutboundVia =
 /** 内置反代按 SNI 转发，只有这些端口的目标适用 */
 export const RELAY_CAPABLE_PORTS: readonly number[] = [443, 80]
 
+/**
+ * Google 自有域名的后缀表。
+ *
+ * 这些目标**绝不能**经内置反代出站：反代是第三方按 SNI 转发的服务器，
+ * 出口 IP 就是反代自己的 IP，而 Google 会把出口 IP 绑进会话并做自动查询判定。
+ * 真机表现是「页面能打开、评论区的 `POST /youtubei/v1/next` 恒定 403，
+ * 评论区永远转圈」，严重时页面本身也打不开。
+ *
+ * 因此对这类目标只走数据面自身的直连出口：页面与 `youtubei` 请求由同一边缘
+ * 出口发出，会话才自洽；换出口是**比慢更糟的结果**。
+ */
+const GOOGLE_OWNED_SUFFIXES: readonly string[] = [
+  'youtube.com',
+  'youtu.be',
+  'youtube-nocookie.com',
+  'googlevideo.com',
+  'ytimg.com',
+  'ggpht.com',
+  'googleapis.com',
+  'gstatic.com',
+  'google.com',
+  'googleusercontent.com',
+]
+
+/**
+ * 目标是否属于「必须直连、禁止经反代出站」的域名。
+ *
+ * 只认后缀匹配（`www.youtube.com` / `rr3---sn-xx.googlevideo.com`），
+ * 大小写不敏感，末尾点归一化；不认任何前缀通配。
+ */
+export function prefersDirectOutbound(hostname: string | undefined): boolean {
+  const host = String(hostname ?? '').trim().toLowerCase().replace(/\.+$/, '')
+  if (!host) return false
+  return GOOGLE_OWNED_SUFFIXES.some((suffix) => host === suffix || host.endsWith(`.${suffix}`))
+}
+
 export interface RelayGuardInput {
   /** 当前出站的落地方式；重拨前必须读旧连接的值 */
   via: OutboundVia
@@ -44,6 +80,8 @@ export interface RelayGuardInput {
   noRedial?: boolean
   /** 激进模式：放开通道与端口限制 */
   aggressive?: boolean
+  /** 目标域名；命中 `prefersDirectOutbound` 时一律不走反代 */
+  hostname?: string
 }
 
 export interface RelayGuardVerdict {
@@ -53,6 +91,11 @@ export interface RelayGuardVerdict {
 }
 
 export function canSwitchToBuiltinRelay(input: RelayGuardInput): RelayGuardVerdict {
+  // Google 自有域名优先于激进模式：这不是「保守/激进」的取舍，
+  // 而是「换出口必然让会话判定失败」的硬事实，放开只会稳定复现故障。
+  if (input.hostname && prefersDirectOutbound(input.hostname)) {
+    return { allowed: false, reason: `${input.hostname} 只走数据面直连出口（反代出口会让会话判定失败）` }
+  }
   if (input.aggressive) {
     return { allowed: true, reason: '激进模式允许切换（可能重复请求）' }
   }

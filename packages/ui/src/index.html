@@ -2258,6 +2258,27 @@
               </p>
             </div>
 
+
+            <!--
+              内核版本（回滚 / 钉版本）
+
+              为什么要放在部署页：内核是热更新的，用户遇到的故障如果只存在于某一版
+              内核，唯一能在现场自救的动作就是「退回上一版并重新部署」。
+
+              默认「最新」= 保持原有自动选版（内核通道 → 包 Release → 内置）。
+              选定具体版本后**不再自动选版** —— 回滚要的是旧版，自动选版会把它升回去。
+              选项在展开时按需拉取：离线 / 查询失败时只显示「最新」，不阻塞部署。
+            -->
+            <div class="field">
+              <label>内核版本</label>
+              <select id="deployKernelVersion">
+                <option value="">最新（自动选版）</option>
+              </select>
+              <p class="tip" id="deployKernelHint">
+                更新内核后出现异常时，选回上一版再点「开始部署」即可退回该版内核。
+                选定具体版本后不会自动跟随最新版。
+              </p>
+            </div>
             <details class="fold">
               <summary>高级选项（项目名 / 路径 / 强制覆盖）— 一般无需调整</summary>
               <div class="fold-body">

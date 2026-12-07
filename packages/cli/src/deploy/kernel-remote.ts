@@ -70,6 +70,11 @@ const REPO = 'xmwengxing/CFPilot'
 const RELEASES_API =
   process.env.CFPILOT_KERNEL_API_BASE ?? `https://api.github.com/repos/${REPO}/releases`
 
+/** GitHub Tags API（与 Releases 同基址，用于列出可回滚的内核 tag）。 */
+const TAGS_API_BASE = (process.env.CFPILOT_KERNEL_API_BASE ?? `https://api.github.com/repos/${REPO}/releases`).replace(
+  /\/releases$/, ''
+)
+
 /** 远程查询 / 下载的默认超时时间（毫秒）。 */
 const DEFAULT_TIMEOUT_MS = 20_000
 
@@ -228,6 +233,44 @@ export async function fetchRemoteKernelInfo(
   return null
 }
 
+
+/**
+ * 列出内核 tag（`kernel-v<UTC>`），新的在前。
+ *
+ * 走 GitHub tags 接口（可被镜像代理）；查询失败返回空数组 ——
+ * 回滚列表少一段不影响部署，绝不能因此让命令失败。
+ */
+async function fetchKernelTags(timeoutMs: number): Promise<string[]> {
+  const url = `${TAGS_API_BASE}/tags?per_page=100`
+  for (const source of apiSources(url)) {
+    try {
+      const response = await fetch(source.url, {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          'User-Agent': 'CFPilot-CLI',
+        },
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      if (!response.ok) continue
+      const payload: unknown = await response.json()
+      if (!Array.isArray(payload)) continue
+      const tags: string[] = []
+      for (const item of payload) {
+        const name = (item as { name?: unknown }).name
+        if (typeof name !== 'string') continue
+        if (!name.startsWith(KERNEL_TAG_PREFIX)) continue
+        tags.push(name)
+      }
+      if (tags.length === 0) continue
+      // 按 tag 里的 UTC 降序：序号就是时间，字符串比较即顺序。
+      tags.sort((a, b) => (a < b ? 1 : a > b ? -1 : 0))
+      return tags
+    } catch {
+      /* 试下一个源 */
+    }
+  }
+  return []
+}
 /**
  * 查 Release 列表，带**镜像回退**。
  *
@@ -790,6 +833,160 @@ async function fetchChannelKernel(
   return await fetchRemoteKernel(info, timeoutMs)
 }
 
+
+/* ------------------------------------------------------------------ */
+/* 内核版本回滚                                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 「用户点名的内核版本」——回滚到指定版本，或钉在某一个版本不跟随通道。
+ *
+ * 与通道同口径取值：
+ *
+ *   - 内核 tag：`kernel-v<UTC>`（如 `kernel-v202612070814`），
+ *     带 VERSION 清单与 SHA256SUMS，序号就是 tag 里的 UTC；
+ *   - 发行版版本号：`0.73.1` / `v0.73.1`（包 Release 里的内核资产）。
+ *
+ * 为什么不复用通道判据（isChannelNewer）：回滚的要义是**退回旧版**，
+ * 而通道判据只认「比内置新」。钉版本时用户明知它旧，也应当照用。
+ */
+export interface KernelPin {
+  /** 规范化后的版本号（URL 安全）：`k202612051139` 或 `0.73.0` */
+  version: string
+  /** 人类可读的来源标签：`k<seq>` 或 semver */
+  label: string
+  /** 通道序号；发行版来源为 null */
+  seq: number | null
+  /** 两个产物与摘要清单的下载地址 */
+  controlUrl: string
+  dataUrl: string
+  checksumsUrl: string
+}
+
+/** 内核 tag 前缀。 */
+const KERNEL_TAG_PREFIX = 'kernel-v'
+
+/**
+ * 规范化用户输入的内核版本。
+ *
+ * 非法输入返回 null（调用方报错），**不要**猜测 —— 版本号最终会拼进
+ * 下载路径与缓存目录，宽松解析等于放开路径穿越。
+ */
+export function normalizeKernelPin(input: string): KernelPin | null {
+  const text = input.trim()
+  if (!text) return null
+
+  // 内核 tag：kernel-v<UTC>；允许省略 kernel- / v 前缀直接写 12 位 UTC
+  const seqText = /^(?:kernel-)?v?(\d{12})$/.exec(text)?.[1]
+  if (seqText) {
+    const seq = Number(seqText)
+    if (!Number.isSafeInteger(seq) || seq <= 0) return null
+    const tag = KERNEL_TAG_PREFIX + seqText
+    return {
+      version: 'k' + seqText,
+      label: 'k' + seqText,
+      seq,
+      controlUrl: kernelTagAssetUrl(tag, CONTROL_ASSET_NAME),
+      dataUrl: kernelTagAssetUrl(tag, DATA_ASSET_NAME),
+      checksumsUrl: kernelTagAssetUrl(tag, CHECKSUMS_ASSET_NAME),
+    }
+  }
+
+  // 发行版版本号：0.73.1 / v0.73.1
+  const version = versionFromTag(text.startsWith('v') ? text : 'v' + text)
+  if (!version) return null
+  const tag = 'v' + version
+  return {
+    version,
+    label: version,
+    seq: null,
+    controlUrl: officialAssetUrl(tag, CONTROL_ASSET_NAME),
+    dataUrl: officialAssetUrl(tag, DATA_ASSET_NAME),
+    checksumsUrl: officialAssetUrl(tag, CHECKSUMS_ASSET_NAME),
+  }
+}
+
+/**
+ * 内核 tag 下的资产地址（测试基址可覆盖）。
+ *
+ * ⚠️ 与发行版通道一样**只按官方模板构造**，绝不取 API 响应里的下载地址：
+ * 那份 URL 可被镜像指向攻击者服务器，使清单与产物摘要自洽、校验整体失效。
+ */
+function kernelTagAssetUrl(tag: string, asset: string): string {
+  const base = process.env[KERNEL_CHANNEL_BASE_ENV]?.trim()
+  if (base) return base.replace(/\/+$/, '') + '/' + asset
+  return RELEASES_WEB + '/download/' + tag + '/' + asset
+}
+
+/**
+ * 列出可回滚的内核版本（新的在前）。
+ *
+ * 两个来源合并：内核 tag（`kernel-v<UTC>`，按序号排序）与带内核资产的发行版。
+ * 任何一个来源查询失败都只少一批结果，**不抛错**（离线是正常情况）。
+ *
+ * @param limit 最多返回多少条（默认 10）
+ */
+export async function listKernelPins(
+  options: { limit?: number; timeoutMs?: number } = {}
+): Promise<KernelPin[]> {
+  const limit = options.limit ?? 10
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const pins: KernelPin[] = []
+
+  if (!isRemoteDisabled()) {
+    for (const tag of await fetchKernelTags(timeoutMs)) {
+      const pin = normalizeKernelPin(tag)
+      if (pin) pins.push(pin)
+    }
+  }
+
+  // 发行版通道：只保留带完整内核资产的版本。
+  const releases = await fetchReleasesWithFallback(timeoutMs)
+  const seen = new Set(pins.map((p) => p.label))
+  const versioned = releases
+    .filter((release) => !release.draft && !release.prerelease)
+    .map((release) => ({ release, version: versionFromTag(release.tag_name) }))
+    .filter((item) => item.version !== '')
+    .filter((item) => {
+      const assets = item.release.assets ?? []
+      return hasAsset(assets, CONTROL_ASSET_NAME) && hasAsset(assets, DATA_ASSET_NAME)
+    })
+    .sort((a, b) => compareSemver(b.version, a.version))
+  for (const item of versioned) {
+    if (seen.has(item.version)) continue
+    const pin = normalizeKernelPin(item.version)
+    if (!pin) continue
+    seen.add(pin.label)
+    pins.push(pin)
+  }
+
+  return pins.slice(0, limit)
+}
+
+/**
+ * 取点名版本的内核产物（与通道同口径：官方清单校验 + 缓存复验）。
+ *
+ * 与通道的差别只有一处：**不比较新旧**。用户点名要哪一版就用哪一版。
+ */
+export async function loadKernelPin(
+  pin: KernelPin,
+  options: { timeoutMs?: number } = {}
+): Promise<KernelBundle> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const info: RemoteKernelInfo = {
+    version: pin.version,
+    controlUrl: pin.controlUrl,
+    dataUrl: pin.dataUrl,
+    checksumsUrl: pin.checksumsUrl,
+  }
+  const bundle = await fetchRemoteKernel(info, timeoutMs)
+  return {
+    control: bundle.control,
+    data: bundle.data,
+    version: pin.label,
+    source: `指定内核 ${pin.label}（已校验）`,
+  }
+}
 
 /* ------------------------------------------------------------------ */
 /* 对外主入口                                                          */

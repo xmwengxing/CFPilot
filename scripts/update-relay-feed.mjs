@@ -6,7 +6,7 @@
  *   2. SNI=api.x.com      → GET /1.1/guest/activate.json 抵达 X 后端（非 403 WAF、非 TLS Alert）；
  *   3. SNI=x.com          → GET / 抵达 X（非 403 WAF、非 TLS Alert）；
  *   4. SNI=www.youtube.com → POST /youtubei/v1/next 探测 InnerTube 后端
- *      （仅标记「YouTube 锚点」，不要求每条入口都支持；见下）。
+ *      （仅用于统计，**不参与任何门槛**；见下）。
  *
  * 新候选按总握手耗时排序；老条目按原顺序保留。按 /16 网段去重分散，输出前 N 条写入 `data/relay-ips.txt`。
  * 若本轮可用条数少于最小值，则保留原清单（fail-closed，避免空清单覆盖线上）。
@@ -19,17 +19,19 @@
  * YouTube 网页的评论请求是 `POST https://www.youtube.com/youtubei/v1/next`，
  * 出口 IP 一漂移就会恒定 403「automated queries」。
  *
- * ## 为什么 YouTube 只做锚点、不做全员硬门槛
+ * ## 为什么 YouTube 既不做硬门槛、也不做锚点
  *
- * 公开反代大多只配置了 CF / X 两个 SNI，能转发 `www.youtube.com` 的是极少数；
- * 把 YouTube 当成每条都必须通过的门槛，会把清单从 28 条压到个位数，连带其它站点
- * 也没得用。因此 CF+X 仍决定清单成员；YouTube 结果只用来保证**至少有一条**
- * 评论区可用入口，并在满员时替换同 /16 的非 YouTube 条目。
+ * 这类公开入口是「按 SNI 转发的 Cloudflare 边缘」，多数只配置了 CF / X 的 SNI，
+ * 而 YouTube 并不托管在 Cloudflare 上 —— 它们本来就不转发 YouTube。探针会周期性
+ * 全部落空，于是：
+ *   - 做硬门槛 → 清单被压成个位数，连 CF / X 站点也没得用；
+ *   - 做锚点 + 「没有锚点就不更新」→ 一次全空就把清单**永久冻结**在某个坏版本上。
+ * 因此清单只按 CF + X 的实测结果决定成员；YouTube 探针仅作统计输出，不参与
+ * 保留判断。评论区由内核按域名直连出口解决（YouTube / Google 一律不走反代）。
  *
  * 因此：老条目失败时重试 2 次（新候选只探一次，省运行时长）；**通过 CF+X 的老条目
  * 不再按耗时与新候选混排**，只有失败/缺席的槽位才补新候选；清单 IP 未变化时不重写文件。
  * 这样哈希环的成员集合保持稳定，域名选中的出口不会因为一次排名刷新而改变。
- * 若本轮连一条 YouTube 锚点都没有，保留原清单，避免把仅有的评论区入口换没。
  *
  * 用法：
  *   node scripts/update-relay-feed.mjs [--max 28] [--limit 120] [--out data/relay-ips.txt]
@@ -266,34 +268,6 @@ export function selectFinalEntries(passed, retainedOrder, maxKeep) {
     .sort((a, b) => a.rankMs - b.rankMs || a.scoreMs - b.scoreMs)
   for (const item of fresh) pushFinal(item)
 
-  return ensureYouTubeAnchor(finalList, passed, maxKeep)
-}
-
-/**
- * 保证清单里至少有一条能转发 `www.youtube.com` 的入口。
- *
- * 大多数公开反代只按 CF / X 的 SNI 配置，能转发 YouTube 的是极少数；
- * 因此**不能**要求每一条都通过 YouTube 探针，否则清单会只剩个位数。
- * 这里只做「锚点补齐」：如果最终清单没有 YouTube 入口，就从本轮通过的候选里
- * 补一条；满员时优先替换同 /16 的非 YouTube 条目，避免破坏网段分散。
- */
-function ensureYouTubeAnchor(finalList, passed, maxKeep) {
-  if (finalList.some((x) => x.youtube)) return finalList
-  const anchors = passed
-    .filter((x) => x.youtube)
-    .sort((a, b) => a.rankMs - b.rankMs || a.scoreMs - b.scoreMs)
-  const anchor = anchors.find((x) => !finalList.some((y) => y.ip === x.ip))
-  if (!anchor) return finalList
-  if (finalList.length < maxKeep) {
-    finalList.push(anchor)
-    return finalList
-  }
-  const s16 = anchor.ip.split('.').slice(0, 2).join('.')
-  const sameSubnet = finalList.findIndex(
-    (x) => !x.youtube && x.ip.split('.').slice(0, 2).join('.') === s16
-  )
-  const idx = sameSubnet >= 0 ? sameSubnet : finalList.findIndex((x) => !x.youtube)
-  if (idx >= 0) finalList[idx] = anchor
   return finalList
 }
 
@@ -393,7 +367,7 @@ async function main() {
     }
   }
 
-  const checkLabel = checkYouTube ? 'CF + X 双通 + YouTube 锚点' : 'CF + X 双通（已跳过 YouTube）'
+  const checkLabel = checkYouTube ? 'CF + X 双通（YouTube 仅统计）' : 'CF + X 双通（已跳过 YouTube）'
   process.stderr.write(`[relay-feed] 共收集 ${candidates.length} 个候选，开始 ${checkLabel} 校验…${NL}`)
 
   const passed = []
@@ -472,21 +446,14 @@ async function main() {
   // 输出同时按 /16 最多留 2 条，避免单机房故障一锅端。
   const finalList = selectFinalEntries(passed, retainedOrder, maxKeep)
 
-  const finalYouTube = finalList.filter((x) => x.youtube).length
   const passedYouTube = passed.filter((x) => x.youtube).length
   process.stderr.write(
     `[relay-feed] ${checkLabel}通过 ${passed.length} 条` +
-      `（老条目 ${keptPassed}/${retained.size}，YouTube 可用 ${passedYouTube} 条），` +
-      `最终 ${finalList.length} 条（含 YouTube 锚点 ${finalYouTube} 条）${NL}`
+      `（老条目 ${keptPassed}/${retained.size}，YouTube 探针通过 ${passedYouTube} 条[仅统计]），` +
+      `最终 ${finalList.length} 条${NL}`
   )
   if (finalList.length < 4) {
     process.stderr.write(`[relay-feed] 可用条目不足 4 条，保留原 ${outPath} 不覆盖${NL}`)
-    process.exit(0)
-  }
-  if (checkYouTube && finalYouTube === 0) {
-    process.stderr.write(
-      `[relay-feed] 本轮没有可用的 YouTube 锚点，保留原 ${outPath} 不覆盖（避免把评论区入口换没）${NL}`
-    )
     process.exit(0)
   }
 
@@ -506,7 +473,7 @@ async function main() {
 
   const now = new Date().toISOString()
   const content = [
-    `# CFPilot 动态反代入口清单（${checkYouTube ? 'CF+X 双通 + YouTube 锚点' : 'CF 通用 + X 双通'}实测）`,
+    `# CFPilot 动态反代入口清单（${checkYouTube ? 'CF 通用 + X 双通 + YouTube 仅统计' : 'CF 通用 + X 双通'}实测）`,
     `# 更新时间：${now}，共 ${finalList.length} 条（保留健康老条目，失败槽位才补新候选）`,
     ...finalIps,
     '',

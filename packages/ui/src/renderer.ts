@@ -644,6 +644,10 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       const el = document.getElementById(id) as HTMLInputElement | null
       if (el) el.value = ''
     }
+    // 内核版本：回到「最新」。切账号时保留上一个账号选过的旧版本，
+    // 等于悄悄把新账号也钉在一个过期内核上。
+    const kernelSel = document.getElementById('deployKernelVersion') as HTMLSelectElement | null
+    if (kernelSel) kernelSel.value = ''
     // 数据面部署形态：回到默认（Pages），并允许「检查部署状态」按新账号的清单回填。
     dataPlaneTouched = false
     const planeRadio = document.querySelector(
@@ -655,6 +659,65 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
     }
   }
 
+
+  /* ------------------------------------------------------------------ */
+  /* 部署页：内核版本下拉框（回滚 / 钉版本）                              */
+  /* ------------------------------------------------------------------ */
+
+  /** 内核版本列表是否已拉取过（避免每次展开都打接口）。 */
+  let kernelOptionsLoaded = false
+
+  /**
+   * 填充「内核版本」下拉框。
+   *
+   * 默认项 value 为空串 = 不指定版本（后端按「通道 → 包 Release → 内置」自动选版）。
+   * 可选版本来自后端只读接口；查不到就只留默认项 —— 绝不能因此挡住部署。
+   *
+   * 浏览器 / 容器外壳没有这个方法（feature-detect），同样只留默认项。
+   */
+  async function loadKernelOptions(force = false): Promise<void> {
+    if (kernelOptionsLoaded && !force) return
+    const sel = $sel('deployKernelVersion')
+    const listFn = window.cfpilot.listKernelVersions
+    if (typeof listFn !== 'function') {
+      kernelOptionsLoaded = true
+      return
+    }
+    const previous = sel.value
+    let versions: string[] = []
+    let current = ''
+    try {
+      const r = await listFn.call(window.cfpilot)
+      versions = Array.isArray(r?.versions) ? r.versions : []
+      current = r?.current ?? ''
+    } catch {
+      // 查询失败（离线 / 镜像都不通）只少一批可选项，不影响部署
+      versions = []
+    }
+    sel.innerHTML = ''
+    const latest = document.createElement('option')
+    latest.value = ''
+    latest.textContent = '最新（自动选版）'
+    sel.appendChild(latest)
+    for (const v of versions) {
+      // 后端返回的标签形如 k202612070814（内核）或 0.73.1（包 Release）
+      const opt = document.createElement('option')
+      opt.value = v
+      opt.textContent = v === current ? `${v}（本程序内置）` : v
+      sel.appendChild(opt)
+    }
+    // 保留用户原来的选择；那一版已经不在列表里也照留（后端仍会照认）
+    if (previous) {
+      if (!Array.from(sel.options).some((o) => o.value === previous)) {
+        const keep = document.createElement('option')
+        keep.value = previous
+        keep.textContent = previous
+        sel.appendChild(keep)
+      }
+      sel.value = previous
+    }
+    kernelOptionsLoaded = true
+  }
   /** 绑定账户管理相关事件 */
   /**
    * 运行状态卡片
@@ -1640,6 +1703,12 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
         log('已使用本次填写的新面板密码')
       }
 
+      // 内核版本：留空 = 自动选版；选了具体版本就不再自动选版（回滚语义）
+      const kernelVersion = $sel('deployKernelVersion').value.trim()
+      if (kernelVersion) {
+        log('使用指定内核版本：' + kernelVersion)
+      }
+
       try {
         const result = await window.cfpilot.runDeploy(
           {
@@ -1659,6 +1728,8 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
             dataHost: hostValue,
             // 本次部署要设的面板密码（留空 = 随机 / 沿用清单）
             panelPassword: deployPw,
+            // 指定内核版本（留空 = 自动选版）；浏览器 / 容器外壳后端会忽略它
+            kernelVersion,
           },
           kvId
         )
@@ -9126,6 +9197,12 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
 
   document.addEventListener('DOMContentLoaded', async () => {
     bindSourcesPage()
+    // 内核版本下拉框：**按需**拉取（不联网也能部署，只是只有「最新」一项）。
+    const kernelSelEl = document.getElementById('deployKernelVersion') as HTMLSelectElement | null
+    if (kernelSelEl) {
+      kernelSelEl.addEventListener('mousedown', () => { void loadKernelOptions() })
+      kernelSelEl.addEventListener('focus', () => { void loadKernelOptions() })
+    }
     document.getElementById('nav')!.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest('button[data-page]') as HTMLElement | null
       if (btn) switchPage(btn.dataset.page!)

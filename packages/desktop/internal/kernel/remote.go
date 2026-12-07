@@ -356,6 +356,25 @@ func verifyAsset(assetName string, content []byte, sums map[string]string) error
 	return nil
 }
 
+// LoadPinned 取**用户点名版本**的内核产物。
+//
+// 与 LoadPreferred 的差别只有一处：**不比较新旧**。回滚要的是旧版，
+// 按「比内置新」筛选等于把用户刚退回去的版本又升回来。
+//
+// 失败直接返回错误 —— 绝不静默回落到自动选版：那样会把实例部署成
+// 一个用户没有指定的内核，事后极难发现。
+func LoadPinned(ctx context.Context, pin *KernelPin) (*Artifacts, error) {
+	if pin == nil || pin.Info == nil {
+		return nil, fmt.Errorf("内核版本为空")
+	}
+	artifacts, err := FetchRemoteKernel(ctx, pin.Info)
+	if err != nil {
+		return nil, fmt.Errorf("指定内核 %s 获取失败：%w", pin.Label, err)
+	}
+	artifacts.Version = pin.Label
+	return artifacts, nil
+}
+
 // LoadPreferred 返回「应该用于部署」的内核。
 //
 // 语义：远程版本比 currentVersion 新 → 用远程；否则用内嵌。

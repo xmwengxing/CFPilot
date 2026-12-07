@@ -1401,7 +1401,7 @@
   /* ------------------------------------------------------------------ */
   /**
    * 把 #nav 移进标题横幅（logo 那一行），释放约 50px 纵向空间。
-   * 页签扁平化：背景与页面一致、之间用分隔线、激活时只高亮文字+下划线。
+   * 页签保留原生 segmented control 观感：底槽 + 凸起的选中段。
    * 只改桌面适配层，packages/ui 保持不动（面板 UI 不受影响）。
    */
   function applyFlatHeader() {
@@ -1413,15 +1413,13 @@
         var style = document.createElement('style')
         style.id = 'cfpilot-desktop-flat'
         style.textContent =
-          'header.top{display:flex;align-items:center;gap:14px;padding:8px 20px}' +
-          'header.top .brand .sub{margin-top:1px}' +
-          'header.top nav.tabs{background:transparent;border:none;border-radius:0;padding:0;margin:0;width:auto;max-width:none;flex:1 1 auto;justify-content:flex-start;gap:0;flex-wrap:nowrap}' +
-          'header.top nav.tabs button{flex:0 0 auto;min-width:0;padding:8px 13px;border-radius:0;position:relative;background:transparent}' +
-          'header.top nav.tabs button+button{border-left:1px solid var(--border)}' +
+          'header.top{display:flex;align-items:center;gap:var(--space-4);padding:var(--space-2) var(--space-5)}' +
+          'header.top .brand .sub{margin-top:0}' +
+          'header.top nav.tabs{background:var(--bg-nav);border:1px solid var(--border);border-radius:var(--radius-md);padding:2px;margin:0;width:auto;max-width:none;flex:0 1 auto;justify-content:flex-start;gap:2px;flex-wrap:nowrap}' +
+          'header.top nav.tabs button{flex:0 0 auto;min-width:0;padding:var(--space-1) var(--space-3);border-radius:var(--radius-sm);position:relative;background:transparent}' +
           'header.top nav.tabs button:hover{background:var(--bg-hover);color:var(--text-main)}' +
-          'header.top nav.tabs button.active{background:transparent;color:var(--accent);font-weight:600;box-shadow:none}' +
-          'header.top nav.tabs button.active::after{content:"";position:absolute;left:10px;right:10px;bottom:0;height:2px;background:var(--accent);border-radius:2px 2px 0 0}' +
-          '@media(max-width:980px){header.top{flex-wrap:wrap;gap:8px 14px}header.top nav.tabs{order:10;flex:1 1 100%;overflow-x:auto;justify-content:flex-start}}' +
+          'header.top nav.tabs button.active{background:var(--bg-elevated);color:var(--text-main);font-weight:600;box-shadow:var(--shadow-sm)}' +
+          '@media(max-width:980px){header.top{flex-wrap:wrap;gap:var(--space-2) var(--space-4)}header.top nav.tabs{order:10;flex:1 1 100%;overflow-x:auto;justify-content:flex-start}}' +
           '@media(max-width:640px){header.top .brand .sub{display:none}}'
         document.head.appendChild(style)
       }
@@ -1466,17 +1464,17 @@
       'body{display:flex;flex-direction:column;height:100%}' +
       'body>.app{flex:1 1 auto;min-height:0;height:auto}' +
       '#cfpilot-titlebar{flex:0 0 auto;height:34px;display:flex;align-items:center;gap:10px;' +
-      'padding-left:12px;background:var(--bg-nav);border-bottom:1px solid var(--border);' +
+      'padding-left:var(--space-3);background:var(--bg-nav);border-bottom:1px solid var(--border);' +
       'user-select:none;-webkit-user-select:none;cursor:default}' +
-      '#cfpilot-titlebar .tb-brand{display:flex;align-items:center;gap:8px;font-size:12.5px;' +
+      '#cfpilot-titlebar .tb-brand{display:flex;align-items:center;gap:var(--space-2);font-size:var(--text-sm);' +
       'font-weight:600;color:var(--text-secondary);letter-spacing:.02em}' +
-      '#cfpilot-titlebar .tb-logo{width:18px;height:18px;border-radius:5px;display:flex;' +
-      'align-items:center;justify-content:center;font-size:9.5px;font-weight:700;color:#fff;' +
-      'background:linear-gradient(135deg,#4f7cff,#8b5cf6)}' +
+      '#cfpilot-titlebar .tb-logo{width:18px;height:18px;border-radius:var(--radius-sm);display:flex;' +
+      'align-items:center;justify-content:center;font-size:var(--text-xs);font-weight:700;color:#fff;' +
+      'background:var(--primary-fill)}' +
       '#cfpilot-titlebar .tb-spacer{flex:1 1 auto}' +
       '#cfpilot-titlebar .tb-actions{display:flex;align-items:center;height:100%}' +
       '#cfpilot-titlebar .tb-actions button{width:44px;height:34px;border:0;background:transparent;' +
-      'color:var(--text-secondary);font-size:13px;line-height:1;cursor:default;' +
+      'color:var(--text-secondary);font-size:var(--text-base);line-height:1;cursor:default;' +
       'display:flex;align-items:center;justify-content:center}' +
       '#cfpilot-titlebar .tb-actions button:hover{background:var(--bg-hover);color:var(--text-main)}' +
       '#cfpilot-titlebar .tb-actions button.tb-close:hover{background:#e81123;color:#fff}'

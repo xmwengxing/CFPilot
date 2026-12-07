@@ -39,7 +39,9 @@ import { canSwitchToBuiltinRelay } from '../protocols/relay-guard'
 import { resolveEndpointIps } from './doh'
 import {
   collectRelayEndpoints,
+  isYouTubeHost,
   orderRelayCandidatesFor,
+  preferredRelayEndpointsFor,
   RELAY_BATCH_SIZE,
   type RelayPoolOptions,
 } from './relay'
@@ -1301,10 +1303,42 @@ export async function dial(options: DialOptions): Promise<DialResult> {
       }
     }
 
+    // YouTube 页面与评论共用会话出口：先逐个试静态锚点，成功后立刻记住，
+    // 避免 remembered / 哈希环把评论请求换到另一个出口而触发 403。
+    // 锚点全部失败才进入常规选路，保留兜底能力。
+    //
+    // 用户自配了 relayPool 时不抢优先级：那是用户明确指定的出口，
+    // 内置锚点只作为没有用户入口时的稳定兜底。
+    //
+    // 锚点独立于动态清单：清单还没刷新时也能从第一次请求起固定出口。
+    const userRelayConfigured = String(options.relayPool?.userEntries ?? '').trim().length > 0
+    const builtinRelayDisabled = options.relayPool?.useBuiltin === false
+    const anchors =
+      userRelayConfigured || builtinRelayDisabled
+        ? []
+        : preferredRelayEndpointsFor(options.hostname)
+    for (const anchor of anchors) {
+      if (isEndpointCooled(endpointKey('relay', anchor.ip, anchor.port), Date.now())) continue
+      try {
+        const res = await attemptOf({
+          source: 'relay',
+          host: anchor.ip,
+          port: anchor.port,
+          label: anchor.label,
+        })()
+        res.isRelay = true
+        rememberRelaySuccess(options.hostname, anchor.ip, anchor.port)
+        return res
+      } catch {
+        /* 锚点失效 → 继续试下一个锚点 */
+      }
+    }
+
     let restRelay = relayRest
     if (restRelay.length === 0 && options.relayPool) {
       restRelay = await collectRelay([], { ...options.relayPool, deadline })
     }
+
     if (restRelay.length === 0) return null
 
     // 「上次成功的入口」优先：哈希选路可能为这个域名选到一个对它无效的入口，
@@ -1413,8 +1447,16 @@ export async function dial(options: DialOptions): Promise<DialResult> {
   // 按模式选路
   // ----------------------------------------------------------------
 
-  // 没有代理：走直连 / 优选 → 反代池 → 降权候选（原有路径）
+  // 没有代理：YouTube 页面与评论先走锚点反代，其余目标仍直连优先。
+  //
+  // 评论请求的 403 是 HTTP 层响应，拨号层看到的是“TCP/TLS 成功”，无法靠
+  // 停流重拨纠正；只有从第一次请求起就固定在同一出口，页面和评论才会被
+  // Google 视为同一会话。锚点失败仍回退直连，避免入口故障时整站打不开。
   if (!hasProxy) {
+    if (isYouTubeHost(options.hostname)) {
+      const viaRelay = await dialRelayFallback()
+      if (viaRelay) return viaRelay
+    }
     try {
       return await dialDirectGroup()
     } catch (err) {

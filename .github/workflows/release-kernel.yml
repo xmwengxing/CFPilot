@@ -72,24 +72,11 @@ jobs:
           mkdir -p kernel-assets
           cp packages/worker-core/dist/control.js   kernel-assets/cfpilot-kernel-control.js
           cp packages/worker-core/dist/dataplane.js kernel-assets/cfpilot-kernel-dataplane.js
-          # 版本清单：seq 用 UTC yyyymmddHHMM（纯数字单调递增），
-          # build 与产物里的 BUILD_VERSION 同源提取（与消费端正则同口径）。
-          node -e '
-            const fs = require("node:fs");
-            const control = fs.readFileSync("kernel-assets/cfpilot-kernel-control.js", "utf8");
-            const m = /["'\'']([0-9a-f]{7,10}-(?:[0-9a-f]{4,16}|[0-9]{12}))["'\'']/.exec(control);
-            const manifest = {
-              seq: Number(new Date().toISOString().slice(0, 16).replace(/[-T:]/g, "")),
-              build: m ? m[1] : "",
-              minToolVersion: process.env.MIN_TOOL_VERSION || "",
-            };
-            fs.writeFileSync("kernel-assets/cfpilot-kernel-VERSION", JSON.stringify(manifest, null, 2) + "\n");
-            console.log("VERSION:", JSON.stringify(manifest));
-            if (!manifest.build) {
-              console.error("::error::无法从 control.js 提取 BUILD_VERSION —— 产物格式变了？");
-              process.exit(1);
-            }
-          '
+          # 版本清单由仓库脚本生成：指纹解析与 CLI / 桌面版共用
+          # scripts/kernel-build-id.mjs，工作流里不再保留第二份正则。
+          node scripts/kernel-manifest.mjs \
+            --write kernel-assets/cfpilot-kernel-VERSION \
+            --control kernel-assets/cfpilot-kernel-control.js
           # 摘要清单：消费端只从官方地址取它，逐字节校验下载产物。
           # 格式：sha256sum 标准输出（<hex>  <文件名>），与包 Release 的内核资产一致。
           ( cd kernel-assets && sha256sum \

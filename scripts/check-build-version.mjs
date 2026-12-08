@@ -18,9 +18,10 @@
 //
 // 正确做法：源码哈希只覆盖**人手写的文件**，排除 `.generated.ts`。
 
-import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { resolve, join } from 'node:path'
+import { CURRENT_FORMAT, extractBuild } from './kernel-build-id.mjs'
 
 const SRC = resolve('packages/worker-core/src')
 
@@ -90,9 +91,48 @@ for (const rel of mustInclude) {
   check(`哈希包含 ${rel}`, hit)
 }
 
+//
+// 指纹解析口径必须与产物格式一致
+//
+// 2026-12-08 事故：指纹从 `<git短hash>-<内容哈希>` 改成 `src<内容哈希>` 后，
+// 内核发布工作流与 CLI / 桌面服务端仍只认旧格式。工作流从 control.js 提取到空串，
+// Release Kernel 直接失败 —— 而本地 verify 完全没拦住，因为三处解析点各写一份正则。
+// 现在格式只在 scripts/kernel-build-id.mjs 定义，下面静态校验所有解析点都认它。
+const EXTRACTORS = [
+  ['scripts/kernel-build-id.mjs', '唯一口径'],
+  ['packages/cli/scripts/sync-asset.mjs', 'CLI 资产同步'],
+  ['packages/cli/src/deploy/kernel-remote.ts', 'CLI 远程内核'],
+  ['packages/desktop/internal/server/build_version.go', '桌面部署清单'],
+  ['packages/desktop/internal/kernel/kernel.go', '桌面内核比对'],
+]
+for (const [file, who] of EXTRACTORS) {
+  const text = readFileSync(file, 'utf8')
+  check(`${who} 认当前指纹格式`, text.includes('src[0-9a-z]{4,16}'), file)
+}
+
+// 发布工作流必须复用仓库脚本，不许再留第二份正则（漏改就是发布失败）
+const wf = readFileSync('.github/workflows/release-kernel.yml', 'utf8')
+check('发布工作流调用 kernel-manifest.mjs', wf.includes('scripts/kernel-manifest.mjs'))
+check('发布工作流无内联旧正则', !/\[0-9a-f\]\{7,10\}/.test(wf), '指纹正则只留一份')
+
+// 真实产物：提取结果必须等于内置锚点（verify 先跑 build，这里产物已就位）
+const distControl = 'packages/worker-core/dist/control.js'
+if (existsSync(distControl)) {
+  const build = extractBuild(readFileSync(distControl, 'utf8'))
+  check('产物指纹可提取', build.length > 0, build || '(空)')
+  check('产物指纹是当前格式', CURRENT_FORMAT.test(build), `期望 src+内容哈希，实际 ${build || '(空)'}`)
+  const anchorPath = 'packages/cli/assets/cfpilot-kernel-VERSION'
+  if (existsSync(anchorPath)) {
+    const anchor = JSON.parse(readFileSync(anchorPath, 'utf8'))
+    check('内置锚点指纹与产物一致', anchor.build === build, `锚点=${anchor.build} 产物=${build}`)
+  }
+} else {
+  console.log(`SKIP  产物指纹校验 —— ${distControl} 不存在（未构建）`)
+}
+
 console.log(
   bad === 0
-    ? '\n全部通过：源码哈希稳定且不含构建中间产物，改了代码版本号才会变。'
-    : `\n${bad} 项失败 —— 版本号可能永不收敛，用户会一直看到「已是最新」。`
+    ? '\n全部通过：源码哈希稳定，内置锚点与产物指纹一致，所有解析点都认当前格式。'
+    : `\n${bad} 项失败 —— 指纹口径不一致会让内核发布失败或反复提示更新。`
 )
 process.exit(bad ? 1 : 0)

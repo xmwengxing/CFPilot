@@ -366,6 +366,7 @@ func TestExtractBuildVersion(t *testing.T) {
 		src  string
 		want string
 	}{
+		{"当前格式 src", `const BUILD_VERSION = "src3002d279";`, "src3002d279"},
 		{"新格式 hash", `const BUILD_VERSION = "a946dfa-1f2e3d4c";`, "a946dfa-1f2e3d4c"},
 		{"新格式 数字后缀", `const BUILD_VERSION = "a946dfa-202610251200";`, "a946dfa-202610251200"},
 		{"旧纯数字格式", `const BUILD_VERSION = "202610251200";`, "202610251200"},

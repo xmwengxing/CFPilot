@@ -91,9 +91,14 @@ const REMOTE_OFF_ENV = 'CFPILOT_KERNEL_REMOTE'
 /**
  * 构建指纹的正则。
  *
- * 产物里的形式：`var BUILD_VERSION = "a946dfa-1f2e3d4c"`。
- * 早期格式是纯数字时间戳（`202610251200`），一并兼容。
+ * 产物里的形式：`var BUILD_VERSION = "src3002d279"` —— 内核内容指纹。
+ * 早期格式是 `<git短hash>-<内容哈希>`，更早是 12 位纯数字时间戳，一并兼容：
+ * 线上可能还跑着旧产物，读不到指纹会被当成「未知」而反复提示更新。
+ *
+ * ⚠️ 与 scripts/kernel-build-id.mjs 同口径，改一处必须同步另一处；
+ * scripts/check-build-version.mjs 会校验所有解析点都认当前格式。
  */
+const BUILD_SRC_RE = /["'](src[0-9a-z]{4,16})["']/
 const BUILD_RE = /["']([0-9a-f]{7,10}-(?:[0-9a-f]{4,16}|[0-9]{12}))["']/
 const BUILD_NUMERIC_RE = /["'](\d{10,14})["']/
 
@@ -619,6 +624,8 @@ export async function loadBuiltinBundle(fileName: string): Promise<string> {
 
 /** 从产物源码里提取构建指纹；读不到返回空串。 */
 export function extractBuildVersion(source: string): string {
+  const src = BUILD_SRC_RE.exec(source)
+  if (src?.[1]) return src[1]
   const matched = BUILD_RE.exec(source)
   if (matched?.[1]) return matched[1]
   const numeric = BUILD_NUMERIC_RE.exec(source)

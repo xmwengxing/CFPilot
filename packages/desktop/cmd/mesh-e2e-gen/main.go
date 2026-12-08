@@ -71,6 +71,7 @@ func main() {
 	relayDomain := flag.String("relay-domain", "", "盲中继域名（留空 = 不用中继，只直连）")
 	relayRoom := flag.String("relay-room", "c0ffee1234abcd", "盲中继房间名（8-64 位小写 hex）")
 	relayOnly := flag.Bool("relay-only", false, "静态对端地址填不可达占位地址，强制走中继+打洞")
+	v4Only := flag.Bool("v4-only", false, "关闭双栈监听并跳过 IPv6 候选（两端都有公网 IPv6 时必须开，否则握手直接走 IPv6，打洞逻辑不会执行）")
 	flag.Parse()
 	if *relayOnly && *relayDomain == "" {
 		panic("-relay-only 需要同时给 -relay-domain")
@@ -99,10 +100,12 @@ func main() {
 			TunnelPrivate: self.TunnelSeed[:],
 			VirtualIP:     vip,
 			Listen:        "0.0.0.0:51820",
-			MTU:           1400,
-			Verbose:       true,
-			RelayDomain:   *relayDomain,
-			RelayRoom:     *relayRoom,
+			// 强制 udp4：Go 在 Listen=0.0.0.0 时默认绑 [::]，IPv6 直连会绕过打洞。
+			DisableListenDual: *v4Only,
+			MTU:               1400,
+			Verbose:           true,
+			RelayDomain:       *relayDomain,
+			RelayRoom:         *relayRoom,
 			Peers: []mesh.PeerConfig{{
 				NodeID:    peer.NodeID,
 				Addr:      peerEP,

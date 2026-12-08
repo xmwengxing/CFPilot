@@ -69,10 +69,25 @@ type peerProbe struct {
 	lastRTTMS  uint32
 	lastNonce  uint64
 	lastPongAt time.Time // 最近一次收到 Pong 的时刻（会话活性/离线判定）
+	// lastPongAddr 是最近一条 Pong 的**数据报真实源地址**。非 nil 即证明
+	// 「该地址到本机的 UDP 双向可达」，是链路从中继升级为直连的实测依据。
+	lastPongAddr *net.UDPAddr
 	// 探针结果（与发送一一对应）：下标=发送序号，值=是否收到应答。
 	// SendProbe append(false)，收到 Pong 时按 nonce 找到位置改 true。
 	probeNonces  []uint64
 	probeResults []bool
+}
+
+// PongSource 返回该 peer 最近一条 Pong 的真实来源地址（无则 nil）。
+//
+// 只作「可达性证据」使用：调用方仍需自行排除中继回显与隧道内地址。
+func (t *ProbeTracker) PongSource(id NodeID) *net.UDPAddr {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if p := t.peers[id]; p != nil {
+		return p.lastPongAddr
+	}
+	return nil
 }
 
 func NewProbeTracker(hub *UdpHub, selfID NodeID) *ProbeTracker {
@@ -121,7 +136,16 @@ func (t *ProbeTracker) SendProbe(ctx context.Context, id NodeID) (uint64, error)
 		t.mu.Unlock()
 		return 0, fmt.Errorf("mesh probe: peer %x 无 UDP 地址", id[:4])
 	}
+	// nonce 必须**单调唯一**：两个发送源（探针循环与降级控制器）可能在同一纳秒
+	// 对同一 peer 各发一次，用 UnixNano 会产出相同 nonce —— 第二个 Pong 会在窗口里
+	// 匹配到「已应答」的那条，被当成迟到应答丢弃（stale），表现成精确的 50% 丢包。
+	// nonce 必须**单调唯一**：两个发送源（探针循环与降级控制器）可能在同一纳秒
+	// 对同一 peer 各发一次，用 UnixNano 会产出相同 nonce —— 第二个 Pong 会在窗口里
+	// 匹配到「已应答」的那条，被当成迟到应答丢弃（stale），表现成精确的 50% 丢包。
 	nonce := uint64(time.Now().UnixNano())
+	if nonce <= p.lastNonce {
+		nonce = p.lastNonce + 1
+	}
 	p.lastNonce = nonce
 	p.sentTotal++
 	// 记一个待应答探针（窗口封顶 lossWindowTicks）
@@ -155,7 +179,17 @@ func (t *ProbeTracker) SendProbe(ctx context.Context, id NodeID) (uint64, error)
 
 // OnProbeFrame 处理收到的 UdpProbe 帧（Ping→回 Pong / Pong→计 RTT）。
 // 返回 (是否消费, error)。
+//
+// remote 是数据报的真实源地址（可为 nil，用于不关心来源的内部调用）。
 func (t *ProbeTracker) OnProbeFrame(ctx context.Context, frameBytes []byte) (bool, error) {
+	return t.onProbeFrameFrom(ctx, nil, frameBytes)
+}
+
+// onProbeFrameFrom 与 OnProbeFrame 相同，额外带数据报真实源地址。
+//
+// Pong 携带的源地址是「对端到本机 UDP 可达」的实测证据。只在这里记录，
+// 是否据此升级链路由调用方决定（探针跟踪器不持有链路表）。
+func (t *ProbeTracker) onProbeFrameFrom(ctx context.Context, remote *net.UDPAddr, frameBytes []byte) (bool, error) {
 	f, err := Decode(frameBytes)
 	if err != nil || f.Type != MsgUdpProbe {
 		return false, err
@@ -189,6 +223,10 @@ func (t *ProbeTracker) OnProbeFrame(ctx context.Context, frameBytes []byte) (boo
 			p.probeResults[i] = true
 			p.pongTotal++
 			p.lastPongAt = time.Now()
+			// 记下这条 Pong 的真实来源：调用方据此判断能否升级直连。
+			if remote != nil {
+				p.lastPongAddr = canonicalAddr(remote)
+			}
 			// RTT 只在发送侧算：单调当前 - 对端原样回显的单调值。
 			// 用有符号判断，避免校时/时钟重置后下溢成巨大值。
 			if now := MonotonicMS(); now >= msg.TimestampMS {
@@ -217,12 +255,20 @@ func (t *ProbeTracker) OnProbeFrame(ctx context.Context, frameBytes []byte) (boo
 		return true, err
 	}
 	if t.hub != nil {
-		// 原路回显：用对端源地址（需从 demux 拿到；此处简化为经 hub 已知 peer）
-		t.mu.Lock()
-		p := t.peers[f.Src]
-		t.mu.Unlock()
-		if p != nil && p.addr != nil {
-			_ = t.hub.SendProbeTo(ctx, p.addr, reply)
+		// 原路回显：优先用**这次 Ping 的真实源地址**回 Pong。
+		// 用静态 p.addr 回会把应答发到配置里的地址，而不是对端实际发包的地址：
+		// 对端从中继腿或另一张网卡发来的 Ping，Pong 就回到别处去了，
+		// 对端按 nonce 收不到应答 → 精确的 50% 丢包（两端互相探测时尤其明显）。
+		dst := remote
+		if dst == nil {
+			t.mu.Lock()
+			if p := t.peers[f.Src]; p != nil {
+				dst = p.addr
+			}
+			t.mu.Unlock()
+		}
+		if dst != nil {
+			_ = t.hub.SendProbeTo(ctx, dst, reply)
 		}
 	}
 	return true, nil

@@ -99,7 +99,7 @@ type UdpHub struct {
 	// 新对端发现回调（NodeId + 地址），供上层 Router::add_link
 	onIncoming func(NodeID, *net.UDPAddr)
 	// UdpProbe 帧回调（0x08 不进普通队列，直接交探针跟踪器 —— 对齐 observe_probes）
-	onProbe func([]byte)
+	onProbe func(*net.UDPAddr, []byte)
 	// 非 32B 帧的原始报文回调（STUN 响应用）。
 	// STUN 与打洞必须复用**同一个 socket**，否则 NAT 映射不同、打洞端口对不上。
 	onRaw func([]byte)
@@ -362,7 +362,11 @@ func (h *UdpHub) demuxLoop() {
 }
 
 // SetProbeHandler 设置 UdpProbe 帧回调（0x08 直接交探针跟踪器，不进普通队列）。
-func (h *UdpHub) SetProbeHandler(fn func([]byte)) {
+//
+// 回调必须带上**数据报的真实源地址**：Pong 从对端真实地址回来，就是「该地址
+// 到本机 UDP 双向可达」的唯一直接证据，链路据此可以从中继升级为直连。
+// 早前签名只有帧字节，源地址在这一层被丢弃，探针只能算 RTT 无法升级链路。
+func (h *UdpHub) SetProbeHandler(fn func(remote *net.UDPAddr, frame []byte)) {
 	h.mu.Lock()
 	h.onProbe = fn
 	h.mu.Unlock()
@@ -433,7 +437,7 @@ func (h *UdpHub) dispatch(remote *net.UDPAddr, frame []byte) rxClass {
 		fn := h.onProbe
 		h.mu.RUnlock()
 		if fn != nil {
-			fn(frame)
+			fn(remote, frame)
 			return rxClassProbe
 		}
 	}

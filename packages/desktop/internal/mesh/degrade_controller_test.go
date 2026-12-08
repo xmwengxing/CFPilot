@@ -165,7 +165,7 @@ func TestUdpHubProbeBypass(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer hub.Close()
-	hub.SetProbeHandler(func(f []byte) { got <- f })
+	hub.SetProbeHandler(func(_ *net.UDPAddr, f []byte) { got <- f })
 
 	conn, _ := net.DialUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)}, hub.LocalAddr())
 	defer conn.Close()

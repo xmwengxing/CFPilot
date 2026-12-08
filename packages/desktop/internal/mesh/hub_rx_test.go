@@ -37,7 +37,7 @@ func TestHubRxClassifiesEveryDatagram(t *testing.T) {
 	h.AddRelayAddr(relay)
 
 	var probed, controlled int
-	h.onProbe = func([]byte) { probed++ }
+	h.onProbe = func(*net.UDPAddr, []byte) { probed++ }
 	h.onControl = func(*net.UDPAddr, []byte) { controlled++ }
 	var rawSeen int
 	h.onRaw = func([]byte) { rawSeen++ }

@@ -962,6 +962,50 @@ func isDirectPunchSource(hub *UdpHub, remote *net.UDPAddr) bool {
 	return hub != nil && remote != nil && !hub.isRelayAddr(remote)
 }
 
+// upgradeFromProbe 用「探针 Pong 的真实来源地址」作为直连证据升级链路。
+//
+// 与 PunchProbe 路径的区别：打洞要先把候选交换出去、再靠端口预测命中，
+// 对双层 NAT / 对称 NAT 经常打不通；而探针是**周期性单向发包**，只要对端能回
+// Pong，就说明这个源地址到本机双向可达 —— 这在已知道路地址（同一 LAN、
+// EasyTier、公网直连）时立刻可用，不该被困在打洞失败里白白多走一趟中继。
+//
+// 判据与 PunchProbe 路径保持一致（见 punch_runtime.go OnFrame 的 MsgHolePunch 分支）：
+//   - 源地址必须是真实对端，不是中继回显；
+//   - 不能是虚拟组网地址（会被 TUN 送回自己的隧道口，制造假直连）。
+//
+// 只记 Pong 不发新包：重复调用安全，直连已生效时由 upgradeToDirect 自行短路。
+func (m *meshLifecycle) upgradeFromProbe(peer NodeID, remote *net.UDPAddr) {
+	if remote == nil || m.probes == nil || m.hub == nil {
+		return
+	}
+	if !isDirectPunchSource(m.hub, remote) || m.isVirtualMeshIP(remote.IP) {
+		return
+	}
+	m.mu.Lock()
+	cur := m.links[peer]
+	alreadyDirect := cur != nil && !cur.IsRelayed()
+	m.mu.Unlock()
+	if alreadyDirect {
+		return
+	}
+	m.upgradeToDirect(peer, remote)
+	// ⚠️ 换链路之后必须重启该 peer 的接收循环（与中继切换同一约束，见
+	// lifecycle_mesh.go 的 WSS 分支）：旧循环绑在原来的链路上，新链路上的
+	// 握手帧 / 数据帧没人读，症状是 via 显示直连但 handshakeOK 一直是 0。
+	m.mu.Lock()
+	recvCtx := m.runCtx
+	m.mu.Unlock()
+	if recvCtx != nil {
+		m.syncRecvLoops(recvCtx)
+	}
+	// 换链路会让进行中的握手作废，需要在新链路上重发 Init。
+	if _, ok := m.fsm.Session(peer); !ok {
+		if pub := m.peerStaticKey(peer); len(pub) == 32 {
+			_ = m.fsm.StartOutbound(peer, pub)
+		}
+	}
+}
+
 // beginProbe 向对端候选喷洒 PunchProbe（窗口 3s、间隔 100ms）。
 //
 // 本端判为对称映射并收到公网反射候选时，沿用固定范围的端口探测。

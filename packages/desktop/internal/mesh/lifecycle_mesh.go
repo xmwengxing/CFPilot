@@ -534,9 +534,14 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 		m.natMu.Unlock()
 		// 第二轮 IPv6：只为了拿反射地址（无 NAT 即本机全球地址），
 		// 它是「免端口映射直连」的直接依据。失败不降级也不报错。
-		nat6 := DiscoverNatFamily(runCtx, m.hub, m.cfg.StunServers, timeout, 6)
-		if v6 := v6Reflexive(nat6); v6 != "" {
-			nat4.Reflexive6 = v6
+		//
+		// 关掉双栈监听时**必须**跳过这一轮：Reflexive6 会成为打洞的 IPv6 候选，
+		// 而 IPv6 没有 NAT，候选直接可达 —— 链路会走 IPv6 直连，打洞逻辑一行都不执行。
+		if !m.cfg.DisableListenDual {
+			nat6 := DiscoverNatFamily(runCtx, m.hub, m.cfg.StunServers, timeout, 6)
+			if v6 := v6Reflexive(nat6); v6 != "" {
+				nat4.Reflexive6 = v6
+			}
 		}
 		m.natMu.Lock()
 		m.nat = nat4
@@ -550,14 +555,23 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 	// UdpProbe (0x08) 由 UdpHub.demux 直接交探针跟踪器（对齐 observe_probes），
 	// 不进普通 peer 队列 —— 降级后 active=WSS 时 UDP 探针仍能被接收。
 	// **始终注册**：普通模式也要靠它算 RTT / 打洞保活。
-	m.hub.SetProbeHandler(func(frame []byte) {
+	m.hub.SetProbeHandler(func(remote *net.UDPAddr, frame []byte) {
 		if m.probes == nil {
 			return
 		}
-		if parsed, derr := Decode(frame); derr == nil {
+		parsed, derr := Decode(frame)
+		if derr == nil {
 			m.learnWireVersion(parsed.Src, parsed.Version)
 		}
-		_, _ = m.probes.OnProbeFrame(runCtx, frame)
+		_, _ = m.probes.onProbeFrameFrom(runCtx, remote, frame)
+		if derr != nil {
+			return
+		}
+		// Pong 从对端真实地址回来 ⇒ 该地址 UDP 双向可达，直接升级为中继替代腿。
+		// 打洞打不通时这是唯一能让链路脱离中继的证据（见 upgradeFromProbe）。
+		if src := m.probes.PongSource(parsed.Src); src != nil {
+			m.upgradeFromProbe(parsed.Src, src)
+		}
 	})
 
 	// 控制帧（HolePunch / RelayMgmt）的独立入站观察通道：在 demux 分流前按真实源地址处理，
@@ -1230,9 +1244,13 @@ func (m *meshLifecycle) recvFromPeer(loopCtx context.Context, id NodeID, link Pe
 			continue
 		}
 		if parsed.Type == MsgUdpProbe {
-			if m.probes != nil {
-				_, _ = m.probes.OnProbeFrame(loopCtx, frame)
+			if m.probes == nil {
+				continue
 			}
+			// 这条路径的帧来自已建立的链路（读循环），源地址由 link 提供：
+			// WSS / 中继腿的 PeerAddr 不是对端真实地址，因此这里**不做**直连升级，
+			// 只交给直连来源的 demux 回调（见 SetProbeHandler 注册处）。
+			_, _ = m.probes.OnProbeFrame(loopCtx, frame)
 			continue
 		}
 		var sess *Session

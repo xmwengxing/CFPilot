@@ -132,7 +132,7 @@ func main() {
 		// +mesh 变体专用：从 JSON 配置启动组网（最小集真机测试入口）
 		meshConfig = flag.String("mesh-config", "", "+mesh 变体：从 JSON 配置启动组网节点")
 		// +mesh Windows 安装包调用：提权下载 wintun.dll 到指定目录（双重 SHA256 校验）
-		fetchWintun = flag.String("fetch-wintun", "", "+mesh 变体：下载 wintun.dll 到指定目录（安装/提权时用）")
+		fetchWintun = flag.String("fetch-wintun", "", "+mesh 变体：手动补装 wintun.dll 到指定目录（安装包已自带，仅修复时用）")
 	)
 	flag.Parse()
 

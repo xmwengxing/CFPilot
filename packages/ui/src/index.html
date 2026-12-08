@@ -376,6 +376,18 @@
       color: var(--text-secondary);
     }
 
+    /* 发行说明可能很长：限高 + 内部滚动。
+     *
+     * 不做限高时整段正文把卡片撑到很高，下面的按钮被推出视口，
+     * 看起来就像「说明显示不完整」。 */
+    #updateNotes {
+      max-height: 340px;
+      overflow-y: auto;
+      overflow-x: hidden;
+      padding-right: 6px;
+      overscroll-behavior: contain;
+    }
+
     /* 矮窗口时把标题条压小一点，避免占掉内容 */
     @media (max-height: 600px) {
       .log-head { padding: 4px 16px; min-height: 26px; }

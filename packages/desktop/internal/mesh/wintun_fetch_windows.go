@@ -15,12 +15,13 @@ import (
 	"time"
 )
 
-// wintun 引导下载（ADR-0002：不捆绑，官方下载 + 双重 SHA256 校验）。
+// wintun 手动补装路径（官方下载 + 双重 SHA256 校验）。
 // 对齐 MobiHop crates/mobihop-dataplane/src/wintun.rs:81-181。
 //
-// 安装包/提权脚本调用 FetchWintun(dir)：下载官方 zip → 校验 zip SHA256 →
-// 解压 bin/amd64/wintun.dll → 校验 DLL SHA256 → 写入目标目录。
-// 任一步校验失败立即中止（fail-closed）。
+// Windows 安装包已随包分发并校验 wintun.dll，安装过程不再联网；
+// 这里只服务 `--fetch-wintun` 的手动补装 / 修复场景：
+// 下载官方 zip → 校验 zip SHA256 → 解压 bin/amd64/wintun.dll →
+// 校验 DLL SHA256 → 写入目标目录。任一步失败立即中止（fail-closed）。
 
 const wintunZipSHA = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51"
 

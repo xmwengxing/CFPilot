@@ -36,6 +36,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Repo 是 GitHub 仓库。
@@ -129,6 +130,27 @@ func CompareVersion(a, b [3]int) int {
 	return 0
 }
 
+// maxNotesBytes 是随状态推送的发行说明体积上限。
+//
+// 发行说明是 GitHub Release 正文，长度不受控。这里只防超长正文把
+// SSE 帧与界面撑爆；正常一篇「新增 / 修复 / 优化」远低于该值。
+const maxNotesBytes = 20000
+
+// clampNotes 按字节上限截断发行说明，并回退到 UTF-8 字符边界。
+//
+// 正文几乎都是中文，按字节硬切会把最后一个字截成半个，
+// 界面上显示成一串替换字符。
+func clampNotes(s string) string {
+	if len(s) <= maxNotesBytes {
+		return s
+	}
+	cut := maxNotesBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 // Check 检查是否有新版本。
 //
 // 只看非 draft、非 prerelease 的发行版。
@@ -148,11 +170,7 @@ func Check(ctx context.Context, current string) *CheckResult {
 	latest := releases[0]
 	res.Latest = latest.Version
 	res.DownloadURL = latest.URL
-	if len(latest.Notes) > 2000 {
-		res.Notes = latest.Notes[:2000]
-	} else {
-		res.Notes = latest.Notes
-	}
+	res.Notes = clampNotes(latest.Notes)
 	res.HasUpdate = CompareVersion(ParseVersion(latest.Tag), ParseVersion(current)) > 0
 	// 预发布标识（beta/rc 等）：让稳定用户也能收到提示，但界面必须标注「测试版」。
 	// 注意 ParseVersion 故意丢弃后缀 —— 这是为了让 0.50.0 用户能收到 1.0.0-beta.1

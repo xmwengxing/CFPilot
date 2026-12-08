@@ -1,7 +1,8 @@
 ; CFPilot +mesh Windows 安装器（NSIS MUI2 现代向导界面）。
 ; 由 scripts/build-installers.mjs 填入版本号后调用 makensis 编译。
-; 关键：安装时**提权**调用 cfpilot 的 --fetch-wintun 下载 wintun.dll
-;（ADR-0002：DLL 不捆绑，官方下载 + 双重 SHA256 校验）。
+;
+; wintun.dll 随安装包分发：构建期从官方 ZIP 取件并按钉值校验，
+; 安装时先校验包内副本，再停旧进程；落盘后二次校验。安装过程不联网。
 
 Unicode true
 RequestExecutionLevel admin
@@ -10,30 +11,71 @@ RequestExecutionLevel admin
 ; Ubuntu apt 的 nsis 包路径与 Windows 不同，内置后 CI/本机行为一致）。
 !addincludedir "${__FILEDIR__}/nsis-lang"
 !include "MUI2.nsh"
+!include "LogicLib.nsh"
 
 !define APP_NAME "CFPilot Mesh"
 !define APP_VERSION "APP_VERSION_PLACEHOLDER"
 !define EXE_NAME "EXE_NAME_PLACEHOLDER"
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\CFPilotMesh"
 !define MESHD_NAME "MESHD_NAME_PLACEHOLDER"
+!define SERVICE_NAME "CFPilotMesh"
+!define WINTUN_DLL_SHA256 "WINTUN_DLL_SHA256_PLACEHOLDER"
+!define WINTUN_LICENSE_NAME "WINTUN-LICENSE.txt"
 
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "SETUP_OUT_PLACEHOLDER"
-; 默认安装路径（用户可在目录选择页改成任意路径）
+; 默认安装路径（仅首次安装会显示目录选择页）
 InstallDir "$LOCALAPPDATA\CFPilot-Mesh"
 InstallDirRegKey HKCU "${UNINST_KEY}" "InstallDir"
 ShowInstDetails show
 
+Var PrevInstallDir
+Var IsUpgrade
+
+; ---------- 升级判定 ----------
+;
+; 覆盖安装必须落到旧版所在目录：装到别处会留下两套程序，
+; 而旧服务仍指向旧路径，注册新服务时会失败。
+; 能找到旧安装就直接复用路径并跳过目录选择页。
+Function .onInit
+  StrCpy $IsUpgrade "0"
+  StrCpy $PrevInstallDir ""
+
+  ReadRegStr $0 HKCU "${UNINST_KEY}" "InstallDir"
+  ${If} $0 != ""
+  ${AndIf} ${FileExists} "$0\${MESHD_NAME}"
+    StrCpy $PrevInstallDir "$0"
+  ${EndIf}
+
+  ; 注册表缺失时的兜底：默认路径下有已安装的守护进程即视为升级。
+  ${If} $PrevInstallDir == ""
+  ${AndIf} ${FileExists} "$LOCALAPPDATA\CFPilot-Mesh\${MESHD_NAME}"
+    StrCpy $PrevInstallDir "$LOCALAPPDATA\CFPilot-Mesh"
+  ${EndIf}
+
+  ${If} $PrevInstallDir != ""
+    StrCpy $INSTDIR "$PrevInstallDir"
+    StrCpy $IsUpgrade "1"
+  ${EndIf}
+FunctionEnd
+
+; 已找到旧安装时跳过目录选择页（页面的 PRE 回调里 Abort 即跳过该页）。
+Function SkipDirectoryPage
+  ${If} $IsUpgrade == "1"
+    Abort
+  ${EndIf}
+FunctionEnd
+
 ; ---------- MUI 界面设置 ----------
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "欢迎安装 ${APP_NAME} ${APP_VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "本安装程序将安装 CFPilot 异地组网节点。$\r$\n$\r$\n安装过程中会联网下载并校验 wintun.dll（官方源 + SHA256），请确保网络可用。$\r$\n$\r$\n点击「下一步」继续。"
-!define MUI_DIRECTORYPAGE_TEXT_TOP "选择安装目录。默认在 %LOCALAPPDATA%\CFPilot-Mesh，可点击「浏览」自定义路径。"
+!define MUI_WELCOMEPAGE_TEXT "本安装程序将安装 CFPilot 异地组网节点。$\r$\n$\r$\n安装过程不需要联网。"
 !define MUI_FINISHPAGE_TITLE "安装完成"
 !define MUI_FINISHPAGE_TEXT "${APP_NAME} 已安装。$\r$\n$\r$\n请从开始菜单或桌面快捷方式启动，并用 CFPilot 面板「组网」页生成的配置运行节点。"
 
-; 安装向导页面：欢迎 → 目录选择（自定义路径）→ 安装 → 完成
+; 安装向导页面：欢迎 → 目录选择（仅首次安装）→ 安装 → 完成
 !insertmacro MUI_PAGE_WELCOME
+!define MUI_PAGE_CUSTOMFUNCTION_PRE SkipDirectoryPage
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -46,22 +88,39 @@ ShowInstDetails show
 !insertmacro MUI_LANGUAGE "SimpChinese"
 
 Section "主程序" Main
+  ; ---- 1. 先校验包内 wintun.dll ----
+  ;
+  ; 校验必须发生在停进程与覆盖文件之前：失败时用户现有的
+  ; 程序、服务与配置保持原样。
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File /oname=wintun-check.dll "WINTUN_DLL_PLACEHOLDER"
+  nsExec::ExecToStack /TIMEOUT=20000 `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "if ((Get-FileHash -LiteralPath '$PLUGINSDIR\wintun-check.dll' -Algorithm SHA256).Hash -ine '${WINTUN_DLL_SHA256}') { exit 1 }"`
+  Pop $0
+  Pop $1
+  ${If} $0 != "0"
+    MessageBox MB_ICONSTOP|MB_OK "安装包内的 wintun.dll 校验失败，安装已中止。$\r$\n$\r$\n原有程序未被改动，请重新下载安装包。"
+    Abort
+  ${EndIf}
+
   SetOutPath "$INSTDIR"
 
-  ; ⚠️ 升级前必须先停服务 + 结束主程序：
-  ; 服务进程锁着 cfpilot-meshd.exe，覆盖会失败或「写进去了但仍在跑旧镜像」。
-  ; 这是 2026-11-19 实测到的升级缺陷（用户装了新包，报的还是旧版本错误）。
+  ; ---- 2. 停旧服务与进程 ----
+  ;
+  ; ⚠️ 服务进程锁着 cfpilot-meshd.exe，覆盖会失败或「写进去了但仍在跑旧镜像」。
   DetailPrint "正在停止旧版组网服务…"
-  ExecWait 'net stop CFPilotMesh'
+  ExecWait 'net stop ${SERVICE_NAME}'
   ExecWait 'taskkill /F /IM "${EXE_NAME}" /T'
-  ; 普通版 / 旧版本号的程序与 Mesh 版共用端口，若仍在托盘运行，新 exe 只会唤醒旧窗口。
-  ; 因此安装时统一结束所有 CFPilot 进程（不含系统服务，服务由 net stop 单独处理）。
+  ; 普通版 / 旧版本号的程序与本版共用端口，若仍在托盘运行，新 exe 只会唤醒旧窗口。
   ExecWait 'taskkill /F /IM "cfpilot.exe" /T'
   ExecWait 'taskkill /F /IM "cfpilot-0.50.0-windows-amd64.exe" /T'
   Sleep 800
 
+  ; ---- 3. 落盘 ----
   File "EXE_SOURCE_PLACEHOLDER"
   File "MESHD_SOURCE_PLACEHOLDER"
+  File /oname=wintun.dll "WINTUN_DLL_PLACEHOLDER"
+  File /oname=${WINTUN_LICENSE_NAME} "WINTUN_LICENSE_PLACEHOLDER"
 
   ; 官方 WebView2Loader.dll（微软签名）。
   ;
@@ -70,21 +129,19 @@ Section "主程序" Main
   ; 该库会优先 LoadLibrary 磁盘文件，所以放到安装目录即可避开内存加载。
   File "WEBVIEW2LOADER_SOURCE_PLACEHOLDER"
 
-  ; 先准备 wintun.dll，服务启动时可能立即恢复上次的组网。
-  DetailPrint "正在下载并校验 wintun.dll（官方源 + SHA256）…"
-  ClearErrors
-  ExecWait '"$INSTDIR\${EXE_NAME}" --fetch-wintun "$INSTDIR"' $0
-  IfErrors dllfail
-  IntCmp $0 0 dllok
-  dllfail:
-    MessageBox MB_ICONSTOP "wintun.dll 下载/校验失败，安装中止。请检查网络后重试。"
+  ; ---- 4. 落盘后二次校验 ----
+  nsExec::ExecToStack /TIMEOUT=20000 `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "if ((Get-FileHash -LiteralPath '$INSTDIR\wintun.dll' -Algorithm SHA256).Hash -ine '${WINTUN_DLL_SHA256}') { exit 1 }"`
+  Pop $0
+  Pop $1
+  ${If} $0 != "0"
+    MessageBox MB_ICONSTOP|MB_OK "wintun.dll 写入后校验失败。请检查安装目录权限与磁盘空间后重试。"
     Abort
-  dllok:
+  ${EndIf}
 
   ; 注册提权守护进程为 Windows 服务（LocalSystem 权限，面板/托盘通过本地 API 控制）
   ; --install 会先删除旧服务再按当前路径重建，保证升级后跑的是新二进制。
   ExecWait '"$INSTDIR\${MESHD_NAME}" --install'
-  ExecWait 'net start CFPilotMesh'
+  ExecWait 'net start ${SERVICE_NAME}'
 
   ; 开始菜单 + 桌面快捷方式（用用户选的 $INSTDIR，支持自定义路径）
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
@@ -100,8 +157,6 @@ SectionEnd
 
 Section "Uninstall"
   ; 进程占用防护：主程序运行时 Windows 会锁定 exe 与目录，导致卸载残留。
-  ; 始终询问是否强制结束进程——taskkill 对「未运行」的进程无副作用（静默返回），
-  ; 所以不必精确检测。选「否」则跳过强杀（若真在运行，删除会失败，用户已知晓）。
   MessageBox MB_YESNO|MB_ICONQUESTION \
     "卸载前是否强制结束可能正在运行的 ${APP_NAME} 进程？$\r$\n$\r$\n选「是」：结束后再卸载（推荐，避免文件残留）。$\r$\n选「否」：如果该程序正在运行，请退出后再卸载。" \
     IDNO skip_kill
@@ -109,7 +164,7 @@ Section "Uninstall"
   Sleep 800
   skip_kill:
   ; 停止并卸载提权守护服务
-  ExecWait 'net stop CFPilotMesh'
+  ExecWait 'net stop ${SERVICE_NAME}'
   ExecWait '"$INSTDIR\${MESHD_NAME}" --uninstall'
   ; 删除 CFPilot 虚拟网卡入站放行规则（规则由提权服务在启动时幂等创建）
   nsExec::ExecToStack /TIMEOUT=10000 `"$SYSDIR\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -Command "Remove-NetFirewallRule -DisplayName 'CFPilot Mesh Interface Inbound' -ErrorAction SilentlyContinue"`
@@ -118,6 +173,7 @@ Section "Uninstall"
   Delete "$INSTDIR\${EXE_NAME}"
   Delete "$INSTDIR\${MESHD_NAME}"
   Delete "$INSTDIR\wintun.dll"
+  Delete "$INSTDIR\${WINTUN_LICENSE_NAME}"
   Delete "$INSTDIR\WebView2Loader.dll"
   Delete "$INSTDIR\uninstall.exe"
   RMDir "$INSTDIR"

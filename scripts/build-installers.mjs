@@ -7,9 +7,11 @@
 //
 // Windows 需要 NSIS，Linux 需要 dpkg-deb；缺少对应工具时构建失败。
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { inflateRawSync } from 'node:zlib'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, '..')
@@ -99,6 +101,101 @@ function ensureMeshd(name, goarch = 'amd64') {
     { cwd: join(repoRoot, 'packages', 'desktop'), stdio: 'inherit', env })
 }
 
+/* ------------------------------------------------------------------ */
+/* Wintun：随安装包分发官方预编译 DLL                                  */
+/* ------------------------------------------------------------------ */
+
+// 只把钉值（版本 / 条目名 / 哈希）纳入 Git；DLL 与 ZIP 不入库。
+// 取件优先级：dist 下的等字节缓存 → 官方 ZIP，逐级 SHA256 校验后打进安装包。
+// 安装器因此不再需要联网下载。
+const wintunPin = JSON.parse(readFileSync(join(here, 'wintun-amd64.json'), 'utf8'))
+const wintunCacheDir = join(dist, '.wintun-cache', `${wintunPin.version}-${wintunPin.architecture}`)
+const wintunLicenseName = 'WINTUN-LICENSE.txt'
+
+function sha256Hex(buf) {
+  return createHash('sha256').update(buf).digest('hex')
+}
+
+/** 读文件并按钉值校验：缺失返回 false，哈希不符立即失败。 */
+function readPinned(path, wantHex, label) {
+  if (!existsSync(path)) return false
+  const got = sha256Hex(readFileSync(path))
+  if (got !== wantHex) {
+    throw new Error(`[installers] ${label} 哈希与钉值不符（期望 ${wantHex}，实际 ${got}）：${path}`)
+  }
+  return true
+}
+
+/**
+ * 从 ZIP 中取出指定条目。
+ *
+ * 只支持官方包用到的 stored / deflate 两种方式；结果随后还会与钉住的
+ * SHA256 比对，读错会直接构建失败。
+ */
+function unzipEntry(zip, entryName) {
+  let eocd = -1
+  for (let i = zip.length - 22; i >= 0; i--) {
+    if (zip.readUInt32LE(i) === 0x06054b50) { eocd = i; break }
+  }
+  if (eocd < 0) throw new Error('[installers] 无法解析 wintun ZIP（找不到中央目录）')
+  const count = zip.readUInt16LE(eocd + 10)
+  let p = zip.readUInt32LE(eocd + 16)
+  for (let i = 0; i < count; i++) {
+    if (zip.readUInt32LE(p) !== 0x02014b50) throw new Error('[installers] wintun ZIP 中央目录损坏')
+    const method = zip.readUInt16LE(p + 10)
+    const compSize = zip.readUInt32LE(p + 20)
+    const nameLen = zip.readUInt16LE(p + 28)
+    const extraLen = zip.readUInt16LE(p + 30)
+    const commentLen = zip.readUInt16LE(p + 32)
+    const localOffset = zip.readUInt32LE(p + 42)
+    const name = zip.toString('utf8', p + 46, p + 46 + nameLen)
+    p += 46 + nameLen + extraLen + commentLen
+    if (!name.endsWith(entryName)) continue
+    const dataStart = localOffset + 30 + zip.readUInt16LE(localOffset + 26) + zip.readUInt16LE(localOffset + 28)
+    const data = zip.subarray(dataStart, dataStart + compSize)
+    if (method === 0) return data
+    if (method === 8) return inflateRawSync(data)
+    throw new Error(`[installers] wintun ZIP 条目使用了不支持的压缩方式 ${method}`)
+  }
+  throw new Error(`[installers] wintun ZIP 中找不到 ${entryName}`)
+}
+
+/** 准备 wintun.dll 与官方许可证文件，返回可放进安装包的路径。 */
+async function ensureWintun() {
+  const dllPath = join(wintunCacheDir, 'wintun.dll')
+  const licensePath = join(wintunCacheDir, wintunLicenseName)
+  if (
+    readPinned(dllPath, wintunPin.dllSha256, 'wintun.dll') &&
+    readPinned(licensePath, wintunPin.licenseSha256, 'wintun 许可证')
+  ) {
+    console.log('[installers] 复用已校验的 wintun 缓存')
+    return { dllPath, licensePath }
+  }
+
+  console.log(`[installers] 获取官方 wintun ${wintunPin.version}（${wintunPin.architecture}）…`)
+  const res = await fetch(wintunPin.archiveUrl)
+  if (!res.ok) throw new Error(`[installers] 下载 wintun ZIP 失败：HTTP ${res.status}`)
+  const zip = Buffer.from(await res.arrayBuffer())
+  const zipGot = sha256Hex(zip)
+  if (zipGot !== wintunPin.archiveSha256) {
+    throw new Error(`[installers] wintun ZIP 哈希与钉值不符（期望 ${wintunPin.archiveSha256}，实际 ${zipGot}）`)
+  }
+  const dll = unzipEntry(zip, wintunPin.dllEntry)
+  const dllGot = sha256Hex(dll)
+  if (dllGot !== wintunPin.dllSha256) {
+    throw new Error(`[installers] wintun.dll 哈希与钉值不符（期望 ${wintunPin.dllSha256}，实际 ${dllGot}）`)
+  }
+  const license = unzipEntry(zip, wintunPin.licenseEntry)
+  const licenseGot = sha256Hex(license)
+  if (licenseGot !== wintunPin.licenseSha256) {
+    throw new Error(`[installers] wintun 许可证哈希与钉值不符（期望 ${wintunPin.licenseSha256}，实际 ${licenseGot}）`)
+  }
+  mkdirSync(wintunCacheDir, { recursive: true })
+  writeFileSync(dllPath, dll)
+  writeFileSync(licensePath, license)
+  console.log(`[installers] wintun.dll ${dll.length} 字节，校验通过`)
+  return { dllPath, licensePath }
+}
 // ---------- Windows 安装包（NSIS 安装器 exe，双击即装）----------
 const winExeName = `cfpilot-${version}+mesh-windows-amd64.exe`
 const winExe = join(meshBuildDir, winExeName)
@@ -138,6 +235,11 @@ if (requestedTargets.includes('windows') && existsSync(winExe) && makensis) {
     }
     copyFileSync(loaderSrc, join(stage, 'WebView2Loader.dll'))
 
+    // wintun.dll 与官方许可证：构建期取件校验，安装期不再联网下载。
+    const wintun = await ensureWintun()
+    copyFileSync(wintun.dllPath, join(stage, 'wintun.dll'))
+    copyFileSync(wintun.licensePath, join(stage, wintunLicenseName))
+
     const tpl = readFileSync(join(here, 'install-mesh.nsi.template'), 'utf8')
     const setupName = `cfpilot-${version}+mesh-windows-amd64-setup.exe`
     const setupOut = join(dist, setupName)
@@ -147,6 +249,10 @@ if (requestedTargets.includes('windows') && existsSync(winExe) && makensis) {
       .replace('EXE_SOURCE_PLACEHOLDER', join(stage, winExeName))
       .replace('MESHD_SOURCE_PLACEHOLDER', join(stage, meshdName))
       .replace('WEBVIEW2LOADER_SOURCE_PLACEHOLDER', join(stage, 'WebView2Loader.dll'))
+      // 同一个 DLL 在模板里出现两次（安装前校验 + 实际落盘），必须全部替换。
+      .replaceAll('WINTUN_DLL_PLACEHOLDER', join(stage, 'wintun.dll'))
+      .replace('WINTUN_LICENSE_PLACEHOLDER', join(stage, wintunLicenseName))
+      .replaceAll('WINTUN_DLL_SHA256_PLACEHOLDER', wintunPin.dllSha256)
       .replace('MESHD_NAME_PLACEHOLDER', meshdName)
       .replace('SETUP_OUT_PLACEHOLDER', setupOut)
     const langSrc = join(here, 'nsis-lang')

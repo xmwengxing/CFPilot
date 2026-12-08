@@ -101,9 +101,24 @@ check(
 )
 
 check(
-  'NSIS 安装器把 wintun.dll 落到安装目录',
-  /--fetch-wintun "\$INSTDIR"/.test(nsi),
-  '只有安装过程提权下载 DLL 到 $INSTDIR，wintun.dll 才有正确落点（ADR-0002）'
+  'NSIS 安装器随包落盘 wintun.dll',
+  nsi.includes('File /oname=wintun.dll "WINTUN_DLL_PLACEHOLDER"') &&
+    nsi.includes('WINTUN_LICENSE_NAME') &&
+    !nsi.includes('--fetch-wintun'),
+  '安装时不再联网下载：DLL 由构建期取件校验后打进安装包'
+)
+check(
+  '安装前先校验包内 wintun.dll',
+  nsi.includes('wintun-check.dll') &&
+    nsi.includes('WINTUN_DLL_SHA256_PLACEHOLDER') &&
+    nsi.indexOf('wintun-check.dll') < nsi.indexOf('net stop'),
+  '校验失败时不得停旧进程，也不得覆盖已安装文件'
+)
+check(
+  '升级复用旧安装路径并跳过目录选择页',
+  nsi.includes('ReadRegStr $0 HKCU') &&
+    nsi.includes('MUI_PAGE_CUSTOMFUNCTION_PRE SkipDirectoryPage'),
+  '覆盖安装落到旧目录，避免同机两套程序与失效的旧服务路径'
 )
 check(
   '桌面构建自动重建 UI',

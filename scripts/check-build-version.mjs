@@ -18,35 +18,17 @@
 //
 // 正确做法：源码哈希只覆盖**人手写的文件**，排除 `.generated.ts`。
 
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
-import { createHash } from 'node:crypto'
-import { resolve, join } from 'node:path'
+import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { listSourceFiles, sourceHash } from '../packages/worker-core/scripts/build-version.mjs'
 import { CURRENT_FORMAT, extractBuild } from './kernel-build-id.mjs'
 
 const SRC = resolve('packages/worker-core/src')
 
-/**
- * 复算源码哈希，可选择是否包含生成文件。
- *
- * 与 build.mjs 的 buildVersion() 保持同一算法（排序 + 顺序喂入）。
- */
+/** 复算源码哈希；算法与 build.mjs 共用 build-version.mjs，避免两处漂移。 */
 function computeHash(includeGenerated) {
-  const files = []
-  const walk = (dir) => {
-    for (const name of readdirSync(dir)) {
-      const p = join(dir, name)
-      if (statSync(p).isDirectory()) walk(p)
-      else if (/\.(ts|html)$/.test(name)) {
-        if (!includeGenerated && /\.generated\.ts$/.test(name)) continue
-        files.push(p)
-      }
-    }
-  }
-  walk(SRC)
-  files.sort()
-  const d = createHash('sha256')
-  for (const f of files) d.update(readFileSync(f))
-  return { hash: d.digest('hex').slice(0, 8), files }
+  return { hash: sourceHash(SRC, { includeGenerated }), files: listSourceFiles(SRC, { includeGenerated }) }
 }
 
 let bad = 0
@@ -57,12 +39,12 @@ function check(name, ok, detail) {
 
 console.log('=== 内核源码哈希校验 ===\n')
 
-// 1) build.mjs 里必须排除 .generated.ts
+// 1) 哈希实现必须排除 .generated.ts，并且构建与校验共用同一份
 const buildSrc = readFileSync('packages/worker-core/scripts/build.mjs', 'utf8')
+const hashImpl = readFileSync('packages/worker-core/scripts/build-version.mjs', 'utf8')
 check(
-  'build.mjs 排除 .generated.ts',
-  /!\/\\\.generated\\\.ts\$\/\.test\(name\)/.test(buildSrc) ||
-    !/\.generated\.ts/.test(buildSrc.split('buildVersion')[1]?.split('return')[0] ?? ''),
+  '哈希实现排除 .generated.ts',
+  buildSrc.includes('build-version.mjs') && hashImpl.includes('.generated.ts'),
   '源码哈希不能包含构建中间产物'
 )
 
@@ -84,7 +66,22 @@ check('排除后文件列表无 generated', genFiles.length === 0, `参与哈希
 const again = computeHash(false)
 check('重复计算哈希一致', withoutGen.hash === again.hash, '同一份源码应得到同一版本号')
 
-// 5) 关键源文件必须在哈希范围内
+// 5) 指纹必须与换行无关：同一份源码在 CRLF / LF 工作区要算出同一个值
+//
+// Windows 工作区常把个别文件存成 CRLF。按原始字节哈希会让同一份源码得到两个指纹：
+// 本地构建的内置锚点与 CI 发布的内核永远对不上，用户每次升级应用都要先看一次「内核更新」。
+const probe = mkdtempSync(join(tmpdir(), 'cfpilot-fp-'))
+try {
+  writeFileSync(join(probe, 'a.ts'), 'const x = 1\nconst y = 2\n')
+  writeFileSync(join(probe, 'b.ts'), 'const z = 3\r\n')
+  const crlfHash = sourceHash(probe)
+  writeFileSync(join(probe, 'b.ts'), 'const z = 3\n')
+  check('指纹与换行无关', crlfHash === sourceHash(probe), `CRLF=${crlfHash}`)
+} finally {
+  rmSync(probe, { recursive: true, force: true })
+}
+
+// 6) 关键源文件必须在哈希范围内
 const mustInclude = ['api.ts', 'config.ts', 'ui/panel.html', 'routes/control.ts']
 for (const rel of mustInclude) {
   const hit = withoutGen.files.some((f) => f.endsWith(rel.replace(/\//g, '\\')) || f.endsWith(rel))

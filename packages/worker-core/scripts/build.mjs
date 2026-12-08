@@ -25,6 +25,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { desensitizeControlPlane, desensitizeDataPlane } from './obfuscate.mjs'
 import { TXT_LIST_SENTINEL as SENTINEL } from './sentinel.mjs'
+import { sourceHash } from './build-version.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const pkgRoot = resolve(here, '..')
@@ -130,38 +131,23 @@ const PKG_VERSION = (() => {
 })()
 
 async function buildVersion() {
-  // 对 worker-core/src 下所有 .ts 与 .html 求内容哈希
+  // 对 worker-core/src 下所有 .ts 与 .html 求内容哈希。
+  //
+  // ⚠️ 按 LF 归一再哈希：Windows 工作区与 Linux CI 必须算出同一个指纹，
+  // 否则内置锚点与发布出去的内核指纹永远对不上（用户每次升级都先看到一次「内核更新」）。
+  //
+  // ⚠️ 排除 `ui/panel.generated.ts`：它是 panel.html 压缩后的构建中间产物，
+  // 每次构建都会重新生成。把它算进哈希会出两个问题：
+  //   1. 哈希在**构建前**计算，用的是上一次的 generated
+  //      → 改了面板 UI 后版本号不变，用户点「检查状态」永远显示「已是最新」
+  //   2. 下一次构建又因为 generated 变了而得到新哈希
+  //      → 版本号在两个值之间反复横跳，永不收敛
+  //
+  // 源码哈希只应覆盖**人写的东西**，不该包含机器生成的中间物。
+  // 实现见 build-version.mjs（校验脚本复用它，避免两处算法漂移）。
   let hash = 'nohash'
   try {
-    const { readdirSync, readFileSync, statSync } = await import('node:fs')
-    const { createHash } = await import('node:crypto')
-    const srcDir = resolve(pkgRoot, 'src')
-    const files = []
-    const walk = (dir) => {
-      for (const name of readdirSync(dir)) {
-        const p = resolve(dir, name)
-        if (statSync(p).isDirectory()) walk(p)
-        // ⚠️ 必须排除构建产物
-        //
-        // `ui/panel.generated.ts` 是 panel.html 压缩后的中间产物，
-        // 每次构建都会重新生成。把它算进哈希会出两个问题：
-        //   1. 哈希在**构建前**计算，用的是上一次的 generated
-        //      → 改了面板 UI 后版本号不变，用户点「检查状态」永远显示「已是最新」
-        //   2. 下一次构建又因为 generated 变了而得到新哈希
-        //      → 版本号在两个值之间反复横跳，永不收敛
-        //
-        // 源码哈希只应覆盖**人写的东西**，不该包含机器生成的中间物。
-        else if (/\.(ts|html)$/.test(name) && !/\.generated\.ts$/.test(name)) files.push(p)
-      }
-    }
-    walk(srcDir)
-    // 按路径排序保证顺序稳定
-    files.sort()
-    const digest = createHash('sha256')
-    for (const file of files) {
-      digest.update(readFileSync(file))
-    }
-    hash = digest.digest('hex').slice(0, 8)
+    hash = sourceHash(resolve(pkgRoot, 'src'))
   } catch {
     hash = 'nohash'
   }

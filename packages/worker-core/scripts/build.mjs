@@ -21,7 +21,6 @@
 //     不改属性名：对象键与绑定名保持原样，避免动到运行时使用的标识符。
 import { build } from 'esbuild'
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { execSync } from 'node:child_process'
 import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { desensitizeControlPlane, desensitizeDataPlane } from './obfuscate.mjs'
@@ -82,13 +81,22 @@ function assertNoStaticExternals(outFile, targetName) {
 /**
  * 构建版本号。
  *
- * 形式：`<git短hash>-<源码内容哈希前8位>`。
+ * 形式：`src<源码内容哈希前8位>`（如 `src3002d279`）。
  *
  * ⚠️ 绝不能加时间戳：产物必须**可复现**，否则 CI 的
  * 「校验内置内核资产与最新构建一致」会因为每次构建内容不同而失败。
  *
+ * ⚠️ 也绝不能掺入 git 提交标识。`BUILD_VERSION` 是**内核内容指纹**，
+ * 桌面版 / CLI 用它判断「线上跑的内核与我这次要部署的是不是同一份代码」。
+ * 掺入 git hash 会让「只改了一个与内核无关的提交」也改变这个值 ——
+ * 于是每次应用发版后重新构建内核，指纹都会变一次，线上永远「需要更新」。
+ * 用户点一次、提示消失、下次发版又出现，形成永远收敛不了的循环。
+ *
  * 源码哈希覆盖 worker-core 的全部源文件，代码一改版本就变；
  * 代码没改则版本稳定 —— 这正是「同版本跳过部署」需要的行为。
+ *
+ * ⚠️ 因子必须是 `[0-9A-Za-z]`：桌面版按 `<因子>-<因子>` 或纯数字解析
+ * （见 internal/kernel/kernel.go 的 reBuildHash），带下划线会读不到。
  */
 
 /**
@@ -122,13 +130,6 @@ const PKG_VERSION = (() => {
 })()
 
 async function buildVersion() {
-  let git = 'nogit'
-  try {
-    git = execSync('git rev-parse --short HEAD', { encoding: 'utf8', timeout: 5000 }).trim()
-  } catch {
-    /* 不在 git 仓库时用 nogit */
-  }
-
   // 对 worker-core/src 下所有 .ts 与 .html 求内容哈希
   let hash = 'nohash'
   try {
@@ -165,7 +166,7 @@ async function buildVersion() {
     hash = 'nohash'
   }
 
-  return `${git}-${hash}`
+  return `src${hash}`
 }
 
 const BUILD_VERSION = await buildVersion()

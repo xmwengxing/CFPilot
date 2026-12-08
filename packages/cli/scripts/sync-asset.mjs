@@ -91,18 +91,50 @@ console.log(`[cfpilot] 内核资产合计 ${total.toFixed(1)} KB → assets/`)
 // 不会误判「有新版」。
 // seq 用 UTC `yyyymmddHHMM`（分钟级，纯数字单调）；
 // build 与 control.js 产物里的 BUILD_VERSION 同源（同一正则提取）。
-const buildRe = /["']([0-9a-f]{7,10}-(?:[0-9a-f]{4,16}|[0-9]{12}))["']/
+//
+// ⚠️ build 解析必须覆盖当前格式 `src<内容哈希>`。只认旧格式会让新产物的
+// build 读成空串 —— 空串被当成「版本未知」，判定就会反复提示更新。
+// 三个正则与 internal/kernel/kernel.go 的 extractBuild 保持同口径。
+const buildRes = [
+  /["'](src[0-9a-z]{4,16})["']/,
+  /["']([0-9a-f]{7,10}-(?:[0-9a-f]{4,16}|[0-9]{12}))["']/,
+  /["'](\d{10,14})["']/,
+]
 const controlSource = readFileSync(resolve(targetDir, 'control.js'), 'utf8')
-const buildMatch = buildRe.exec(controlSource)
+let buildMatch = null
+for (const re of buildRes) {
+  const m = re.exec(controlSource)
+  if (m) {
+    buildMatch = m
+    break
+  }
+}
+const build = buildMatch ? buildMatch[1] : ''
+//
+// seq 只在**内核内容变化**时前移。
+//
+// ⚠️ 早期无条件用「当前时间」，于是同一个内核每次构建都换一个新序号：
+// 清单在每次 verify / 发版后都会 diff 一次，CLI 与桌面版两份清单也常常对不上；
+// 而序号是「内置锚点」，凭空前移还会让更新的内核通道被判成「不比内置新」。
+// 内容没变就沿用旧序号，构建才是可复现的。
+const nowSeq = Number(new Date().toISOString().slice(0, 16).replace(/[-T:]/g, ''))
+const versionPath = resolve(targetDir, 'cfpilot-kernel-VERSION')
+let prevSeq = 0
+let prevBuild = ''
+try {
+  const prev = JSON.parse(readFileSync(versionPath, 'utf8'))
+  prevSeq = Number(prev.seq) || 0
+  prevBuild = typeof prev.build === 'string' ? prev.build : ''
+} catch {
+  /* 首次构建或文件损坏：按全新处理 */
+}
+const seq = build !== '' && build === prevBuild && prevSeq > 0 ? prevSeq : nowSeq
 const versionManifest = {
-  seq: Number(new Date().toISOString().slice(0, 16).replace(/[-T:]/g, '')),
-  build: buildMatch ? buildMatch[1] : '',
+  seq,
+  build,
   minToolVersion: '',
 }
-writeFileSync(
-  resolve(targetDir, 'cfpilot-kernel-VERSION'),
-  `${JSON.stringify(versionManifest, null, 2)}\n`
-)
+writeFileSync(versionPath, `${JSON.stringify(versionManifest, null, 2)}\n`)
 console.log(
   `[cfpilot] 已同步 cfpilot-kernel-VERSION (seq=${versionManifest.seq}, build=${versionManifest.build || '未知'})`
 )

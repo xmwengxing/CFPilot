@@ -219,6 +219,7 @@ func isDigits(s string) bool {
 	}
 	return true
 }
+
 // channelRemoteInfo 把通道清单包装成 RemoteInfo，
 // 复用 FetchRemoteKernel 的下载 / 校验 / 缓存链路。
 func channelRemoteInfo(channel *KernelVersionManifest) *RemoteInfo {
@@ -371,6 +372,7 @@ func fetchURL(ctx context.Context, url string) ([]byte, error) {
 	}
 	return io.ReadAll(res.Body)
 }
+
 // Target 描述「现在部署会用哪一份内核」。
 //
 // ## 为什么需要它
@@ -434,19 +436,26 @@ func ResolveTarget(ctx context.Context, currentVersion string) Target {
 
 // HasUpdateAgainstDeployed 判断「现在部署用的内核」与线上已部署的 build 是否不同。
 //
-// deployedBuild 为空表示线上版本未知 —— 返回 true（提示用户去部署页确认，
-// 那里会给出「更新并记录版本」）。调用方不要用空串去触发自动部署。
+// `deployedBuild` 为空表示**线上版本未知**。这时返回 `deployedBuild == ""` 的
+// 调用方要能区分「未知」与「不同」：本函数只回答「是否不同」。
+// 未知时返回 true 是**既有产品语义**（提示用户去部署页确认一次）。
+//
+// ⚠️ 但「未知」不能被反复触发成无限提示：调用方必须保证「去部署页确认」
+// 这个动作能改变结论。线上 build 读不到时部署会重写清单与快照，下一次检查
+// 就会拿到确定的 build。真正需要避免的是把**探测偶发失败**也当成未知 ——
+// 那由调用方用清单里的 build 兜底（见 handleDeployCheck）。
 func (t Target) HasUpdateAgainstDeployed(deployedBuild string) bool {
 	deployedBuild = strings.TrimSpace(deployedBuild)
 	if t.Blocked {
 		return false
 	}
-	if strings.TrimSpace(t.Build) == "" {
-		// 两边都读不到：不凭「不知道」催用户更新
+	want := strings.TrimSpace(t.Build)
+	if want == "" {
+		// 目标内核都读不到：不凭「不知道」催用户更新
 		return false
 	}
 	if deployedBuild == "" {
 		return true
 	}
-	return !strings.EqualFold(strings.TrimSpace(t.Build), deployedBuild)
+	return !strings.EqualFold(want, deployedBuild)
 }

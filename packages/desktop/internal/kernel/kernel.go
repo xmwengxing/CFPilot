@@ -78,9 +78,16 @@ type Artifacts struct {
 
 // buildVersionRe 匹配 BUILD_VERSION 常量。
 //
-// 产物里的形式：var BUILD_VERSION = "a946dfa-1f2e3d4c"
-// 也可能是纯数字（旧格式 202610251200）。
+// 产物里的形式（按解析优先级）：
+//
+//	src<8位内容哈希>         当前格式，只由内核源码内容决定
+//	<git短hash>-<内容哈希>   旧格式，存量线上产物仍是这种，必须继续可解
+//	<12位数字>               更旧的纯数字格式
+//
+// ⚠️ 当前格式不掺 git 提交标识：指纹必须只反映内核内容。
+// 掺进去会让「与内核无关的提交」也改变指纹，线上永远判成需要更新。
 var (
+	reBuildSrc     = regexp.MustCompile(`["'](src[0-9a-z]{4,16})["']`)
 	reBuildHash    = regexp.MustCompile(`["']([0-9a-f]{7,10}-(?:[0-9a-f]{4,16}|[0-9]{12}))["']`)
 	reBuildNumeric = regexp.MustCompile(`["'](\d{10,14})["']`)
 )
@@ -160,6 +167,11 @@ func loadEmbedded() (*Artifacts, error) {
 // ⚠️ 读不到就返回空串，**绝不返回 "unknown"** —— 假值会让
 // 「检查状态」显示「线上内核 unknown ≠ 本地 xxx」，用户看不懂。
 func extractBuild(source string) string {
+	// 当前格式优先：`src<内容哈希>` 只由内核内容决定。
+	if m := reBuildSrc.FindStringSubmatch(source); len(m) > 1 {
+		return m[1]
+	}
+	// 旧格式（存量线上产物）：仍要能解，否则线上版本读成空串。
 	if m := reBuildHash.FindStringSubmatch(source); len(m) > 1 {
 		return m[1]
 	}

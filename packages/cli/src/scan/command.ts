@@ -53,6 +53,7 @@ import {
   applyFullTestResults,
   sampleFromPool,
 } from '../sources/sample'
+import { ispFromFlag } from '../sources/isp'
 
 /** 校验并归一化 WS 路径（导出供 `scan compare` 复用，避免两处实现漂移）。 */
 export function normalizeWsPath(raw: string | undefined, fallback: string): string {
@@ -217,7 +218,13 @@ async function resolveCandidatesFromArgs(
   // 分支都不进入，候选生成与改动前逐字节一致。
   if (flagBool(args, 'from-pool')) {
     const limit = flagNumber(args, 'pool-sample', POOL_SAMPLE_LIMIT)
-    const sample = sampleFromPool(parsePool(readPoolRaw()), { limit, port })
+    // 池里同时有电信 / 联通 / 移动三条线的源：给了 --isp 就先取同运营商 + 通用的条目，
+    // 名额不够再用其它运营商的补足（路由按运营商分，混着取会浪费测速预算）。
+    const sample = sampleFromPool(parsePool(readPoolRaw()), {
+      limit,
+      port,
+      isp: ispFromFlag(flagString(args, 'isp')),
+    })
     poolSamples.set(args, { keys: sample.keys, port })
     return {
       candidates: sample.candidates,
@@ -718,10 +725,21 @@ export async function runScanCommand(args: ParsedArgs): Promise<void> {
     }
   }
 
+  // 显式给定的 IP 列表（--ip-file / --ip-url）不做邻域扩样：
+  // 用户已经指定了要测的地址，扩出去会偏离他的预期。
+  const explicitList = Boolean(flagString(args, 'ip-file') || flagString(args, 'ip-url'))
+  const expandBudget =
+    args.flags['no-expand'] !== undefined ? 0 : flagNumber(args, 'expand', 32)
+
   const summary = await runScan({
     host,
     port,
     candidates,
+    // 邻域扩样：从结果所在 /24 再取邻居重测（显式列表除外）
+    expand: explicitList ? 0 : expandBudget,
+    expandPerNetwork: flagNumber(args, 'expand-per-network', 8),
+    // 显式 --seed 时扩样也可复现；默认不传，每轮换一批邻居
+    seed: seedFromArgs(args),
     countries,
     probeTransport,
     xhttpPath,

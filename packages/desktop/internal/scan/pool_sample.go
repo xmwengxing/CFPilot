@@ -60,8 +60,63 @@ func eligibleCandidates(pool *ExternalPool, port int) []*ExternalCandidate {
 	return out
 }
 
+// SourceISP 返回数据源 id 的运营商标签（ct / cu / cm）；中性 / 未知返回空串。
+//
+// 对照 packages/cli/src/sources/isp.ts 的 sourceIsp：
+// 先查内置清单生成表，再用同一套**独立词元**规则兜底
+// （`my-ct-ips` 认得出，人名里的 cm 不算移动）。
+func SourceISP(id string) string {
+	if tag := BuiltinSourceISP(id); tag != "" {
+		return tag
+	}
+	lower := strings.ToLower(id)
+	hasToken := func(tok string) bool {
+		for _, part := range strings.FieldsFunc(lower, func(r rune) bool {
+			return r == '-' || r == '_' || r == ' ' || r == '\t'
+		}) {
+			if part == tok {
+				return true
+			}
+		}
+		return false
+	}
+	switch {
+	case hasToken("ct") || strings.Contains(lower, "ctcc") ||
+		strings.Contains(lower, "telecom") || strings.Contains(lower, "电信"):
+		return "ct"
+	case hasToken("cu") || strings.Contains(lower, "cucc") ||
+		strings.Contains(lower, "unicom") || strings.Contains(lower, "联通"):
+		return "cu"
+	case hasToken("cm") || strings.Contains(lower, "cmcc") || strings.Contains(lower, "移动"):
+		return "cm"
+	}
+	return ""
+}
+
+// sourceIspRank 候选对某条线路的偏好名次：0 同运营商源，1 中性源，2 其它运营商源。
+func sourceIspRank(c *ExternalCandidate, isp string) int {
+	if isp == "" || isp == "all" {
+		return 0
+	}
+	best := 2
+	for _, id := range c.Sources {
+		switch tag := SourceISP(id); tag {
+		case isp:
+			return 0
+		case "", "all":
+			best = 1
+		}
+	}
+	return best
+}
+
 // roundRobinPick 桶间轮转取样，保证网段分散度。
 func roundRobinPick(items []*ExternalCandidate, quota int) []*ExternalCandidate {
+	return roundRobinPickRanked(items, quota, func(*ExternalCandidate) int { return 0 })
+}
+
+// roundRobinPickRanked 与 roundRobinPick 相同，但桶内与桶间都先按偏好名次排序。
+func roundRobinPickRanked(items []*ExternalCandidate, quota int, rank func(*ExternalCandidate) int) []*ExternalCandidate {
 	buckets := map[string][]*ExternalCandidate{}
 	for _, c := range items {
 		k := NetworkBucket(c.IP)
@@ -71,10 +126,18 @@ func roundRobinPick(items []*ExternalCandidate, quota int) []*ExternalCandidate 
 	for k := range buckets {
 		keys = append(keys, k)
 	}
-	sort.Strings(keys)
+	sort.SliceStable(keys, func(i, j int) bool {
+		if ri, rj := rank(buckets[keys[i]][0]), rank(buckets[keys[j]][0]); ri != rj {
+			return ri < rj
+		}
+		return keys[i] < keys[j]
+	})
 	for _, k := range keys {
 		list := buckets[k]
 		sort.SliceStable(list, func(i, j int) bool {
+			if ri, rj := rank(list[i]), rank(list[j]); ri != rj {
+				return ri < rj
+			}
 			if list[i].SuccessCount != list[j].SuccessCount {
 				return list[i].SuccessCount > list[j].SuccessCount
 			}
@@ -105,6 +168,15 @@ func roundRobinPick(items []*ExternalCandidate, quota int) []*ExternalCandidate 
 
 // SampleFromPool 只取端口匹配的候选（扫描器的候选是纯 IP，端口由 Options.Port 统一决定）。
 func SampleFromPool(pool *ExternalPool, limit, port int) PoolSample {
+	return SampleFromPoolIsp(pool, limit, port, "")
+}
+
+// SampleFromPoolIsp 与 SampleFromPool 相同，但按运营商偏好取样。
+//
+// isp 为空 / "all" 时与历史行为完全一致；否则先把「同运营商源 + 中性源」
+// 的名额排满，不足的部分再用其它运营商的源补足 ——
+// 池里同时躺着三条线的源，混着取会浪费测速预算。
+func SampleFromPoolIsp(pool *ExternalPool, limit, port int, isp string) PoolSample {
 	if limit <= 0 {
 		limit = PoolSampleLimit
 	}
@@ -130,7 +202,34 @@ func SampleFromPool(pool *ExternalPool, limit, port int) PoolSample {
 		v4Quota += v6Quota - len(v6)
 		v6Quota = len(v6)
 	}
-	picked := append(roundRobinPick(v4, v4Quota), roundRobinPick(v6, v6Quota)...)
+	rank := func(c *ExternalCandidate) int { return sourceIspRank(c, isp) }
+	pickFamily := func(items []*ExternalCandidate, quota int) []*ExternalCandidate {
+		if isp == "" || isp == "all" || quota <= 0 {
+			return roundRobinPickRanked(items, quota, rank)
+		}
+		preferred := make([]*ExternalCandidate, 0, len(items))
+		for _, c := range items {
+			if rank(c) <= 1 {
+				preferred = append(preferred, c)
+			}
+		}
+		first := roundRobinPickRanked(preferred, quota, rank)
+		if len(first) >= quota {
+			return first
+		}
+		taken := make(map[string]bool, len(first))
+		for _, c := range first {
+			taken[c.Key] = true
+		}
+		rest := make([]*ExternalCandidate, 0, len(items))
+		for _, c := range items {
+			if !taken[c.Key] {
+				rest = append(rest, c)
+			}
+		}
+		return append(first, roundRobinPickRanked(rest, quota-len(first), rank)...)
+	}
+	picked := append(pickFamily(v4, v4Quota), pickFamily(v6, v6Quota)...)
 	if len(picked) > limit {
 		picked = picked[:limit]
 	}
@@ -150,6 +249,15 @@ func SampleFromPool(pool *ExternalPool, limit, port int) PoolSample {
 	}
 	sample.Note = fmt.Sprintf("本地池分层取样：端口 %d，可取样 %d 条（v4 %d / v6 %d），本次取 %d 条",
 		port, len(all), len(v4), len(v6), len(picked))
+	if isp != "" && isp != "all" {
+		preferredAvailable := 0
+		for _, c := range all {
+			if rank(c) <= 1 {
+				preferredAvailable++
+			}
+		}
+		sample.Note += fmt.Sprintf("；运营商偏好 %s：同运营商 / 通用来源可优先 %d 条", isp, preferredAvailable)
+	}
 	return sample
 }
 

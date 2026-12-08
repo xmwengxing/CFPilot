@@ -265,7 +265,12 @@ func (s *Server) runQuickScanFor(ctx context.Context, profile *store.Profile, on
 		if limit <= 0 {
 			limit = scan.PoolSampleLimit
 		}
-		ps := scan.SampleFromPool(scan.ParsePool(scan.ReadPoolRaw()), limit, 443)
+		// 池里有分运营商的源：设置里填了运营商就先取同运营商 + 通用的条目。
+		isp := normalizeExperimental(s.Settings().Experimental).ISP
+		if isp == "other" {
+			isp = ""
+		}
+		ps := scan.SampleFromPoolIsp(scan.ParsePool(scan.ReadPoolRaw()), limit, 443, isp)
 		if len(ps.Candidates) > 0 {
 			candidates = ps.Candidates
 			sampledKeys = ps.Keys

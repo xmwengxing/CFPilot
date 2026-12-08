@@ -69,11 +69,11 @@
     ["bestcf-gslege-de", "IP·Gslege 德国", "https://bestcf.pages.dev/gslege/DE.txt"],
     ["bestcf-gslege-us", "IP·Gslege 美国", "https://bestcf.pages.dev/gslege/US.txt"],
 
-    ["bestcf-mjz-cu", "IP·MJZ 联通", "https://cf.junzhen.qzz.io/best_ips.txt"],
-    ["bestcf-mjz-ct", "IP·MJZ 电信", "https://cf.junzhen.qzz.io/best_ips_bj.txt"],
-    ["bestcf-ss-cmcc", "IP·SS 移动", "https://raw.githubusercontent.com/svip-s/cloudflare_ip/refs/heads/main/best_ips.txt"],
-    ["bestcf-lz-ct", "IP·LZ 电信", "https://raw.githubusercontent.com/love-ztm/cfip/refs/heads/main/best_ips.txt"],
-    ["bestcf-lz-cu", "IP·LZ 联通", "https://raw.githubusercontent.com/love-ztm/cfip/refs/heads/main/ubest_ips.txt"],
+    ["bestcf-mjz-cu", "IP·MJZ 联通", "https://cf.junzhen.qzz.io/best_ips.txt", "cu"],
+    ["bestcf-mjz-ct", "IP·MJZ 电信", "https://cf.junzhen.qzz.io/best_ips_bj.txt", "ct"],
+    ["bestcf-ss-cmcc", "IP·SS 移动", "https://raw.githubusercontent.com/svip-s/cloudflare_ip/refs/heads/main/best_ips.txt", "cm"],
+    ["bestcf-lz-ct", "IP·LZ 电信", "https://raw.githubusercontent.com/love-ztm/cfip/refs/heads/main/best_ips.txt", "ct"],
+    ["bestcf-lz-cu", "IP·LZ 联通", "https://raw.githubusercontent.com/love-ztm/cfip/refs/heads/main/ubest_ips.txt", "cu"],
 
     ["bestcf-lancelot-collected", "IP·LancelotRar 采集聚合", "https://raw.githubusercontent.com/LancelotRar/best-cf-ips/refs/heads/main/best-cf-ip-collected.txt"],
     ["bestcf-lancelot-top20", "IP·LancelotRar TOP20", "https://raw.githubusercontent.com/LancelotRar/best-cf-ips/refs/heads/main/best-cf-ip-scanned-top20.txt"],
@@ -93,9 +93,9 @@
     ["bestcf-jiechaocc", "IP·JieChaoCC", "https://raw.githubusercontent.com/JieChaoCC/cf-ip-auto/refs/heads/main/data/ipapi.txt"],
 
     ["bestcf-api-all", "API·按运营商随机 三网", "https://090227.pages.dev/bestcf?isp=all&ips=20"],
-    ["bestcf-api-ct", "API·按运营商随机 电信", "https://090227.pages.dev/bestcf?isp=ct&ips=50"],
-    ["bestcf-api-cu", "API·按运营商随机 联通", "https://090227.pages.dev/bestcf?isp=cu&ips=50"],
-    ["bestcf-api-cmcc", "API·按运营商随机 移动", "https://090227.pages.dev/bestcf?isp=cmcc&ips=50"],
+    ["bestcf-api-ct", "API·按运营商随机 电信", "https://090227.pages.dev/bestcf?isp=ct&ips=50", "ct"],
+    ["bestcf-api-cu", "API·按运营商随机 联通", "https://090227.pages.dev/bestcf?isp=cu&ips=50", "cu"],
+    ["bestcf-api-cmcc", "API·按运营商随机 移动", "https://090227.pages.dev/bestcf?isp=cmcc&ips=50", "cm"],
     ["bestcf-warp-mini", "IP·WARP 通用段迷你", "https://bestcf.pages.dev/WARP/WARP-MINI.txt"],
     ["bestcf-warp-mini-443", "IP·WARP 迷你 443", "https://bestcf.pages.dev/WARP/WARP-MINI-443.txt"],
     ["bestcf-warp-mini-8443", "IP·WARP 迷你 8443", "https://bestcf.pages.dev/WARP/WARP-MINI-8443.txt"]

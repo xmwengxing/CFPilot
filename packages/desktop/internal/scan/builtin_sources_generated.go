@@ -18,3 +18,18 @@ func BuiltinSources() []SourceConfig {
 
 // BuiltinSourcesCount 供静态一致性校验使用。
 const BuiltinSourcesCount = 88
+
+// BuiltinSourcesISPJSON 是内置来源的运营商标签（id → ct/cu/cm），只含非中性条目。
+const builtinSourcesISPJSON = `{"bestcf-mjz-cu":"cu","bestcf-mjz-ct":"ct","bestcf-ss-cmcc":"cm","bestcf-lz-ct":"ct","bestcf-lz-cu":"cu","bestcf-api-ct":"ct","bestcf-api-cu":"cu","bestcf-api-cmcc":"cm"}`
+
+// BuiltinSourceISP 返回内置来源的运营商标签；未标注 / 未知来源返回空串。
+//
+// 对照 packages/cli/src/sources/isp.ts 的 builtinSourceIsp：两端读同一份 JSON，
+// 命名与取值必须一致，否则同一份池在 CLI 与桌面版会取到不同的候选。
+func BuiltinSourceISP(id string) string {
+	var isp map[string]string
+	if err := json.Unmarshal([]byte(builtinSourcesISPJSON), &isp); err != nil {
+		return ""
+	}
+	return isp[id]
+}

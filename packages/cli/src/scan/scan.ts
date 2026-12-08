@@ -57,6 +57,7 @@ import { parseSpeedUrl, withBytes, schemeForPort, DEFAULT_SPEED_URL } from './sp
 import { coloCity, countryOfColo, normalizeCountryFilter } from './countries'
 import { describeUnlock, probeUnlock } from './unlock'
 import { ipv6Prefix48 } from './ip-ranges'
+import { neighborCandidates } from './expand'
 import type { Observation } from './network-profile'
 
 /**
@@ -234,6 +235,20 @@ export interface ScanOptions {
   unlock?: boolean
   /** 最终返回条数 */
   top?: number
+  /**
+   * 邻域扩样预算：从本轮快样本所在 /24 再取多少个邻居重测（0 / 不传 = 关闭）。
+   *
+   * 路由按前缀聚合，一个 /24 里出现快 IP，说明这一段路径是好的；
+   * 盲采样几千个地址里通常只碰到 1~2 个，邻居里往往还有同样快的。
+   * 扩出来的候选走**同一套阶段一~三**，不降低判定标准。
+   *
+   * 成本：预算 N ≈ 多测 N 个候选（含测速），默认由 CLI 传 32。
+   */
+  expand?: number
+  /** 每个 /24 扩几个，默认 8（与 `expand` 配套） */
+  expandPerNetwork?: number
+  /** 扩样的随机种子；不传则每轮随机（显式 --seed 时用于复现同一批邻居） */
+  seed?: number
   /** 进度回调 */
   onProgress?: (event: ScanEvent) => void
   /** 自适应档案回写：仅记录实际执行的阶段结果。 */
@@ -1129,7 +1144,67 @@ export async function runScan(options: ScanOptions): Promise<ScanSummary> {
   //
   // 轮流取（每轮从每个 /16 取当前最好的一条）既保住了速度排序，又保证
   // 最终列表覆盖多个网段；同段内部仍然按速度排。
-  const entries = pickWithDiversity(speedFiltered, top)
+  let entries = pickWithDiversity(speedFiltered, top)
+
+  // ---- 阶段三之后：邻域扩样（可选）----
+  //
+  // 只对**已经出现快样本**的 /24 扩，不扩大盲采样的分母：
+  // 抽到劣质段时邻居也是慢的，扩了只是白花测速预算。
+  // 扩出来的候选走同一套阶段一~三，不降低判定标准。
+  let expanded: ScanSummary | null = null
+  const expandBudget = Math.max(0, Math.floor(options.expand ?? 0))
+  if (expandBudget > 0 && entries.length > 0) {
+    const tested = new Set<string>(candidates)
+    for (const entry of entries) tested.add(entry.ip)
+    const neighbors = neighborCandidates(entries, tested, {
+      budget: expandBudget,
+      perNetwork: options.expandPerNetwork,
+      // 显式 --seed 时扩样也可复现；否则每轮换一批邻居
+      seed: options.seed ?? (Date.now() ^ Math.floor(Math.random() * 0xffffffff)),
+    })
+    if (neighbors.length > 0) {
+      report({
+        type: 'progress',
+        stage: 3,
+        done: 0,
+        total: neighbors.length,
+        message: `邻域扩样：从 ${entries.length} 个结果的 /24 取 ${neighbors.length} 个邻居再测一轮`,
+      })
+      expanded = await runScan({
+        ...options,
+        candidates: neighbors,
+        expand: 0,
+        top: Math.min(top, neighbors.length),
+        unlock: false,
+        // 观测在合并 summary 时统一带出，避免同一 IP 记两次
+        onObservation: undefined,
+        onProgress: (event) => {
+          if (event.type === 'progress') {
+            report({ ...event, message: `邻域扩样 ${event.message ?? ''}`.trim() })
+          }
+        },
+      })
+      const merged = new Map<string, ScanEntry>()
+      for (const entry of entries) merged.set(entry.ip, entry)
+      for (const entry of expanded.entries) {
+        if (!merged.has(entry.ip)) merged.set(entry.ip, entry)
+      }
+      entries = pickWithDiversity(
+        [...merged.values()].sort((a, b) =>
+          options.skipSpeed
+            ? a.tlsMs - b.tlsMs || a.latency - b.latency
+            : b.speed - a.speed || a.tlsMs - b.tlsMs || a.latency - b.latency
+        ),
+        top
+      )
+      for (const [stage, counts] of Object.entries(expanded.stats.failures ?? {})) {
+        const into = (failures[stage] ??= {})
+        for (const [reason, count] of Object.entries(counts)) {
+          into[reason] = (into[reason] ?? 0) + count
+        }
+      }
+    }
+  }
 
   // ---- 阶段四：出口体检（可选）----
   //
@@ -1213,12 +1288,15 @@ export async function runScan(options: ScanOptions): Promise<ScanSummary> {
     const speed = speedByIp.get(observation.ip)
     if (speed !== undefined) observation.speedMBps = Number(speed.toFixed(2))
   }
+  // 扩样轮的观测也要进档案：它们同样是「本机这条线路」的真实结果
+  if (expanded) observations.push(...expanded.observations)
 
   const summary: ScanSummary = {
     entries,
     observations,
     stats: {
-      candidates: candidates.length,
+      // 邻域扩样多测的候选也算进总数：报告里的「候选数」是实际测过的量
+      candidates: candidates.length + (expanded?.stats.candidates ?? 0),
       tcpOk: tcpOk.length,
       tlsOk: tlsOk.length,
       wsOk: wsOk.length,

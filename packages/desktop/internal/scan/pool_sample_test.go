@@ -5,6 +5,7 @@ package scan
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -169,5 +170,55 @@ func TestApplyFullTestResults(t *testing.T) {
 	}
 	if byKey["104.16.0.4:443"].Status != StatusDisabled {
 		t.Fatal("用户禁用的候选不该被结果回写覆盖")
+	}
+}
+
+// 运营商偏好：同运营商源先排满名额，不足再补其它运营商的源。
+func TestSampleFromPoolPrefersSameISP(t *testing.T) {
+	pool := EmptyPool()
+	for i := 1; i <= 4; i++ {
+		pool.Candidates = append(pool.Candidates, sampleCandidate(fmt.Sprintf("104.16.0.%d", i), func(c *ExternalCandidate) {
+			c.Sources = []string{"bestcf-mjz-cu"}
+		}))
+	}
+	for i := 1; i <= 4; i++ {
+		pool.Candidates = append(pool.Candidates, sampleCandidate(fmt.Sprintf("104.17.0.%d", i), func(c *ExternalCandidate) {
+			c.Sources = []string{"bestcf-ss-cmcc"}
+		}))
+	}
+	sample := SampleFromPoolIsp(pool, 4, 443, "cu")
+	if len(sample.Candidates) != 4 {
+		t.Fatalf("应取满 4 条，实际 %d", len(sample.Candidates))
+	}
+	for _, ip := range sample.Candidates {
+		if !strings.HasPrefix(ip, "104.16.0.") {
+			t.Fatalf("联通偏好下取到了移动源的候选：%s", ip)
+		}
+	}
+	if !strings.Contains(sample.Note, "运营商偏好 cu") {
+		t.Fatalf("说明里应包含运营商偏好：%s", sample.Note)
+	}
+	plain := SampleFromPool(pool, 4, 443)
+	if strings.Contains(plain.Note, "运营商偏好") {
+		t.Fatalf("未指定运营商时不应出现偏好说明：%s", plain.Note)
+	}
+}
+
+// 偏好候选不够时用其它运营商的源补足，不能空着名额。
+func TestSampleFromPoolSpillsToOtherISP(t *testing.T) {
+	pool := EmptyPool()
+	for _, ip := range []string{"104.16.0.1", "104.16.0.2"} {
+		pool.Candidates = append(pool.Candidates, sampleCandidate(ip, func(c *ExternalCandidate) {
+			c.Sources = []string{"bestcf-mjz-cu"}
+		}))
+	}
+	for _, ip := range []string{"104.17.0.1", "104.17.0.2"} {
+		pool.Candidates = append(pool.Candidates, sampleCandidate(ip, func(c *ExternalCandidate) {
+			c.Sources = []string{"bestcf-ss-cmcc"}
+		}))
+	}
+	sample := SampleFromPoolIsp(pool, 4, 443, "cu")
+	if len(sample.Candidates) != 4 {
+		t.Fatalf("应补足到 4 条，实际 %d", len(sample.Candidates))
 	}
 }

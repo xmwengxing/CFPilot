@@ -19,6 +19,7 @@
  */
 import { parseCidr } from '../scan/ip-ranges'
 import type { ScanSummary } from '../scan/scan'
+import { sourceIsp, type SourceIspPreference } from './isp'
 import {
   withPool,
   type ExternalCandidate,
@@ -33,6 +34,15 @@ export interface PoolSampleOptions {
   now?: number
   /** 是否允许 lightCheck 尚未跑过的候选（默认 true） */
   includeUnchecked?: boolean
+  /**
+   * 运营商偏好（来自 `--isp`）。
+   *
+   * 池里同时躺着电信 / 联通 / 移动三条线的源，默认混着取；
+   * 指定后先把「同运营商源 + 通用源」的名额排满，再用其它运营商的源补足 ——
+   * 路由按运营商分，同运营商源在本线上的命中率明显更高。
+   * `all` / 不传 = 行为与历史完全一致。
+   */
+  isp?: SourceIspPreference
 }
 
 export interface PoolSample {
@@ -66,8 +76,12 @@ function eligible(pool: ExternalPool, port: number, includeUnchecked: boolean): 
   })
 }
 
-/** 桶内排序：历史成功多的、最近发现的优先。桶间轮转保证分散度。 */
-function roundRobin(items: readonly ExternalCandidate[], quota: number): ExternalCandidate[] {
+/** 桶内排序：运营商偏好 > 历史成功多的 > 最近发现的。桶间轮转保证分散度。 */
+function roundRobin(
+  items: readonly ExternalCandidate[],
+  quota: number,
+  rankOf: (c: ExternalCandidate) => number = () => 0
+): ExternalCandidate[] {
   const buckets = new Map<string, ExternalCandidate[]>()
   for (const c of items) {
     const key = networkBucket(c.ip)
@@ -77,11 +91,17 @@ function roundRobin(items: readonly ExternalCandidate[], quota: number): Externa
   }
   for (const list of buckets.values()) {
     list.sort((a, b) =>
-      b.successCount - a.successCount || b.lastSeen - a.lastSeen || a.key.localeCompare(b.key)
+      rankOf(a) - rankOf(b) ||
+      b.successCount - a.successCount ||
+      b.lastSeen - a.lastSeen ||
+      a.key.localeCompare(b.key)
     )
   }
-  // 桶顺序按「首个来源名」稳定，再按桶键排序，保证同一份池每次取样一致
-  const keys = [...buckets.keys()].sort()
+  // 桶顺序：先按桶内最佳偏好名次（同运营商桶先出），再按桶键，
+  // 保证同一份池每次取样一致
+  const keys = [...buckets.keys()].sort(
+    (a, b) => rankOf(buckets.get(a)![0]!) - rankOf(buckets.get(b)![0]!) || a.localeCompare(b)
+  )
   const out: ExternalCandidate[] = []
   for (let round = 0; out.length < quota; round++) {
     let progressed = false
@@ -107,9 +127,43 @@ function roundRobin(items: readonly ExternalCandidate[], quota: number): Externa
 export function sampleFromPool(pool: ExternalPool, options: PoolSampleOptions = {}): PoolSample {
   const limit = Math.max(1, options.limit ?? POOL_SAMPLE_LIMIT)
   const port = options.port ?? 443
+  const isp: SourceIspPreference = options.isp ?? 'all'
   const candidates = eligible(pool, port, options.includeUnchecked !== false)
   const v4 = candidates.filter((c) => c.ipVersion === 4)
   const v6 = candidates.filter((c) => c.ipVersion === 6)
+
+  /**
+   * 候选对当前线路的偏好名次：0 = 同运营商源，1 = 通用源，2 = 其它运营商源。
+   *
+   * 一个候选可能同时出现在多条源里，取**最好**的那个名次：
+   * 只要有一条同运营商的源收录过它，就值得先测。
+   */
+  const rankOf = (c: ExternalCandidate): number => {
+    if (isp === 'all') return 0
+    let best = 2
+    for (const id of c.sources) {
+      const tag = sourceIsp(id)
+      if (tag === isp) return 0
+      if (tag === 'all') best = 1
+    }
+    return best
+  }
+
+  /**
+   * 一族内的两段取样：先排满偏好名额，再按原来的轮转补足。
+   *
+   * 两段都要做，不能只过滤 —— 池里同运营商的候选可能远少于名额，
+   * 直接过滤会让 quota 空着，测速预算白费。
+   */
+  const pickFamily = (items: ExternalCandidate[], quota: number): ExternalCandidate[] => {
+    if (isp === 'all' || quota <= 0) return roundRobin(items, quota, rankOf)
+    const preferred = items.filter((c) => rankOf(c) <= 1)
+    const first = roundRobin(preferred, quota, rankOf)
+    if (first.length >= quota) return first
+    const taken = new Set(first.map((c) => c.key))
+    const rest = roundRobin(items.filter((c) => !taken.has(c.key)), quota - first.length, rankOf)
+    return [...first, ...rest]
+  }
 
   let v4Quota = Math.ceil(limit / 2)
   let v6Quota = limit - v4Quota
@@ -123,9 +177,11 @@ export function sampleFromPool(pool: ExternalPool, options: PoolSampleOptions = 
     v6Quota = v6.length
   }
   const picked = [
-    ...roundRobin(v4, v4Quota),
-    ...roundRobin(v6, v6Quota),
+    ...pickFamily(v4, v4Quota),
+    ...pickFamily(v6, v6Quota),
   ].slice(0, limit)
+
+  const preferredAvailable = isp === 'all' ? 0 : candidates.filter((c) => rankOf(c) <= 1).length
 
   return {
     candidates: picked.map((c) => c.ip),
@@ -136,7 +192,11 @@ export function sampleFromPool(pool: ExternalPool, options: PoolSampleOptions = 
       v6: picked.filter((c) => c.ipVersion === 6).length,
     },
     totalEligible: candidates.length,
-    note: `本地池分层取样：端口 ${port}，可取样 ${candidates.length} 条（v4 ${v4.length} / v6 ${v6.length}），本次取 ${picked.length} 条`,
+    note:
+      `本地池分层取样：端口 ${port}，可取样 ${candidates.length} 条（v4 ${v4.length} / v6 ${v6.length}），本次取 ${picked.length} 条` +
+      (isp === 'all'
+        ? ''
+        : `；运营商偏好 ${isp}：同运营商 / 通用来源可优先 ${preferredAvailable} 条`),
   }
 }
 

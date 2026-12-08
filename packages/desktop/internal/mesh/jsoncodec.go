@@ -67,6 +67,8 @@ func (p *PeerConfig) UnmarshalJSON(b []byte) error {
 		StaticPub json.RawMessage `json:"staticPub"`
 		VirtualIP string          `json:"virtualIp"`
 		Name      string          `json:"name"`
+		// TCP 是可选的传输开关：只在显式写 true 时生效，缺省等于 UDP（老配置零影响）。
+		TCP bool `json:"tcp"`
 	}
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return err
@@ -75,6 +77,7 @@ func (p *PeerConfig) UnmarshalJSON(b []byte) error {
 	p.Addr = raw.Addr
 	p.VirtualIP = raw.VirtualIP
 	p.Name = raw.Name
+	p.TCP = raw.TCP
 	if len(raw.StaticPub) > 0 {
 		pub, err := decodeKeyJSON(raw.StaticPub)
 		if err != nil {
@@ -93,7 +96,8 @@ func (p PeerConfig) MarshalJSON() ([]byte, error) {
 		StaticPub string `json:"staticPub"`
 		VirtualIP string `json:"virtualIp"`
 		Name      string `json:"name,omitempty"`
-	}{p.NodeID, p.Addr, hex.EncodeToString(p.StaticPub), p.VirtualIP, p.Name})
+		TCP       bool   `json:"tcp,omitempty"`
+	}{p.NodeID, p.Addr, hex.EncodeToString(p.StaticPub), p.VirtualIP, p.Name, p.TCP})
 }
 
 // decodeKeyJSON 解析公钥：64 hex 或 base64（Std / Raw 都试）。

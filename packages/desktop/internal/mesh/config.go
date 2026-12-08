@@ -36,6 +36,14 @@ type Config struct {
 	// 跳过双栈监听就交给 "udp"：Go 对通配地址一律给 AF_INET6 双栈 socket，
 	// 那样开关等于没写（真机实测 `Listen=0.0.0.0:51820` 仍绑 `[::]:51820`）。
 	DisableListenDual bool `json:"disableListenDual"`
+	// TCPListen 是可选的 TCP 直连监听地址（如 "0.0.0.0:51820"），留空 = 关闭。
+	//
+	// 用途：UDP 被运营商限速 / 阻断，或对端只能出 TCP 时，仍能建立点对点直连。
+	// 与「经中继转发」不同，这里是直连：端到端身份与加密仍由 Noise IKpsk2
+	// 与本机设备准入闸门保障，TCP 只更换传输层。
+	//
+	// 与 Listen（UDP）互不影响：可以只开其一，也可以两个都开（同端口号不冲突）。
+	TCPListen string `json:"tcpListen,omitempty"`
 	// PublicAddr 是手工声明的外网地址（`ip:port`），用于路由器端口映射 / DMZ /
 	// 公网 IPv6 这类「STUN 看不准但确实可达」的场景。填了就按**固定端口**
 	// 注入候选并排在候选表最前（不按偏移展开、不参与端口校准）。
@@ -115,6 +123,11 @@ type RelayServerConfig struct {
 	// Blind 表示这是**零知识公共盲中继**（`mobihop-relay --relay-only`）：
 	// 按 PSK 派生的 `room_tag` 分房，不需要令牌（Token 可留空）。
 	Blind bool `json:"blind"`
+	// TCP 表示用 TCP 连这台中继，而不是 UDP（UDP 被限速 / 阻断时开启）。
+	//
+	// 前提是中继侧开了 `--tcp-listen`；对端没开时连接会失败并退避重连，
+	// 不影响其它通路。
+	TCP bool `json:"tcp,omitempty"`
 }
 
 // PeerConfig 是静态对端（seed）配置。
@@ -126,6 +139,11 @@ type PeerConfig struct {
 	StaticPub []byte // X25519 静态公钥（32 字节）；IK 握手需预知
 	VirtualIP string // 对端虚拟 IP（如 "10.96.0.2"），用于 IP 包→NodeID 查表
 	Name      string `json:"name,omitempty"` // 设备名/别名，仅用于面板展示
+	// TCP 表示用 TCP 直连这个对端（对端需开启 TCPListen）。
+	//
+	// Addr 仍填同一台机器的 host:port：开 TCP 时按它走 TCP，不开时走 UDP。
+	// 两种传输共用同一套身份与加密，只是承载不同。
+	TCP bool `json:"tcp,omitempty"`
 }
 
 // ParsePublicAddr 解析 `public_addr`，同时接受 `1.2.3.4:51820`、`[240e::1]:51820`
@@ -171,6 +189,13 @@ func (c *Config) Validate() error {
 	}
 	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
 		return fmt.Errorf("mesh config: UDP 监听需填写地址和端口")
+	}
+	// TCP 直连监听：可选，填了就必须是合法 host:port。
+	// 端口 0 不拦（由内核分配），但要在启动日志里打出实际端口，否则对端无从配置。
+	if s := strings.TrimSpace(c.TCPListen); s != "" {
+		if _, _, err := net.SplitHostPort(s); err != nil {
+			return fmt.Errorf("mesh config: TCP 监听需填写地址和端口")
+		}
 	}
 	if c.VirtualIP == "" {
 		return fmt.Errorf("mesh config: VirtualIP 不能为空")

@@ -117,6 +117,10 @@ type meshLifecycle struct {
 	drops     dropCounters
 	statsStop chan struct{}
 
+	// tcpListen 是 TCP 直连监听（TCPListen 为空时为 nil）。
+	// 与 UDP 并行工作：任何一侧通了都算连通，上层不区分承载。
+	tcpListen *tcpTransport
+
 	// 阶段 2：降级控制器与 UDP 探针
 	degrade   *DegradeController
 	probes    *ProbeTracker
@@ -313,6 +317,19 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 	m.cancel = cancel
 	m.runCtx = runCtx
 
+	// 3.5 TCP 直连监听（可选）。失败**不阻断启动**：UDP / 中继照常工作，
+	// 只是少一条回退通路 —— 为了一个可选能力让整个组网起不来是不划算的。
+	if s := strings.TrimSpace(m.cfg.TCPListen); s != "" {
+		if ln, tcpErr := startTCPListener(s); tcpErr != nil {
+			log.Printf("[mesh] TCP 直连监听未启用: %v", tcpErr)
+		} else {
+			m.tcpListen = ln
+			if m.cfg.Verbose {
+				log.Printf("[mesh] TCP 直连监听已就绪: %s", ln.addr.String())
+			}
+		}
+	}
+
 	// 4. FSM（sendFn 经 peer 的 PeerLink 发帧）
 	m.links = make(map[NodeID]PeerLink)
 	m.peerStatic = make(map[NodeID][]byte)
@@ -356,8 +373,14 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 	})
 
 	// 5. 为每个静态 peer 建 link + 记录虚拟 IP（用 peer NodeID 派生的占位 IP 不便，留空由实际发现填）
+	//
+	// 标记了 TCP 的对端**不建 UDP 链路**（对齐 MobiHop node.rs:2064「seed 声明 tcp：
+	// 跳过 UDP 建链，交由 TCP 传输器连接」）：UDP 链路一旦占住 links 槽位，
+	// 后面的 TCP 直连就会被判成「已有直连」而拒掉，等于 TCP 永远挂不上。
 	for _, p := range m.cfg.Peers {
-		m.links[p.NodeID] = m.hub.LinkTo(seedAddrs[p.NodeID])
+		if !p.TCP {
+			m.links[p.NodeID] = m.hub.LinkTo(seedAddrs[p.NodeID])
+		}
 		m.peerStatic[p.NodeID] = append([]byte(nil), p.StaticPub...)
 		m.vipTable.Add(net.ParseIP(p.VirtualIP), p.NodeID)
 	}
@@ -489,6 +512,8 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 		m.wg.Add(1)
 		go m.roomGossipLoop(runCtx)
 	}
+	// TCP 直连（可选）：监听侧接受入站，拨号侧为标记了 TCP 的对端维持长连接。
+	m.startTCPLoops(runCtx)
 
 	// 6.0a STUN 探测（后台异步，失败只记状态）：跨 NAT 的第一步。
 	// 必须复用 m.hub 的 socket —— 换 socket 会拿到不同 NAT 映射，打洞端口对不上。
@@ -870,6 +895,7 @@ func (m *meshLifecycle) sendGossipFrames(ctx context.Context, link PeerLink, ver
 		_ = link.Send(ctx, frame)
 	}
 }
+
 // tunToPeersLoop：TUN 读 IP 包 → 加密 → PeerLink 发送。
 func (m *meshLifecycle) tunToPeersLoop(ctx context.Context) {
 	defer m.wg.Done()
@@ -1238,8 +1264,14 @@ func (m *meshLifecycle) Stop() error {
 	}
 	tun, hub, degrade := m.tun, m.hub, m.degrade
 	room := m.room
+	tcpLn := m.tcpListen
 	m.cancel()
 	m.mu.Unlock()
+
+	// 关掉 TCP 监听，唤醒阻塞在 Accept 上的循环。
+	if tcpLn != nil {
+		_ = tcpLn.Close()
+	}
 
 	m.portMapMu.Lock()
 	pm := m.portMap
@@ -1272,6 +1304,7 @@ func (m *meshLifecycle) Stop() error {
 	m.links = nil
 	m.recvLoops = nil
 	m.degrade = nil
+	m.tcpListen = nil
 	m.mu.Unlock()
 	return nil
 }
@@ -1452,6 +1485,10 @@ func peerTransportName(link PeerLink) string {
 		return ""
 	case *WssRoomPeer, *WssLink:
 		return "wss"
+	case *TcpLink:
+		// TCP 直连必须与 UDP 区分：面板要能看出「这条是 TCP 回退通路」，
+		// 否则 UDP 被限速时用户会误以为 UDP 直连仍然正常。
+		return "tcp"
 	}
 	if link.IsRelayed() {
 		return "relay"

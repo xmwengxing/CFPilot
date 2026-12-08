@@ -1049,6 +1049,11 @@ func (m *meshLifecycle) beginProbe(peer NodeID, cands []Candidate, nonce uint64)
 		return
 	}
 	deadline := time.Now().Add(punchProbeWindow)
+	// 打不通时最需要知道的就是「到底往哪些地址发过包」：候选数量对不上、
+	// 反射地址缺失、地址族被过滤，都只在这条日志里看得出来。
+	if m.cfg.Verbose {
+		log.Printf("[mesh] 打洞探测目标 peer=%x 数量=%d: %v", peer[:4], len(targets), targets)
+	}
 	// 宽幅端口扫描只在本端对称、对端锥形时启用（见 shouldSprayHardSym）：
 	// 双方都对称时单轮命中率过低，配额应留给多 socket 打洞而不是重复包。
 	spray := shouldSprayHardSym(hardSym, usable)

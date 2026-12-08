@@ -134,6 +134,8 @@
       --line: var(--border);
     }
 
+    /* color-mix() 需要 Safari 16.2 / WebKitGTK 2.40；macOS 12 与旧版 Linux 不支持。
+       相关混色规则前面都留了一行同色系实色回退，新增混色也要成对书写。 */
     * { box-sizing: border-box; margin: 0; padding: 0; }
     html, body { height: 100%; }
     body {
@@ -467,6 +469,7 @@
     }
     /* 强调卡：一键优选等主推操作（只用边框层级，不用渐变/发光） */
     .card.accent {
+      border-color: var(--primary-soft);
       border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
     }
 
@@ -610,9 +613,13 @@
       background: var(--bg-hover); border-color: var(--border-strong);
     }
     .btn.danger, .btn-danger {
-      background: var(--err-bg); border-color: color-mix(in srgb, var(--err) 35%, transparent); color: var(--err);
+      background: var(--err-bg); border-color: var(--err); color: var(--err);
+      border-color: color-mix(in srgb, var(--err) 35%, transparent);
     }
-    .btn.danger:hover:not(:disabled), .btn-danger:hover:not(:disabled) { background: color-mix(in srgb, var(--err) 18%, transparent); }
+    .btn.danger:hover:not(:disabled), .btn-danger:hover:not(:disabled) {
+      background: var(--err-bg);
+      background: color-mix(in srgb, var(--err) 18%, transparent);
+    }
     .btn.sm { padding: var(--space-1) var(--space-2); font-size: var(--text-sm); border-radius: var(--radius-sm); }
     .btn.icon-btn { padding: var(--space-1) var(--space-2); font-size: var(--text-md); line-height: 1; }
     .btn:disabled { opacity: .45; cursor: not-allowed; }
@@ -667,6 +674,7 @@
       outline-offset: 2px;
     }
     .switch-box:has(input[type="checkbox"]:checked) {
+      border-color: var(--primary);
       border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
       background: var(--primary-soft);
     }
@@ -698,10 +706,10 @@
       padding: var(--space-1) var(--space-2); border-radius: var(--radius-full);
       border: 1px solid transparent;
     }
-    .badge.ok { background: var(--ok-bg); color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
-    .badge.warn { background: var(--warn-bg); color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
-    .badge.err { background: var(--err-bg); color: var(--err); border-color: color-mix(in srgb, var(--err) 35%, transparent); }
-    .badge.info { background: var(--primary-soft); color: var(--info-text); border-color: color-mix(in srgb, var(--primary) 35%, transparent); }
+    .badge.ok { background: var(--ok-bg); color: var(--ok); border-color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
+    .badge.warn { background: var(--warn-bg); color: var(--warn); border-color: var(--warn); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+    .badge.err { background: var(--err-bg); color: var(--err); border-color: var(--err); border-color: color-mix(in srgb, var(--err) 35%, transparent); }
+    .badge.info { background: var(--primary-soft); color: var(--info-text); border-color: var(--primary); border-color: color-mix(in srgb, var(--primary) 35%, transparent); }
     .pill {
       padding: var(--space-1) var(--space-3); border-radius: var(--radius-full);
       background: var(--bg-hover); border: 1px solid var(--border);
@@ -737,14 +745,16 @@
        提示框
        -------------------------------------------------------------- */
     .secure {
-      background: var(--ok-bg); border: 1px solid color-mix(in srgb, var(--ok) 30%, transparent);
+      background: var(--ok-bg); border: 1px solid var(--ok);
+      border-color: color-mix(in srgb, var(--ok) 30%, transparent);
       border-radius: var(--radius-md); padding: var(--space-3) var(--space-4);
       font-size: var(--text-sm); line-height: 1.55; color: var(--text-secondary);
     }
     .secure b { color: var(--ok); }
     /* 警示框：用于「先关代理」这类必须看见的提醒 */
     .warnbox {
-      background: var(--warn-bg); border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
+      background: var(--warn-bg); border: 1px solid var(--warn);
+      border-color: color-mix(in srgb, var(--warn) 35%, transparent);
       border-radius: var(--radius-md); padding: var(--space-3) var(--space-4);
       font-size: var(--text-sm); line-height: 1.55; color: var(--text-secondary);
     }
@@ -769,9 +779,9 @@
       font-weight: 500; font-size: var(--text-xs);
       background: var(--surface-sunken); border-color: transparent;
     }
-    .cred-alert.danger { background: var(--err-bg); border-color: color-mix(in srgb, var(--err) 45%, transparent); color: var(--err); }
-    .cred-alert.warn { background: var(--warn-bg); border-color: color-mix(in srgb, var(--warn) 45%, transparent); color: var(--warn); }
-    .cred-alert.ok { background: var(--ok-bg); border-color: color-mix(in srgb, var(--ok) 45%, transparent); color: var(--ok); }
+    .cred-alert.danger { background: var(--err-bg); border-color: var(--err); border-color: color-mix(in srgb, var(--err) 45%, transparent); color: var(--err); }
+    .cred-alert.warn { background: var(--warn-bg); border-color: var(--warn); border-color: color-mix(in srgb, var(--warn) 45%, transparent); color: var(--warn); }
+    .cred-alert.ok { background: var(--ok-bg); border-color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, transparent); color: var(--ok); }
 
     /* 运行状态：左右分栏，中间竖线，避免整块占满页面宽度 */
     .rt-grid {
@@ -1031,6 +1041,7 @@
     .fold[open] > summary::after {
       content: '收起 ▴';
       background: var(--primary-soft);
+      border-color: var(--primary);
       border-color: color-mix(in srgb, var(--primary) 45%, transparent);
       color: var(--info-text);
     }
@@ -1330,6 +1341,7 @@
     details.flow-note[open] > summary::after {
       content: '收起 ▴';
       background: var(--primary-soft);
+      border-color: var(--primary);
       border-color: color-mix(in srgb, var(--primary) 45%, transparent);
       color: var(--info-text);
     }
@@ -1353,11 +1365,13 @@
     }
     .topo-pill.ghost { font-weight: 500; color: var(--text-muted); }
     .topo-pill.ok {
-      color: var(--ok); border-color: color-mix(in srgb, var(--ok) 40%, transparent);
+      color: var(--ok); border-color: var(--ok);
+      border-color: color-mix(in srgb, var(--ok) 40%, transparent);
       background: var(--ok-bg);
     }
     .topo-pill.warn {
-      color: var(--warn); border-color: color-mix(in srgb, var(--warn) 40%, transparent);
+      color: var(--warn); border-color: var(--warn);
+      border-color: color-mix(in srgb, var(--warn) 40%, transparent);
       background: var(--warn-bg);
     }
 
@@ -1594,7 +1608,8 @@
     .mesh-info-warn {
       display: flex; align-items: center; justify-content: space-between; gap: var(--space-3);
       margin: var(--space-2) 0 var(--space-3); padding: var(--space-2) var(--space-3); border-radius: var(--radius-md);
-      border: 1px solid color-mix(in srgb, var(--warn) 40%, transparent);
+      border: 1px solid var(--warn);
+      border-color: color-mix(in srgb, var(--warn) 40%, transparent);
       background: var(--warn-bg);
     }
     .mesh-info-warn[hidden] { display: none; }

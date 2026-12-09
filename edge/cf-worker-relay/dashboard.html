@@ -94,11 +94,10 @@
     border-right: 1px solid var(--line);
   }
   .brand-mark { display: flex; align-items: center; gap: 12px; font-weight: 750; letter-spacing: .3px; }
-  .brand-mark .glyph {
-    width: 42px; height: 42px; border-radius: 13px; display: grid; place-items: center;
-    background: linear-gradient(145deg, var(--cyan), #0b8fb0); color: #031019;
-    box-shadow: 0 8px 24px rgba(39, 211, 245, .32); font-size: 20px;
-  }
+  .brand-mark .brand-glyph { width: 42px; height: 42px; flex: none; }
+  .brand-mark .brand-glyph-band { stroke: url(#mh-edge-mark); }
+  html[data-theme="light"] .brand-mark .brand-glyph-band { stroke: url(#mh-edge-mark-light); }
+  .brand-mark .brand-wordmark { display: block; height: 38px; width: auto; color: var(--text); }
   .brand-mark small { display: block; color: var(--muted); font-size: 11px; font-weight: 500; letter-spacing: 1.4px; }
   .auth-brand h1 { margin: 44px 0 14px; font-size: clamp(25px, 3.2vw, 36px); line-height: 1.2; letter-spacing: -.6px; }
   .auth-brand p { color: var(--muted); max-width: 36ch; margin: 0; }
@@ -144,7 +143,8 @@
     border-bottom: 1px solid var(--line); backdrop-filter: blur(18px);
   }
   .topbar .brand-mark { margin-right: auto; }
-  .topbar .brand-mark .glyph { width: 34px; height: 34px; border-radius: 10px; font-size: 16px; }
+  .topbar .brand-mark .brand-glyph { width: 34px; height: 34px; }
+  .topbar .brand-mark .brand-wordmark { height: 31px; }
   .topbar .brand-mark small { letter-spacing: 1.1px; }
   .top-actions { display: flex; align-items: center; gap: 8px; }
   .icon-btn {
@@ -374,6 +374,7 @@
 </style>
 </head>
 <body>
+<svg width="0" height="0" aria-hidden="true" focusable="false" style="position:absolute"><defs><linearGradient id="mh-edge-mark" gradientUnits="userSpaceOnUse" x1="-50" y1="-48.33" x2="50" y2="48.33"><stop offset="0" stop-color="#22d3ee"/><stop offset="0.5" stop-color="#818cf8"/><stop offset="1" stop-color="#a855f7"/></linearGradient><linearGradient id="mh-edge-mark-light" gradientUnits="userSpaceOnUse" x1="-50" y1="-48.33" x2="50" y2="48.33"><stop offset="0" stop-color="#0891b2"/><stop offset="0.5" stop-color="#4f46e5"/><stop offset="1" stop-color="#7c3aed"/></linearGradient><mask id="mh-edge-mark-gap" maskUnits="userSpaceOnUse" x="-58" y="-56.33" width="116" height="112.66"><rect x="-58" y="-56.33" width="116" height="112.66" fill="#fff"/><path d="M -18.24 -34.33 L 21.97 35.33" fill="none" stroke="#000" stroke-width="20.2" stroke-linecap="round"/></mask></defs></svg>
 <a class="skip" href="#main">跳到主要内容</a>
 
 <!-- 登录 / 初始化 -->
@@ -381,8 +382,8 @@
   <div class="auth-shell">
     <div class="auth-brand">
       <div class="brand-mark">
-        <div class="glyph" aria-hidden="true">◈</div>
-        <div>MobiHop<small>EDGE OBSERVABILITY</small></div>
+        <svg class="brand-glyph" viewBox="0 0 128 128" aria-hidden="true" focusable="false"><g transform="translate(64 64)"><g class="brand-glyph-band" fill="none" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"><path d="M 42.5 1 L 42.5 -27.83 A 13 13 0 0 0 18.24 -34.33 L -21.97 35.33 A 11 11 0 0 1 -42.5 29.83 L -42.5 1" mask="url(#mh-edge-mark-gap)"/><path d="M -42.5 1 L -42.5 -27.83 A 13 13 0 0 1 -18.24 -34.33 L 21.97 35.33 A 11 11 0 0 0 42.5 29.83 L 42.5 1"/></g></g></svg>
+        <div><svg class="brand-wordmark" viewBox="-12 -118.5 532 165" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"><path d="M 0 0 L 0 -100 L 42 -30 L 84 -100 L 84 0"/><path d="M 156 -35 A 28.5 28.5 0 1 1 99 -35 A 28.5 28.5 0 1 1 156 -35"/><path d="M 171 0 L 171 -100"/><path d="M 228 -35 A 28.5 28.5 0 1 1 171 -35 A 28.5 28.5 0 1 1 228 -35"/><path d="M 248 0 L 248 -70"/><path d="M 281 0 L 281 -100 M 351 0 L 351 -100 M 281 -50 L 351 -50"/><path d="M 423 -35 A 28.5 28.5 0 1 1 366 -35 A 28.5 28.5 0 1 1 423 -35"/><path d="M 438 28 L 438 -70"/><path d="M 495 -35 A 28.5 28.5 0 1 1 438 -35 A 28.5 28.5 0 1 1 495 -35"/></g><circle cx="248" cy="-91.94" r="8.06" fill="currentColor" stroke="none"/></svg><small>EDGE OBSERVABILITY</small></div>
       </div>
       <div>
         <h1>看见每一条<br>边缘链路的呼吸。</h1>
@@ -437,8 +438,8 @@
 <div id="app-view" class="app hidden">
   <header class="topbar">
     <div class="brand-mark">
-      <div class="glyph" aria-hidden="true">◈</div>
-      <div>MobiHop<small>CLOUD RELAY / NOC</small></div>
+      <svg class="brand-glyph" viewBox="0 0 128 128" aria-hidden="true" focusable="false"><g transform="translate(64 64)"><g class="brand-glyph-band" fill="none" stroke-width="15" stroke-linecap="round" stroke-linejoin="round"><path d="M 42.5 1 L 42.5 -27.83 A 13 13 0 0 0 18.24 -34.33 L -21.97 35.33 A 11 11 0 0 1 -42.5 29.83 L -42.5 1" mask="url(#mh-edge-mark-gap)"/><path d="M -42.5 1 L -42.5 -27.83 A 13 13 0 0 1 -18.24 -34.33 L 21.97 35.33 A 11 11 0 0 0 42.5 29.83 L 42.5 1"/></g></g></svg>
+      <div><svg class="brand-wordmark" viewBox="-12 -118.5 532 165" aria-hidden="true" focusable="false"><g fill="none" stroke="currentColor" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"><path d="M 0 0 L 0 -100 L 42 -30 L 84 -100 L 84 0"/><path d="M 156 -35 A 28.5 28.5 0 1 1 99 -35 A 28.5 28.5 0 1 1 156 -35"/><path d="M 171 0 L 171 -100"/><path d="M 228 -35 A 28.5 28.5 0 1 1 171 -35 A 28.5 28.5 0 1 1 228 -35"/><path d="M 248 0 L 248 -70"/><path d="M 281 0 L 281 -100 M 351 0 L 351 -100 M 281 -50 L 351 -50"/><path d="M 423 -35 A 28.5 28.5 0 1 1 366 -35 A 28.5 28.5 0 1 1 423 -35"/><path d="M 438 28 L 438 -70"/><path d="M 495 -35 A 28.5 28.5 0 1 1 438 -35 A 28.5 28.5 0 1 1 495 -35"/></g><circle cx="248" cy="-91.94" r="8.06" fill="currentColor" stroke="none"/></svg><small>CLOUD RELAY / NOC</small></div>
     </div>
     <div class="top-actions">
       <span id="clock" class="clock" aria-label="当前时间"></span>

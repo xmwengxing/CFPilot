@@ -105,6 +105,9 @@ func applyAppBundle(newFile string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if err := checkBundleReplaceable(bundle); err != nil {
+		return "", err
+	}
 
 	stagedDir, stagedApp, err := extractAppFromDMG(newFile)
 	if err != nil {
@@ -211,6 +214,34 @@ func verifyBundleSignature(app string) error {
 	return nil
 }
 
+// checkBundleReplaceable 在退出主进程之前确认整包替换真的能落地。
+//
+// 两种位置必然失败，必须在界面还活着的时候报错：
+//   - App Translocation：直接双击下载目录里的 .app 时，macOS 会把它挂载到
+//     /private/var/folders/.../AppTranslocation/... 的只读副本里运行，
+//     原路径不可写；
+//   - 只读卷 / 无写权限目录：从 dmg 里直接运行，或 /Applications 归管理员
+//     所有而当前用户无写权限。
+//
+// 不预检的后果：界面已经显示「正在重启」，主进程退出后脚本才在改名处失败，
+// 用户看到的是「程序退出了，但没有再起来」。
+func checkBundleReplaceable(bundle string) error {
+	real := bundle
+	if resolved, err := filepath.EvalSymlinks(bundle); err == nil {
+		real = resolved
+	}
+	if strings.Contains(bundle, "/AppTranslocation/") || strings.Contains(real, "/AppTranslocation/") {
+		return fmt.Errorf("当前程序是从下载位置直接打开的只读副本，无法自动替换；请先把 CFPilot.app 拖到「应用程序」文件夹，再打开后更新")
+	}
+	parent := filepath.Dir(real)
+	probe, err := os.MkdirTemp(parent, ".cfpilot-update-probe-")
+	if err != nil {
+		return fmt.Errorf("当前程序所在目录不可写（%s），无法自动替换；请把 CFPilot.app 移到有写权限的目录（例如「应用程序」）后再更新", parent)
+	}
+	_ = os.Remove(probe)
+	return nil
+}
+
 // spawnAppBundleSwap 生成替换脚本并拉起，随后本进程可以退出。
 func spawnAppBundleSwap(originalArgs []string) error {
 	bundleSwapState.mu.Lock()
@@ -251,22 +282,24 @@ func spawnAppBundleSwap(originalArgs []string) error {
 func appSwapScript(swap *bundleSwap, pid int, args []string, relaunch bool) string {
 	q := shellQuote
 
-	var reopen strings.Builder
+	relaunchFlag := "0"
 	if relaunch {
-		reopen.WriteString("open -n -a " + q(swap.bundle))
-		if len(args) > 0 {
-			// 用户显式给过的 --port / --console 等原样透传，与 Windows helper 同口径。
-			reopen.WriteString(" --args")
-			for _, a := range args {
-				reopen.WriteString(" " + q(a))
-			}
+		relaunchFlag = "1"
+	}
+
+	// 用户显式给过的 --port / --console 等原样透传，与 Windows helper 同口径。
+	var openArgs strings.Builder
+	if len(args) > 0 {
+		openArgs.WriteString(" --args")
+		for _, a := range args {
+			openArgs.WriteString(" " + q(a))
 		}
-		reopen.WriteString("\n")
 	}
 
 	return `#!/bin/sh
 # 由 CFPilot 生成：等旧进程退出 → 整体替换 .app → 重新打开。
-# 任何一步失败都尽量把旧包放回去，绝不留下半坏的安装。
+# 任何一步失败都尽量把旧包放回去并重新打开旧版本，绝不留下半坏的安装，
+# 也不让用户停留在「程序退出了但没再起来」的状态。
 set -u
 
 PID=` + strconv.Itoa(pid) + `
@@ -274,13 +307,39 @@ BUNDLE=` + q(swap.bundle) + `
 STAGED=` + q(swap.staged) + `
 STAGED_DIR=` + q(swap.stagedDir) + `
 OLD=` + q(swap.old) + `
+RELAUNCH=` + relaunchFlag + `
+LOG="${CFPILOT_UPDATE_LOG:-$HOME/.cfpilot-gui/update.log}"
+
+# 日志拿不到也不影响替换：打不开就静默继续。
+if mkdir -p "$(dirname "$LOG")" 2>/dev/null && : >>"$LOG" 2>/dev/null; then
+  exec >>"$LOG" 2>&1
+fi
+echo "---- $(date '+%Y-%m-%d %H:%M:%S') 开始替换 $BUNDLE"
+
+# 打开指定 .app；连续失败时重试。RELAUNCH=0 只用于单元测试。
+relaunch() {
+  [ "$RELAUNCH" = "1" ] || return 0
+  app="$1"
+  [ -d "$app" ] || return 1
+  i=0
+  while [ "$i" -lt 5 ]; do
+    if open -n -a "$app"` + openArgs.String() + `; then
+      echo "已重新打开 $app"
+      return 0
+    fi
+    i=$((i + 1))
+    sleep 1
+  done
+  echo "重新打开 $app 失败"
+  return 1
+}
 
 # 最多等 60 秒（300 × 0.2s）：进程卡死时不能让用户以为「点了没反应」
 n=0
 while kill -0 "$PID" 2>/dev/null; do
   n=$((n + 1))
   if [ "$n" -gt 300 ]; then
-    echo "等待旧进程退出超时，放弃替换" >&2
+    echo "等待旧进程退出超时，放弃替换"
     exit 1
   fi
   sleep 0.2
@@ -289,22 +348,34 @@ done
 rm -rf "$OLD"
 if [ -d "$BUNDLE" ]; then
   if ! mv "$BUNDLE" "$OLD"; then
-    echo "旧包改名失败（目录不可写？）" >&2
+    echo "旧包改名失败（目录不可写？）"
+    relaunch "$BUNDLE"
     exit 1
   fi
 fi
 
 if ! ditto "$STAGED" "$BUNDLE"; then
-  echo "复制新版本失败，正在回滚" >&2
+  echo "复制新版本失败，正在回滚"
   rm -rf "$BUNDLE"
   [ -d "$OLD" ] && mv "$OLD" "$BUNDLE"
+  relaunch "$BUNDLE"
   exit 1
 fi
 
 # 用户手动装过的 dmg 会给 .app 打 quarantine 标记，不清掉新版本会被拦。
 xattr -dr com.apple.quarantine "$BUNDLE" 2>/dev/null || true
 
-` + reopen.String() + `
+if ! relaunch "$BUNDLE"; then
+  echo "新版本无法打开，回滚到旧版本"
+  if [ -d "$OLD" ]; then
+    rm -rf "$BUNDLE"
+    if mv "$OLD" "$BUNDLE"; then
+      relaunch "$BUNDLE" || true
+    fi
+  fi
+  exit 1
+fi
+
 rm -rf "$OLD" "$STAGED_DIR"
 rm -f "$0"
 `

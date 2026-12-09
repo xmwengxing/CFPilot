@@ -42,7 +42,9 @@ func TestAppSwapScriptReplacesBundle(t *testing.T) {
 	scriptPath := filepath.Join(tmp, "swap.sh")
 	writeFile(t, scriptPath, script)
 
-	out, err := exec.Command("/bin/sh", scriptPath).CombinedOutput()
+	cmd := exec.Command("/bin/sh", scriptPath)
+	cmd.Env = append(os.Environ(), "CFPILOT_UPDATE_LOG="+filepath.Join(tmp, "update.log"))
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("脚本执行失败：%v\n%s\n--- 脚本 ---\n%s", err, out, script)
 	}
@@ -83,7 +85,9 @@ func TestAppSwapScriptRollsBackOnCopyFailure(t *testing.T) {
 	scriptPath := filepath.Join(tmp, "swap.sh")
 	writeFile(t, scriptPath, appSwapScript(swap, 999999, nil, false))
 
-	if out, err := exec.Command("/bin/sh", scriptPath).CombinedOutput(); err == nil {
+	cmd := exec.Command("/bin/sh", scriptPath)
+	cmd.Env = append(os.Environ(), "CFPILOT_UPDATE_LOG="+filepath.Join(tmp, "update.log"))
+	if out, err := cmd.CombinedOutput(); err == nil {
 		t.Fatalf("复制失败时脚本应当返回非零，实际成功：%s", out)
 	}
 
@@ -124,6 +128,98 @@ func TestAppBundlePathRejectsNonBundle(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), ".app") {
 		t.Errorf("错误信息应提示 .app，实际 %v", err)
+	}
+}
+
+// 替换失败时必须把用户的应用重新打开 —— 否则界面已经说过「正在重启」，
+// 结果进程退出后再也没起来，用户只能手动去启动。
+func TestAppSwapScriptRelaunchesOldBundleOnCopyFailure(t *testing.T) {
+	tmp := t.TempDir()
+
+	oldExe := filepath.Join(tmp, "CFPilot.app", "Contents", "MacOS", "CFPilot")
+	mkdirAll(t, filepath.Dir(oldExe))
+	writeFile(t, oldExe, "old")
+
+	// 用假的 open 记录调用参数，避免测试真的拉起一个 .app。
+	bin := filepath.Join(tmp, "bin")
+	mkdirAll(t, bin)
+	opened := filepath.Join(tmp, "opened.txt")
+	openPath := filepath.Join(bin, "open")
+	writeFile(t, openPath, "#!/bin/sh\nprintf '%s\\n' \"$@\" >> "+shellQuote(opened)+"\nexit 0\n")
+	if err := os.Chmod(openPath, 0o755); err != nil {
+		t.Fatalf("chmod 失败：%v", err)
+	}
+
+	swap := &bundleSwap{
+		bundle:    filepath.Join(tmp, "CFPilot.app"),
+		staged:    filepath.Join(tmp, "missing.app"), // 不存在 → ditto 失败
+		stagedDir: filepath.Join(tmp, "missing"),
+		old:       filepath.Join(tmp, "CFPilot.app") + ".old",
+	}
+	scriptPath := filepath.Join(tmp, "swap.sh")
+	writeFile(t, scriptPath, appSwapScript(swap, 999999, []string{"--port", "19799"}, true))
+
+	cmd := exec.Command("/bin/sh", scriptPath)
+	cmd.Env = append(os.Environ(),
+		"PATH="+bin+":"+os.Getenv("PATH"),
+		"CFPILOT_UPDATE_LOG="+filepath.Join(tmp, "update.log"),
+	)
+	if out, err := cmd.CombinedOutput(); err == nil {
+		t.Fatalf("复制失败时脚本应当返回非零，实际成功：%s", out)
+	}
+
+	data, err := os.ReadFile(opened)
+	if err != nil {
+		t.Fatalf("回滚后应当重新打开旧包，实际没有调用 open：%v", err)
+	}
+	args := string(data)
+	if !strings.Contains(args, swap.bundle) {
+		t.Errorf("open 应当指向旧包 %s，实际 %q", swap.bundle, args)
+	}
+	if !strings.Contains(args, "--port") || !strings.Contains(args, "19799") {
+		t.Errorf("重新打开时应原样透传启动参数，实际 %q", args)
+	}
+}
+
+// 从下载目录直接打开时，macOS 会用 AppTranslocation 的只读副本运行，
+// 必须在退出主进程前拦住。
+func TestCheckBundleReplaceableRejectsTranslocation(t *testing.T) {
+	err := checkBundleReplaceable("/private/var/folders/ab/AppTranslocation/1234-5678/d/CFPilot.app")
+	if err == nil {
+		t.Fatal("AppTranslocation 路径应当被拒绝")
+	}
+	if !strings.Contains(err.Error(), "只读副本") {
+		t.Errorf("错误信息应当说明只读副本，实际 %v", err)
+	}
+}
+
+func TestCheckBundleReplaceableAcceptsWritableDir(t *testing.T) {
+	dir := t.TempDir()
+	bundle := filepath.Join(dir, "CFPilot.app")
+	mkdirAll(t, bundle)
+	if err := checkBundleReplaceable(bundle); err != nil {
+		t.Fatalf("可写目录不应被拒绝：%v", err)
+	}
+}
+
+func TestCheckBundleReplaceableRejectsReadOnlyDir(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root 不受目录权限限制")
+	}
+	dir := t.TempDir()
+	bundle := filepath.Join(dir, "CFPilot.app")
+	mkdirAll(t, bundle)
+	if err := os.Chmod(dir, 0o555); err != nil {
+		t.Fatalf("chmod 失败：%v", err)
+	}
+	defer os.Chmod(dir, 0o755)
+
+	err := checkBundleReplaceable(bundle)
+	if err == nil {
+		t.Fatal("只读目录应当被拒绝")
+	}
+	if !strings.Contains(err.Error(), "不可写") {
+		t.Errorf("错误信息应当说明目录不可写，实际 %v", err)
 	}
 }
 

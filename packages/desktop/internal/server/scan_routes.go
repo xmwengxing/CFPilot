@@ -214,6 +214,13 @@ type scanRequest struct {
 
 	// 自定义候选（留空则自动从网段采样）
 	Candidates string `json:"candidates"`
+	// MergedSources 是选中参与本次优选的数据源清单 ID。
+	//
+	// 与 Candidates 可以同时存在：清单地址与手填地址合并去重后一起测，
+	// 结果按来源分组，用户才能看到「清单比网段采样快多少」。
+	MergedSources []string `json:"mergedSources"`
+	// SampleSources 为 true 表示即使给了 Candidates 也要追加网段采样。
+	SampleSources bool `json:"sampleSources"`
 	// 端口，默认 443
 	Port int `json:"port"`
 
@@ -279,18 +286,22 @@ func (s *Server) handleScanRun(w http.ResponseWriter, r *http.Request) {
 	host = strings.TrimPrefix(host, "http://")
 	host = strings.TrimSuffix(host, "/")
 
-	// 候选：用户给了就用用户的，否则从网段采样
-	var candidates []string
-	if strings.TrimSpace(req.Candidates) != "" {
-		candidates = scan.ParseCandidateList(req.Candidates)
-		// ⚠️ 自定义清单是「有多少就试多少」，没有采样预算兜着。
+	// 候选来源：网段采样 / 手填列表 / 数据源清单三者可同时生效。
+	//
+	// 「补采网段」判据：请求里没带候选、或者界面明确要求合并采样，
+	// 都算要网段候选。旧客户端不带 mergedSources，行为与历史一致。
+	customRaw := strings.TrimSpace(req.Candidates)
+	sourceIDs := normalizeSourceIDs(req.MergedSources)
+	wantSample := customRaw == "" || req.SampleSources
+	if customRaw != "" {
+		// ⚠️ 手填清单是「有多少就试多少」，没有采样预算兜着。
 		// 一次几万个候选 = 对几万个边缘 IP 逐个握手：
 		// 本机扛不住，也会成为平台风控的典型特征。
-		if len(candidates) > maxCustomCandidates {
+		if got := len(scan.ParseCandidateList(customRaw)); got > maxCustomCandidates {
 			writeJSON(w, http.StatusBadRequest, map[string]any{
 				"error": fmt.Sprintf(
-					"自定义候选 %d 个，超过上限 %d —— 请分批，或改用「默认（网段采样）」",
-					len(candidates), maxCustomCandidates),
+					"手填候选 %d 个，超过上限 %d —— 请分批；清单来源请用「数据源清单」选择，不占这条上限",
+					got, maxCustomCandidates),
 			})
 			return
 		}
@@ -323,17 +334,28 @@ func (s *Server) handleScanRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	if len(candidates) == 0 {
-		sample := req.Sample
-		if sample <= 0 {
-			sample = 500
+	var sample []string
+	if wantSample {
+		sampleNum := req.Sample
+		if sampleNum <= 0 {
+			sampleNum = 500
 		}
-		candidates = s.sampleCandidates(adaptive, sample, len(req.Countries) > 0, family, extraIPv6)
+		sample = s.sampleCandidates(adaptive, sampleNum, len(req.Countries) > 0, family, extraIPv6)
 	}
+	// 拉清单放在建连之前：慢来源只推迟开始，不改变校验阶段的计时口径。
+	fetchCtx, fetchCancel := context.WithTimeout(context.Background(), candidateSourceTimeout)
+	batch := s.buildSourceBatch(fetchCtx, sample, customRaw, sourceIDs)
+	fetchCancel()
+	if err := candidateSourcePlanError(len(sample), len(scan.ParseCandidateList(customRaw)), sourceIDs, batch.Fetched); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	candidates := batch.List
 	if len(candidates) == 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "未能生成候选 IP"})
 		return
 	}
+	s.logLevel(fmt.Sprintf("候选 %d 个，来源：%s", len(candidates), strings.Join(batch.Labels, " / ")), "info")
 
 	// 同一时刻只允许一个扫描
 	s.scan.mu.Lock()
@@ -463,7 +485,11 @@ func (s *Server) handleScanRun(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		// 转成界面期望的形态
+		// 转成界面期望的形态。
+		//
+		// source 是该候选的来路标签（网段采样 / 自定义列表 / 清单名）：
+		// 结果表用它分组，界面据此算出「哪种来源更快」——
+		// 这是把清单价值讲清楚的唯一依据，不写死任何形容词。
 		entries := make([]map[string]any, 0, len(sum.Entries))
 		for _, e := range sum.Entries {
 			entries = append(entries, map[string]any{
@@ -474,6 +500,7 @@ func (s *Server) handleScanRun(w http.ResponseWriter, r *http.Request) {
 				"latency": e.Latency,
 				"tlsMs":   e.TLSMs,
 				"speed":   e.Speed,
+				"source":  batch.Input[e.IP],
 				// TCP 建连耗时与测速峰值：界面「TCP(ms)」列与质量报告要用。
 				"tcpMs":     e.TCPMs,
 				"peakSpeed": e.PeakSpeed,
@@ -492,6 +519,8 @@ func (s *Server) handleScanRun(w http.ResponseWriter, r *http.Request) {
 			// 地址族与 IPv6 环境预检结论：界面据此提示「为什么这次没有 v6 节点」
 			"family":  family,
 			"ipv6Env": ipv6Env,
+			// 按来源分组的候选数与实测均速：界面「用清单再跑一次」的对比行用它
+			"sourceSummaries": summarizeSources(batch, sum.Entries),
 		}
 
 		// ---- 结果明细分条打到日志----

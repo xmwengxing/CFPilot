@@ -506,10 +506,19 @@ interface Window {
       /**
        * 自定义候选（原始文本，留空则按网段采样）。
        *
-       * 用户导入 csv / txt / 粘贴列表时走这里 —— 后端会跳过网段采样，
-       * 直接用清洗出来的 IP。
+       * 用户导入 csv / txt / 粘贴列表时走这里。给了这一项且
+       * `sampleSources` 不为 true 时，后端只用这些地址，不追加网段采样。
        */
       candidates?: string
+      /**
+       * 一并参与本次优选的数据源清单 ID。
+       *
+       * 与 `candidates` 可以同时存在：清单地址与手填地址合并去重后一起测，
+       * 结果按来源分组，界面据此对比「哪种来源更快」。
+       */
+      mergedSources?: string[]
+      /** 为 true 表示给了 `candidates` 也追加网段采样（网段采样 + 清单 + 手填三者合并）。 */
+      sampleSources?: boolean
     }): Promise<{
       /** 同上：Go 版异步执行时只返回 `started`，结果走 SSE 的 scan-result */
       ok?: boolean
@@ -1250,6 +1259,20 @@ interface ScheduledTaskStatus {
   at: number
 }
 
+/** 优选结果的一种候选来源及其统计（界面按来源分组对比） */
+interface ScanSourceSummary {
+  /** 来源标签：网段采样 / 自定义列表 / 具体清单名 */
+  label: string
+  /** 进入候选的地址个数 */
+  count: number
+  /** 最终进入结果表的个数 */
+  passed: number
+  /** 这些结果的稳态下行均值（跳过测速时为 0） */
+  avgSpeedMBps: number
+  /** 这些结果里最快的一条 */
+  maxSpeedMBps: number
+}
+
 interface CFPilotScanResult {  entries: Array<{
     ip: string
     port: number
@@ -1259,9 +1282,13 @@ interface CFPilotScanResult {  entries: Array<{
     latency: number
     tlsMs: number
     speed: number
+    /** 该候选来自哪种来源（网段采样 / 自定义列表 / 清单名）；旧记录没有该字段 */
+    source?: string
   }>
   copyable: string
   stats: Record<string, number>
+  /** 按来源分组的候选数与实测均速 */
+  sourceSummaries?: ScanSourceSummary[]
   skippedSpeed?: boolean
   /** 解析后的地址族（auto 已解析成 v4 或 both） */
   family?: string

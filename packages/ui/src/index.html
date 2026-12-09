@@ -992,6 +992,61 @@
     body.resizing * { cursor: ns-resize !important; }
     /* 自定义列表时不参与本次优选的参数：连 label 一起变淡，避免看着像坏了 */
     .field.is-disabled { opacity: 0.5; }
+
+    /* --------------------------------------------------------------
+       候选来源胶囊（可多选）
+       --------------------------------------------------------------
+       原来是一个二选一下拉框，清单入口藏在下拉的第二项里，
+       用户不先切换模式就永远看不到它。改成可多选的胶囊：
+       三个来源同排显示、可以一起点亮，入口不再藏在条件里。
+       -------------------------------------------------------------- */
+    .source-chips { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+    .source-chip {
+      display: inline-flex; align-items: center; gap: var(--space-1);
+      padding: var(--space-1) var(--space-3); border-radius: var(--radius-full);
+      border: 1px solid var(--border); background: var(--bg-elevated);
+      color: var(--text-secondary); font-size: var(--text-sm); font-weight: 500;
+      cursor: pointer; font-family: inherit; line-height: 1.6;
+      transition: background .15s, border-color .15s, color .15s;
+    }
+    .source-chip:hover { background: var(--bg-hover); border-color: var(--border-strong); }
+    .source-chip[aria-pressed="true"] {
+      background: var(--surface-subtle);
+      border-color: var(--primary);
+      color: var(--primary);
+    }
+    .source-chip .chip-count { font-variant-numeric: tabular-nums; opacity: .8; }
+    .source-chip.link { border-style: dashed; }
+    /* 胶囊右侧的一行明细：说明当前勾选会生成什么候选（读自后端识别结果） */
+    .source-chips-detail {
+      margin-top: var(--space-2); font-size: var(--text-xs);
+      color: var(--text-muted); display: flex; flex-wrap: wrap; gap: var(--space-3);
+    }
+    .source-chips-detail b { color: var(--text-secondary); font-weight: 500; }
+
+    /* 自定义列表折叠块：结构、内容与三个导入按钮都不变，只是默认收起 */
+    .collapsible-head {
+      display: inline-flex; align-items: center; gap: var(--space-1);
+      background: none; border: 0; padding: 0; cursor: pointer;
+      color: var(--text-secondary); font: inherit; font-size: var(--text-sm);
+    }
+    .collapsible-head:hover { color: var(--text-main); }
+    .collapsible-head .caret { transition: transform .15s ease; font-size: var(--text-xs); }
+    .collapsible-head[aria-expanded="true"] .caret { transform: rotate(90deg); }
+    .collapsible-body { margin-top: var(--space-2); }
+
+    /* 两种来源两侧对比（「用清单再跑一次」之后出现） */
+    .source-compare {
+      display: flex; flex-wrap: wrap; gap: var(--space-4);
+      margin: var(--space-2) 0 var(--space-3);
+      padding: var(--space-3); border-radius: var(--radius-md);
+      background: var(--surface-subtle); border: 1px solid var(--border);
+    }
+    .source-compare-item { min-width: 160px; flex: 1 1 0; }
+    .source-compare-item .label { font-size: var(--text-xs); color: var(--text-muted); }
+    .source-compare-item .value { font-size: var(--text-lg); font-weight: 600; font-variant-numeric: tabular-nums; }
+    .source-compare-item .sub { font-size: var(--text-xs); color: var(--text-secondary); }
+    .source-compare-foot { flex-basis: 100%; display: flex; gap: var(--space-2); align-items: center; flex-wrap: wrap; }
     tbody tr:hover { background: var(--surface-subtle); }
     .progress {
       height: 8px; background: var(--bg-input); border-radius: var(--radius-full);
@@ -2707,32 +2762,48 @@
                 </div>
               </div>
             </div>
-            <!-- 候选来源单独一行：与上面两个输入框同宽，表格高度才对得齐 -->
-            <div class="grid" style="margin-top:var(--space-3)">
-              <div class="field">
-                <label title="默认：入口优选按网段权重采样 Cloudflare 候选；反代优选使用内置 Proxy IP 源。&#10;自定义列表：直接用你导入的 IP 或域名，跳过网段采样。">候选来源</label>
-                <select id="optSourceMode">
-                  <option value="default">默认（入口＝网段采样 / 反代＝内置 Proxy IP 源）</option>
-                  <option value="custom">自定义列表</option>
-                </select>
+            <!--
+              候选来源：三个来源**可同时勾选**，不再是非此即彼的下拉框。
+                · 网段采样 —— 按权重在 Cloudflare 网段里取址（原来的「默认」）
+                · 数据源清单 —— 第三方真连接筛过的清单，命中率高
+                · 自定义列表 —— 手填 / 导入 / 从链接导入的地址
+              「自定义列表」虽然也能单独当来源，但它的输入框移到下面单独一行、
+              默认收起：主行留给来源选择，输入框只在需要手填时展开。
+            -->
+            <div class="field" style="margin-top:var(--space-3)">
+              <label>候选来源<span class="muted" style="margin-left:var(--space-2);font-weight:400">可多选，勾中的来源合并去重后一起测</span></label>
+              <div class="source-chips" id="sourceChips">
+                <button type="button" class="source-chip" id="chipSample" data-source="sample" aria-pressed="true"
+                  title="按网段权重在 Cloudflare 网段里取址，覆盖面广；质量不受控。">网段采样</button>
+                <button type="button" class="source-chip" id="chipSourceList" data-source="list" aria-pressed="false"
+                  title="第三方真连接筛过的清单，命中率比网段采样高；可以同时选多份。">数据源清单 <span class="chip-count" id="chipSourceListCount"></span></button>
+                <button type="button" class="source-chip" id="chipCustom" data-source="custom" aria-pressed="false"
+                  title="手填、选择文件或从链接导入的地址。">自定义列表 <span class="chip-count" id="chipCustomCount"></span></button>
               </div>
+              <div class="source-chips-detail" id="sourceChipsDetail"></div>
             </div>
             <p class="tip" id="srcModeParamsHint" hidden style="margin-top:var(--space-2)">
-              自定义列表已启用：候选用导入的地址，<b>候选采样数 / 地址族</b>不参与本次优选（已置灰）；机房国家、测速与保留条数等仍照常生效。
+              本次不追加网段采样：<b>候选采样数 / 地址族</b> 不参与本次优选（已置灰）；机房国家、测速与保留条数等仍照常生效。
             </p>
-            <div id="customSourceBox" hidden style="margin-top:var(--space-3)">
-              <div class="field">
-                <label title="每行一个：IP、IP:Port、域名、域名:Port、带 #备注 都行；CSV 整行粘贴也可以（会自动找地址那一列）。">IP / 域名列表</label>
-                <textarea id="optCandidateText" rows="6" placeholder="1.2.3.4&#10;5.6.7.8:443&#10;cdn.example.com:443#优选域名&#10;（也可以整行粘贴 CSV）"></textarea>
+
+            <div style="margin-top:var(--space-2)">
+              <button type="button" class="collapsible-head" id="customSourceToggle" aria-expanded="false">
+                <span class="caret">▶</span>自定义列表的地址
+              </button>
+              <div class="collapsible-body" id="customSourceBox" hidden>
+                <div class="field">
+                  <label title="每行一个：IP、IP:Port、域名、域名:Port、带 #备注 都行；CSV 整行粘贴也可以（会自动找地址那一列）。">IP / 域名列表</label>
+                  <textarea id="optCandidateText" rows="6" placeholder="1.2.3.4&#10;5.6.7.8:443&#10;cdn.example.com:443#优选域名&#10;（也可以整行粘贴 CSV）"></textarea>
+                </div>
+                <div class="btn-row">
+                  <button class="btn btn-ghost" id="btnImportFile">选择文件…</button>
+                  <button class="btn btn-ghost" id="btnImportUrl">从链接导入…</button>
+                  <button class="btn btn-ghost" id="btnLoadSourceList"
+                    title="把所选来源的清单原文填进上面的输入框（可直接编辑），并勾上「自定义列表」来源。">加载数据源清单</button>
+                  <input type="file" id="fileImportInput" accept=".csv,.txt,text/plain,text/csv" hidden />
+                </div>
+                <p class="hint" id="candidateHint">粘贴或导入后这里会显示识别结果。</p>
               </div>
-              <div class="btn-row">
-                <button class="btn btn-ghost" id="btnImportFile">选择文件…</button>
-                <button class="btn btn-ghost" id="btnImportUrl">从链接导入…</button>
-                <button class="btn btn-ghost" id="btnLoadSourceList"
-                  title="从数据源清单里勾选多个来源，合并成候选 IP 或域名。">加载数据源清单</button>
-                <input type="file" id="fileImportInput" accept=".csv,.txt,text/plain,text/csv" hidden />
-              </div>
-              <p class="hint" id="candidateHint">粘贴或导入后这里会显示识别结果。</p>
             </div>
           </div>
 
@@ -3173,6 +3244,14 @@
               <div style="height:8px;border-radius: var(--radius-full);background:var(--border);overflow:hidden"><i id="scanProgressBar" style="display:block;height:100%;width:0%;border-radius: var(--radius-full);background:var(--primary);transition:width .25s ease"></i></div>
               <p class="tip" id="scanProgressStage" style="margin:var(--space-1) 0 0"></p>
             </div>
+            <!--
+              按来源分组的均速对比。
+              平时它显示「本次<来源>均速」，并在用户还没试过清单时给一个
+              「用清单再跑一次」；跑过两次后并列显示两种来源的实测数字。
+              不写结论句，只给同一台机器、同一时间测出来的数。
+            -->
+            <div class="source-compare" id="sourceCompare" hidden></div>
+
             <div class="btn-row" style="margin-top: var(--space-2)">
               <p class="tip" id="scanProgressText" style="margin:0 var(--space-1) 0 0"></p>
               <!--
@@ -3192,7 +3271,7 @@
             <!-- 回填进度 / 结果反馈 -->
             <p class="tip" id="pushHint" style="margin-top: var(--space-2)"></p>
             <table id="scanTable" hidden>
-              <thead><tr><th>#</th><th>地址</th><th>机房</th><th>TLS握手(ms)</th><th>TCP(ms)</th><th>下行(MB/s)</th><th>质量检测</th></tr></thead>
+              <thead><tr><th>#</th><th>地址</th><th>来源</th><th>机房</th><th>TLS握手(ms)</th><th>TCP(ms)</th><th>下行(MB/s)</th><th>质量检测</th></tr></thead>
               <tbody></tbody>
             </table>
           </div>
@@ -3651,8 +3730,10 @@
       <div class="modal-foot">
         <span class="tip" id="sourceListCount" style="margin:0">已选 0 个来源</span>
         <span>
+          <button class="btn btn-ghost" id="btnSourceListManage" type="button"
+            title="到「数据源」页增删来源、看本地池与同步记录。">管理数据源</button>
           <button class="btn btn-ghost" id="btnSourceListCancel" type="button">取消</button>
-          <button class="btn btn-primary" id="btnSourceListApply" type="button">加载所选来源</button>
+          <button class="btn btn-primary" id="btnSourceListApply" type="button">加入候选来源</button>
         </span>
       </div>
     </div>

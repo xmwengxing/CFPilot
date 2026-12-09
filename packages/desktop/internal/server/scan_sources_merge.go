@@ -46,6 +46,14 @@ type sourceBatch struct {
 	Labels []string
 	// Fetched 是成功取到清单的来源个数。
 	Fetched int
+	// Counts 是每份清单解析出的地址个数（单份上限之后、跨来源去重之前）。
+	Counts []sourceCount
+}
+
+// sourceCount 是一份清单的地址个数，只用于日志与预取提示。
+type sourceCount struct {
+	Label string
+	Count int
 }
 
 // parseTagged 清洗一段原文并按来源打标签。
@@ -169,6 +177,12 @@ func fetchCandidateSources(ctx context.Context, ids []string) sourceFetchResult 
 // sample 是网段采样的候选（已解析完地址族）；custom 是手填 / 导入的原文；
 // sourceIDs 是选中的数据源清单。三者都为空时返回空批次，由调用方报错。
 func (s *Server) buildSourceBatch(ctx context.Context, sample []string, custom string, sourceIDs []string) sourceBatch {
+	return s.assembleSourceBatch(ctx, sample, custom, sourceIDs, fetchCandidateSources(ctx, sourceIDs))
+}
+
+// assembleSourceBatch 把已取回的清单原文与采样 / 手填合并，
+// 与网络拉取分开，测试才能在不发请求的前提下覆盖多来源合并。
+func (s *Server) assembleSourceBatch(ctx context.Context, sample []string, custom string, sourceIDs []string, fetched sourceFetchResult) sourceBatch {
 	batch := sourceBatch{Input: make(map[string]string, len(sample))}
 	labels := make(map[string]struct{}, 4)
 	seen := make(map[string]struct{}, len(sample))
@@ -200,7 +214,6 @@ func (s *Server) buildSourceBatch(ctx context.Context, sample []string, custom s
 		}
 	}
 
-	fetched := fetchCandidateSources(ctx, sourceIDs)
 	batch.Fetched = len(fetched.Texts)
 	// 清单顺序按用户勾选顺序，结果标签才与弹窗里的勾选一一对应
 	for _, id := range sourceIDs {
@@ -216,9 +229,17 @@ func (s *Server) buildSourceBatch(ctx context.Context, sample []string, custom s
 		for _, ip := range candidates {
 			add(ip, sources[ip])
 		}
+		batch.Counts = append(batch.Counts, sourceCount{Label: label, Count: len(candidates)})
+		// 每份清单的实际地址数写进运行日志：勾选清单后、开始优选时就能看到
+		// 这次到底吃进多少候选，不用等结果出来才知道规模。
+		s.logLevel(fmt.Sprintf("数据源清单「%s」：%d 个地址", label, len(candidates)), "info")
 	}
-	for _, e := range fetched.Errors {
-		s.logLevel("候选来源："+e, "warn")
+	// 取消时每个在途来源都会报 context canceled：那是用户主动停止的副作用，
+	// 不该刷一屏「取清单失败」。
+	if ctx.Err() == nil {
+		for _, e := range fetched.Errors {
+			s.logLevel("候选来源："+e, "warn")
+		}
 	}
 	return batch
 }
@@ -336,4 +357,3 @@ func candidateSourcePlanError(sample, custom int, sourceIDs []string, fetched in
 // 清单拉取放在真正握手之前：慢来源只会推迟开始，不会让校验阶段
 // 的计时与超时口径跟着变。
 const candidateSourceTimeout = 30 * time.Second
-

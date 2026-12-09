@@ -196,11 +196,15 @@ func (s *Server) logf(msg string) { s.logLevel(msg, "info") }
 //
 // 现在文件是完整记录，界面的「日志」页签读的就是它。
 func (s *Server) logLevel(msg, level string) {
-	s.events.publish("log", LogEntry{
-		Message: msg,
-		Level:   level,
-		At:      time.Now().UnixMilli(),
-	})
+	// 合并逻辑的单测会直接构造 &Server{}（没有事件总线）：
+	// 没有界面可推时只落文件，不 panic。
+	if s.events != nil {
+		s.events.publish("log", LogEntry{
+			Message: msg,
+			Level:   level,
+			At:      time.Now().UnixMilli(),
+		})
+	}
 	// 写文件（带时间戳，与 Go 标准 log 的格式一致）
 	log.Printf("[%s] %s", level, msg)
 }

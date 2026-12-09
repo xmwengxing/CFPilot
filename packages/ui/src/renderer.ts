@@ -1501,6 +1501,19 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
   }
 
   /**
+   * 「停止优选」按钮只在扫描期间出现。
+   *
+   * 从点击开始到收到 scan-result 都算扫描中 —— 后端在拉清单阶段也能被取消，
+   * 否则勾了几份慢清单时，用户在「取回清单」这一步没有出口。
+   */
+  function setScanRunningUI(running: boolean): void {
+    const stop = document.getElementById('btnStopScan') as HTMLButtonElement | null
+    if (!stop) return
+    stop.hidden = !running
+    if (running) stop.disabled = false
+  }
+
+  /**
    * 统一计算「开始部署」按钮的文案 / 可用性 / 提示。
    *
    * 输入只有两个：当前操作模式（readMode）与是否已检查部署状态（deployChecked）。
@@ -2707,6 +2720,7 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
           scanProgressState.stageText = `${stage} · 总进度 ${scanProgressPct}%`
           scanProgressState.text = st.text || stage
           syncScanProgressUI()
+          setScanRunningUI(true)
           if (!uiBusy) setBusy(true)
           const outEl = document.getElementById('scanOut')
           if (outEl && (!outEl.textContent || outEl.textContent.includes('暂无结果'))) {
@@ -2767,6 +2781,28 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
     // 按钮行只放阶段数字进度，进度条不再挤在这里。
     scanProgressState.text = match ? `${stage} ${match[1]}/${match[2]}` : stage
     syncScanProgressUI()
+  }
+
+  /** 本轮是否已经显示过「已停止」，避免取消结果与扫描响应各提示一次 */
+  let scanCancelShown = false
+
+  /**
+   * 取消后的界面收尾：停在「已停止」，不显示成完成或失败。
+   *
+   * 后端取消时不会保存结果、也不会把半截候选当成功返回，
+   * 这里同步说清楚，用户不必去历史里找这一轮。
+   */
+  function showScanCanceled(): void {
+    scanCancelShown = true
+    scanProgressActive = false
+    scanProgressState.visible = true
+    scanProgressState.stageText = '已停止'
+    scanProgressState.text = '已停止'
+    syncScanProgressUI()
+    setScanRunningUI(false)
+    const out = document.getElementById('scanOut')
+    if (out) out.textContent = '已停止本次优选，结果未保存'
+    if (uiBusy) setBusy(false)
   }
 
   function finishScanProgress(ok: boolean): void {
@@ -4134,6 +4170,8 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       }
 
       setBusy(true)
+      setScanRunningUI(true)
+      scanCancelShown = false
       // 开启门控：Go 版是异步扫描，之后几分钟的 SSE 日志都算这一次优选。
       scanProgressActive = true
       scanProgressPct = 0
@@ -4181,6 +4219,12 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
           //   2. 用户不必理解令牌机制，看到结果再决定要不要回填
           noCallback: true,
         })
+        // 用户在这之前点了「停止」：拉清单阶段就被取消时没有 scan-result，
+        // 界面在这里收尾；扫描已开始时由 onScanResult 负责，不重复提示。
+        if (result.canceled) {
+          if (!scanCancelShown) showScanCanceled()
+          return
+        }
         // 同上：Go 版异步执行，`started` 阶段的响应里没有 ok 字段
         if (result.started) {
           updateScanProgress('扫描任务已启动')
@@ -4195,9 +4239,26 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
          $('scanOut').textContent = '优选异常'
       } finally {
         setBusy(false)
+        setScanRunningUI(false)
       }
     })
 
+    // 停止优选：先确认再取消。取消会中断探针，且本轮结果不保存 ——
+    // 确认句把后果写出来，不靠用户猜。
+    document.getElementById('btnStopScan')?.addEventListener('click', async () => {
+      if (!window.confirm('停止本次优选？已测出的结果不会保存。')) return
+      const stop = document.getElementById('btnStopScan') as HTMLButtonElement | null
+      if (stop) stop.disabled = true
+      $('scanOut').textContent = '正在停止…'
+      try {
+        const res = await window.cfpilot.cancelScan()
+        log('已请求停止优选：' + (res.note || '等待后端处理'), 'warn')
+      } catch (err) {
+        if (stop) stop.disabled = false
+        $('scanOut').textContent = '正在优选，请稍候…'
+        log('停止请求失败：' + (err instanceof Error ? err.message : String(err)), 'err')
+      }
+    })
 
     document.getElementById('btnCopyResult')!.addEventListener('click', () => {
       const text = $('scanOut').textContent ?? ''
@@ -5360,6 +5421,10 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
   let sourceListIds: string[] = []
   /** 已勾选的数据源清单名称（只用于胶囊与会话摘要展示） */
   let sourceListNames: string[] = []
+  /** 已勾选清单各有多少个地址（勾选后预取得到，未取回时为空） */
+  let sourceListCounts: Record<string, number> = {}
+  /** 预取请求序号：连续改选时只认最后一次的结果 */
+  let sourcePreviewSeq = 0
   /** 自定义列表文本框里的候选数（后端识别结果，用于胶囊计数） */
   let customCandidateCount = 0
   /** 对比面板里点了「用数据源清单再跑一次」：挑完来源后自动重跑 */
@@ -7553,7 +7618,16 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       parts.push('<span>网段采样 <b>' + escapeHtml(sample) + '</b> 个</span>')
     }
     if (pick.list.length > 0) {
-      parts.push('<span>清单 <b>' + escapeHtml(sourceListNames.join('、')) + '</b></span>')
+      // 勾选后立刻预取个数：开始优选之前就能看到规模，不用等结果出来才发现清单很大。
+      const known = pick.list.filter((id) => typeof sourceListCounts[id] === 'number')
+      const total = known.reduce((sum, id) => sum + (sourceListCounts[id] || 0), 0)
+      const suffix =
+        known.length === pick.list.length
+          ? ' · ' + total + ' 个'
+          : known.length > 0
+            ? ' · 已取回 ' + total + ' 个'
+            : '（数量待取回）'
+      parts.push('<span>清单 <b>' + escapeHtml(sourceListNames.join('、')) + '</b>' + suffix + '</span>')
     }
     if (pick.custom) {
       parts.push('<span>自定义 <b>' + customCandidateCount + '</b> 个</span>')
@@ -7563,6 +7637,55 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       return
     }
     el.innerHTML = parts.join('')
+  }
+
+  /**
+   * 预取清单规模：勾选清单后立刻取回并计数。
+   *
+   * 只取个数，原文不回传界面；真正参与优选的地址仍由后端在开始优选时重新拉取。
+   * 来源较多或网络慢时这步可能花几秒，期间明细行显示「数量待取回」。
+   */
+  async function previewSourceLists(): Promise<void> {
+    const ids = sourceListIds.slice()
+    const seq = ++sourcePreviewSeq
+    if (ids.length === 0) {
+      sourceListCounts = {}
+      void refreshSourceChipsDetail()
+      return
+    }
+    log('正在取回 ' + ids.length + ' 份清单并计数…', 'info')
+    try {
+      const res = await window.cfpilot.previewSources(ids)
+      if (seq !== sourcePreviewSeq) return
+      const rows = Array.isArray(res.sources) ? res.sources : []
+      const counts: Record<string, number> = {}
+      const names: string[] = []
+      for (const row of rows) {
+        if (row.name) names.push(row.name)
+        if (row.error) {
+          log('清单「' + row.name + '」取回失败：' + row.error, 'warn')
+        } else {
+          counts[row.id] = row.count
+          log('清单「' + row.name + '」：' + row.count + ' 个地址', 'info')
+        }
+      }
+      sourceListCounts = counts
+      if (names.length === sourceListIds.length) sourceListNames = names
+      if (res.ok) {
+        log(
+          '清单 ' + ids.length + ' 份，共 ' + (res.total ?? 0) + ' 个地址（去重后 ' + (res.unique ?? 0) + ' 个）',
+          'ok'
+        )
+        log('开始优选时会重新拉取清单，以当时的内容为准', 'info')
+      } else {
+        log('清单没有取到地址：' + (res.error || '来源可能已失效'), 'warn')
+      }
+      renderSourceChipState()
+    } catch (err) {
+      if (seq !== sourcePreviewSeq) return
+      log('取回清单失败：' + (err instanceof Error ? err.message : String(err)), 'warn')
+    }
+    void refreshSourceChipsDetail()
   }
 
   /** 读当前候选文本框的内容 */
@@ -7640,6 +7763,9 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
           else {
             sourceListIds = []
             sourceListNames = []
+            sourceListCounts = {}
+            // 作废在途的预取结果，免得取消勾选后又被写回来
+            sourcePreviewSeq++
           }
         }
         renderSourceChipState()
@@ -7655,6 +7781,8 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       document.getElementById('chipSample')?.setAttribute('aria-pressed', String(stored.sample))
       document.getElementById('chipCustom')?.setAttribute('aria-pressed', String(stored.custom))
       log('沿用上次的候选来源：' + stored.listNames.join('、'), 'ok')
+      // 一启动就取回这批清单的数量：用户不必先跑一轮才知道规模。
+      void previewSourceLists()
     }
     renderSourceChipState()
     syncBox()
@@ -7826,6 +7954,7 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
         syncBox()
         closeSourceListModal()
         log('候选来源加入 ' + ids.length + ' 份数据源清单', 'ok')
+        void previewSourceLists()
         // 从对比面板点进来的：挑完立刻按当前参数重跑，用户只需点一次
         if (pendingRerunAfterPick) {
           pendingRerunAfterPick = false
@@ -8771,6 +8900,12 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       // 直接读 payload.entries.length 会抛 TypeError，进度条门控就一直关不掉
       // （之后回填 / 部署的日志又来改进度条）。收尾放在最前面，无论后面怎样都生效。
       const entries = Array.isArray(payload && payload.entries) ? payload.entries : []
+      // 用户停止：不渲染结果、不刷新历史，进度条停在「已停止」。
+      if (payload && payload.canceled) {
+        showScanCanceled()
+        return
+      }
+      setScanRunningUI(false)
       // 优选结束 → 总进度条收尾到 100%。
       //
       // ⚠️ 早前只有**失败**路径会调 `finishScanProgress`，成功时进度条永远停在

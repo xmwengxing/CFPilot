@@ -526,6 +526,8 @@ interface Window {
       count?: number
       copyable?: string
       error?: string
+      /** 用户点了停止：本轮不保存结果，界面按「已停止」收尾 */
+      canceled?: boolean
     }>
     /** 自动识别数据面域名（优先自定义域名，回落 pages.dev） */
     detectScanHost(): Promise<{
@@ -635,6 +637,25 @@ interface Window {
       dropped?: number
       errors?: string[]
     }>
+
+    /**
+     * 只取回选中的清单并计数，不返回原文。
+     * 勾选清单后立刻调用：开始优选之前就能看到候选规模。
+     */
+    previewSources(ids: string[]): Promise<{
+      ok: boolean
+      sources?: Array<{ id: string; name: string; count: number; error?: string }>
+      selected?: number
+      /** 各清单地址数之和（同一地址可能被多份清单列出） */
+      total?: number
+      /** 跨清单去重后的地址数 */
+      unique?: number
+      truncated?: boolean
+      error?: string
+    }>
+
+    /** 停止正在进行的优选：中断探针，结果不保存、不当作成功返回 */
+    cancelScan(): Promise<{ ok: boolean; note?: string; error?: string }>
 
     /**
      * 读取本机保存的优选历史（最新在前）。
@@ -1289,6 +1310,8 @@ interface CFPilotScanResult {  entries: Array<{
   stats: Record<string, number>
   /** 按来源分组的候选数与实测均速 */
   sourceSummaries?: ScanSourceSummary[]
+  /** 用户点了停止：本轮没有可用结果，界面按「已停止」收尾 */
+  canceled?: boolean
   skippedSpeed?: boolean
   /** 解析后的地址族（auto 已解析成 v4 或 both） */
   family?: string

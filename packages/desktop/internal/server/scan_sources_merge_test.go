@@ -62,6 +62,33 @@ func TestBuildSourceBatchMergesAndDedupes(t *testing.T) {
 	}
 }
 
+// 多份清单合并：按勾选顺序打标签、跨清单去重、各自计数。
+// 这是「多选来源」真正的合并语义：同一地址只测一次，标签取首次出现的那份。
+func TestAssembleSourceBatchMergesTwoLists(t *testing.T) {
+	s := &Server{}
+	fetched := sourceFetchResult{
+		Texts: map[string]string{
+			"a": "1.1.1.1\n2.2.2.2\n3.3.3.3",
+			"b": "3.3.3.3\n4.4.4.4",
+		},
+		Names: map[string]string{"a": "清单甲", "b": "清单乙"},
+	}
+	batch := s.assembleSourceBatch(context.Background(), nil, "", []string{"a", "b"}, fetched)
+	if got := strings.Join(batch.List, ","); got != "1.1.1.1,2.2.2.2,3.3.3.3,4.4.4.4" {
+		t.Fatalf("合并去重结果不对：%s", got)
+	}
+	if batch.Input["3.3.3.3"] != "清单甲" {
+		t.Errorf("重复地址应保留首次出现的来源，实际 %q", batch.Input["3.3.3.3"])
+	}
+	if batch.Fetched != 2 {
+		t.Errorf("应记录 2 份清单取回成功，实际 %d", batch.Fetched)
+	}
+	if len(batch.Counts) != 2 || batch.Counts[0].Label != "清单甲" || batch.Counts[0].Count != 3 ||
+		batch.Counts[1].Label != "清单乙" || batch.Counts[1].Count != 2 {
+		t.Errorf("每份清单的地址数不对：%+v", batch.Counts)
+	}
+}
+
 // 结果按来源分组统计：候选数、通过数、均速与最快值。
 func TestSummarizeSources(t *testing.T) {
 	batch := sourceBatch{
@@ -130,4 +157,3 @@ func TestTruncateLines(t *testing.T) {
 		t.Errorf("n=0 时应原样返回，实际 %q", got)
 	}
 }
-

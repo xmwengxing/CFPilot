@@ -544,6 +544,13 @@ func Run(ctx context.Context, raw Options) (*Summary, error) {
 		report(Progress{Stage: "tls", Done: done, Total: len(tlsInput), Message: "阶段一之二：TLS 握手筛选"})
 	}, 200)
 
+	// 每个阶段结束都检查一次取消：阶段一 / 二都是逐候选并行探针，
+	// 取消后 forEachIPAdaptive 只带着已完成的样本返回；
+	// 不在这里停住，后面还会照样跑 TLS、101 校验与测速，白烧几十秒。
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
 	stats["tlsOk"] = len(tlsOK)
 	if len(tlsOK) == 0 {
 		report(Progress{Stage: "tls", Done: len(tlsInput), Total: len(tlsInput),
@@ -883,6 +890,10 @@ func Run(ctx context.Context, raw Options) (*Summary, error) {
 				e.TunnelStage = tr.Stage
 			}
 		}
+	}
+
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 
 	// ================= 阶段三：真实下行测速 =================

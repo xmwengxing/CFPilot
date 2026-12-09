@@ -31,6 +31,7 @@ func (s *Server) registerSourcesRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/sources/quick", s.guard(s.handleSourcesQuick))
 	// 「加载数据源清单」弹窗：按选中 ID 拉原文合并，不写本地池
 	mux.HandleFunc("/api/sources/fetch", s.guard(s.handleSourcesFetch))
+	mux.HandleFunc("/api/sources/preview", s.guard(s.handleSourcesPreview))
 }
 
 func (s *Server) handleSourcesList(w http.ResponseWriter, r *http.Request) {

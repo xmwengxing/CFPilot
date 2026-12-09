@@ -85,6 +85,114 @@ func mergeWithLineBudget(chunks []string, budget int) (string, int) {
 // 5000 行与自定义候选上限同量级。
 const maxFetchCandidateLines = 5000
 
+// maxPreviewCandidateLines 预取时单份清单的取行上限。
+// 与优选合并时一致，预取显示的个数才对得上真正会测的规模。
+const maxPreviewCandidateLines = maxLinesPerCandidateSource
+
+// previewCandidateList 把一份清单原文转成地址列表。
+// 解读与优选合并时完全一致（同一个解析器、同一个单份上限），
+// 否则预取报出的个数与真正会测的候选对不上。
+func previewCandidateList(text string) []string {
+	return scan.ParseCandidateList(truncateLines(text, maxPreviewCandidateLines))
+}
+
+// handleSourcesPreview 只取回清单并计数，不返回原文。
+//
+// 界面在用户勾选清单后立刻调用：勾了哪些来源、总共多少地址，
+// 在点「开始优选」之前就能看到，而不是等优选跑起来才发现数量远超预期。
+// 原文不进界面、也不缓存 —— 优选开始时按最新内容重新拉取。
+func (s *Server) handleSourcesPreview(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "仅支持 POST"})
+		return
+	}
+	var body struct {
+		IDs []string `json:"ids"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "请求体不是合法 JSON"})
+		return
+	}
+
+	ids := normalizeSourceIDs(body.IDs)
+	if len(ids) == 0 {
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": "没有选中任何数据源"})
+		return
+	}
+
+	cfg := scan.LoadSources()
+	byID := make(map[string]scan.SourceConfig, len(cfg.Sources))
+	for _, src := range cfg.Sources {
+		byID[src.ID] = src
+	}
+
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+
+	type previewed struct {
+		ID     string   `json:"id"`
+		Name   string   `json:"name"`
+		Count  int      `json:"count"`
+		Error  string   `json:"error,omitempty"`
+		parsed []string // 去重统计用，不返回给界面
+	}
+	results := make([]previewed, len(ids))
+	sem := make(chan struct{}, 6)
+	var wg sync.WaitGroup
+	for i, id := range ids {
+		wg.Add(1)
+		go func(i int, id string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			src, ok := byID[id]
+			if !ok {
+				results[i] = previewed{ID: id, Name: id, Error: "数据源不存在"}
+				return
+			}
+			results[i] = previewed{ID: id, Name: src.Name}
+			if scan.IsAPISource(src) {
+				results[i].Error = "API 型来源不提供清单文本"
+				return
+			}
+			res, err := scan.FetchSourceText(ctx, src, scan.SourceFetchOptions{TimeoutMS: 8000})
+			if err != nil {
+				results[i].Error = err.Error()
+				return
+			}
+			cands := previewCandidateList(res.Text)
+			results[i].Count = len(cands)
+			results[i].parsed = cands
+		}(i, id)
+	}
+	wg.Wait()
+
+	// 去重后的规模：不同清单常包含同一批地址（同一 CDN 的优选域名解析高度重合），
+	// 只报合计会高估真正会测的候选数。
+	unique := make(map[string]struct{})
+	total := 0
+	okCount := 0
+	for _, one := range results {
+		if one.Error != "" || one.Count == 0 {
+			continue
+		}
+		okCount++
+		total += one.Count
+		for _, ip := range one.parsed {
+			unique[ip] = struct{}{}
+		}
+	}
+
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":        okCount > 0,
+		"sources":   results,
+		"selected":  len(ids),
+		"total":     total,
+		"unique":    len(unique),
+		"truncated": len(body.IDs) > maxFetchSelectedSources,
+	})
+}
+
 func (s *Server) handleSourcesFetch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"ok": false, "error": "仅支持 POST"})

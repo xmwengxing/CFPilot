@@ -136,6 +136,31 @@ func (s *Server) updateScanProgressState(p scan.Progress, msg string) {
 	s.scan.mu.Unlock()
 }
 
+// setScanProgressNote 更新进度文案（阶段与百分比不动）。
+// 用于「正在取回清单」这类没有候选计数的前置步骤。
+func (s *Server) setScanProgressNote(text string) {
+	s.scan.mu.Lock()
+	if s.scan.running {
+		s.scan.hasState = true
+		s.scan.text = text
+		s.scan.message = text
+		s.scan.finished = false
+	}
+	s.scan.mu.Unlock()
+}
+
+// markScanCanceled 标明本轮是被用户停止的，而不是跑失败。
+// 百分比停在取消时到达的位置：这让「停在哪一步」可读，也不会假装跑完了。
+func (s *Server) markScanCanceled() {
+	s.scan.mu.Lock()
+	s.scan.hasState = true
+	s.scan.finished = true
+	s.scan.ok = false
+	s.scan.stage = "已停止"
+	s.scan.text = "已停止"
+	s.scan.mu.Unlock()
+}
+
 func (s *Server) finishScanProgressState(ok bool) {
 	s.scan.mu.Lock()
 	s.scan.hasState = true
@@ -310,6 +335,52 @@ func (s *Server) handleScanRun(w http.ResponseWriter, r *http.Request) {
 	// 上下文要在生成候选与结束保存之间保持同一份（观测是在扫描过程中写入的）。
 	adaptive := s.prepareAdaptive()
 
+	// ⚠️ 运行态从这里就开始登记，而不是等建连阶段。
+	//
+	// 地址族预检与拉清单都是网络操作，最长可以拖到几十秒；
+	// 这期间界面已经显示「正在优选」，用户点「停止优选」必须能真的中断。
+	// 原先 running 要等候选建完才置位，那段时间里取消接口只会回
+	// 「当前没有进行中的扫描」，按钮看起来毫无反应。
+	s.scan.mu.Lock()
+	if s.scan.running {
+		s.scan.mu.Unlock()
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "已有扫描正在进行，请等待完成或先取消"})
+		return
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	s.scan.running = true
+	s.scan.cancel = cancel
+	s.scan.mu.Unlock()
+
+	// 还没走到后台扫描就返回（参数错误 / 取消 / 拉清单失败）时释放运行态，
+	// 否则下一次点「开始优选」会一直撞「已有扫描正在进行」。
+	started := false
+	defer func() {
+		if started {
+			return
+		}
+		stopped := ctx.Err() != nil
+		s.scan.mu.Lock()
+		s.scan.running = false
+		s.scan.cancel = nil
+		// 没进入建连就退出（参数被拒 / 拉清单失败 / 被取消）时，
+		// 状态不能一直停在「处理中、未结束」——/api/scan/status 会一直报 running=false、finished=false。
+		if s.scan.hasState && !s.scan.finished {
+			s.scan.finished = true
+			s.scan.ok = false
+			if stopped {
+				s.scan.stage = "已停止"
+				s.scan.text = "已停止"
+			} else {
+				s.scan.stage = "未启动"
+				s.scan.text = "未启动"
+			}
+		}
+		s.scan.mu.Unlock()
+		cancel()
+	}()
+	s.setScanProgressStart(host)
+
 	// ---- 地址族解析（auto → v4 / both）----
 	//
 	// 顺序与 CLI 的 resolveCandidatePlan 一致：先查 AAAA 拿活跃前缀，
@@ -343,9 +414,21 @@ func (s *Server) handleScanRun(w http.ResponseWriter, r *http.Request) {
 		sample = s.sampleCandidates(adaptive, sampleNum, len(req.Countries) > 0, family, extraIPv6)
 	}
 	// 拉清单放在建连之前：慢来源只推迟开始，不改变校验阶段的计时口径。
-	fetchCtx, fetchCancel := context.WithTimeout(context.Background(), candidateSourceTimeout)
+	// 用扫描上下文派生：这一步也在「停止优选」的管辖范围内。
+	if len(sourceIDs) > 0 {
+		s.setScanProgressNote(fmt.Sprintf("正在取回 %d 份清单…", len(sourceIDs)))
+	}
+	fetchCtx, fetchCancel := context.WithTimeout(ctx, candidateSourceTimeout)
 	batch := s.buildSourceBatch(fetchCtx, sample, customRaw, sourceIDs)
 	fetchCancel()
+	if ctx.Err() != nil {
+		// 200 + canceled：适配层据此立刻结束等待，不必再等 scan-result
+		// （此时后台还没启动，根本不会有结果事件）。
+		writeJSON(w, http.StatusOK, map[string]any{
+			"started": false, "canceled": true, "error": "已停止本次优选",
+		})
+		return
+	}
 	if err := candidateSourcePlanError(len(sample), len(scan.ParseCandidateList(customRaw)), sourceIDs, batch.Fetched); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
@@ -356,19 +439,6 @@ func (s *Server) handleScanRun(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.logLevel(fmt.Sprintf("候选 %d 个，来源：%s", len(candidates), strings.Join(batch.Labels, " / ")), "info")
-
-	// 同一时刻只允许一个扫描
-	s.scan.mu.Lock()
-	if s.scan.running {
-		s.scan.mu.Unlock()
-		writeJSON(w, http.StatusConflict, map[string]any{"error": "已有扫描正在进行，请等待完成或先取消"})
-		return
-	}
-	ctx, cancel := context.WithCancel(context.Background())
-	s.scan.running = true
-	s.scan.cancel = cancel
-	s.scan.mu.Unlock()
-	s.setScanProgressStart(host)
 
 	// 进度节流器（见 scan.ProgressThrottle）
 	throttle := scan.NewProgressThrottle()
@@ -448,6 +518,7 @@ func (s *Server) handleScanRun(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	started = true
 	go func() {
 		defer func() {
 			s.scan.mu.Lock()
@@ -475,6 +546,17 @@ func (s *Server) handleScanRun(w http.ResponseWriter, r *http.Request) {
 		}()
 
 		sum, err := scan.Run(ctx, opt)
+		// 取消优先于一切结果处理：阶段一是逐候选并行探针，
+		// 取消后 scan.Run 可能带着部分结果正常返回，
+		// 不放行的话用户按了「停止」仍会看到一批「少而快」的假结果并写进历史。
+		if ctx.Err() != nil {
+			s.markScanCanceled()
+			s.logLevel("已停止本次优选，结果未保存", "warn")
+			s.events.publish("scan-result", map[string]any{
+				"ok": false, "canceled": true, "error": "已停止本次优选",
+			})
+			return
+		}
 		if err != nil {
 			s.finishScanProgressState(false)
 			s.logLevel("优选失败："+err.Error(), "err")

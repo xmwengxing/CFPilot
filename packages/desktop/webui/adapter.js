@@ -584,7 +584,9 @@
           settled = true
           unsub()
           clearTimeout(timer)
-          if (payload && payload.ok === false) {
+          // 用户主动停止不算失败：界面要显示「已停止」而不是报错，
+          // 所以带 canceled 标记的 payload 走 resolve。
+          if (payload && payload.ok === false && !payload.canceled) {
             reject(new Error((payload && payload.error) || '优选失败'))
           } else {
             resolve(payload)
@@ -599,7 +601,14 @@
           reject(new Error('优选超时（超过 10 分钟未返回结果）'))
         }, 10 * 60 * 1000)
 
-        post('/api/scan/run', params || {}).catch(function (err) {
+        post('/api/scan/run', params || {}).then(function (res) {
+          // 还没开始探针就被取消（例如正在拉清单）：不会再有 scan-result。
+          if (settled || !res || !res.canceled) return
+          settled = true
+          unsub()
+          clearTimeout(timer)
+          resolve(res)
+        }).catch(function (err) {
           if (settled) return
           settled = true
           unsub()
@@ -611,6 +620,24 @@
 
     scanStatus: function () {
       return get('/api/scan/status')
+    },
+
+    /**
+     * 停止正在进行的优选。
+     *
+     * 后端取消的是扫描上下文：阶段一 / 二 / 三的探针都会随之中断，
+     * 取消后不会保存历史，也不会把半截结果当成功返回。
+     */
+    cancelScan: function () {
+      return post('/api/scan/cancel', {})
+    },
+
+    /**
+     * 只取回选中的清单并计数（不返回原文）。
+     * 勾选清单后立刻调用，用户在开始优选之前就能看到候选规模。
+     */
+    previewSources: function (ids) {
+      return post('/api/sources/preview', { ids: ids || [] })
     },
 
     relayStatus: function () {

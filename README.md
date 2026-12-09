@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/brand/cfpilot-lockup.svg" alt="CFPilot" width="360">
+</p>
+
 # CFPilot
 
 > Cloudflare 代理微内核 · 真连接优选面板 · 盲中继与云监测台 · 异地组网（+mesh）

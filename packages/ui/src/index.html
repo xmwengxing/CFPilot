@@ -11,12 +11,15 @@
       1. 零额外文件 —— Go 版通过 go:embed 打包产物，多一个文件就多一份同步负担
       2. 零网络请求 —— 不会在日志里刷 404
       3. 两个版本（Electron / Go）共用同一份 index.html，天然一致
-    图案与托盘图标同源：系统蓝圆角方块 + 白色 CP。
+    图案与托盘 / 应用图标同源：scripts/brand.mjs 的圆角底板 + 开口 C 形网关 + 出站路由。
+    两套 data URI 分别给普通版与 +mesh 版，renderer 按 st.variant 切换 href。
   -->
   <link
     rel="icon"
     type="image/svg+xml"
-    href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23007aff'/%3E%3Ctext x='16' y='22' font-family='Segoe UI,Arial,sans-serif' font-size='15' font-weight='700' fill='%23fff' text-anchor='middle'%3ECP%3C/text%3E%3C/svg%3E"
+    data-normal="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20256%20256%22%20role%3D%22img%22%3E%3Crect%20width%3D%22256%22%20height%3D%22256%22%20rx%3D%2257%22%20fill%3D%22%23142D43%22%2F%3E%3Cg%20transform%3D%22translate(32.91%2031.4)%20scale(0.75)%22%3E%3Cpath%20d%3D%22M185.05%2062.95%20A92%2092%200%201%200%20185.05%20193.05%22%20fill%3D%22none%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%2228%22%20stroke-linecap%3D%22round%22%2F%3E%3Cpath%20d%3D%22M72%20128%20L180%20128%22%20fill%3D%22none%22%20stroke%3D%22%2312B7C7%22%20stroke-width%3D%2226%22%20stroke-linecap%3D%22round%22%2F%3E%3Cpath%20d%3D%22M180%2092%20L238%20128%20L180%20164%20Z%22%20fill%3D%22%2312B7C7%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E"
+    data-mesh="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20256%20256%22%20role%3D%22img%22%3E%3Crect%20width%3D%22256%22%20height%3D%22256%22%20rx%3D%2257%22%20fill%3D%22%230C8C99%22%2F%3E%3Cg%20transform%3D%22translate(32.91%2031.4)%20scale(0.75)%22%3E%3Cpath%20d%3D%22M185.05%2062.95%20A92%2092%200%201%200%20185.05%20193.05%22%20fill%3D%22none%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%2228%22%20stroke-linecap%3D%22round%22%2F%3E%3Ccircle%20cx%3D%2260.86%22%20cy%3D%22198.48%22%20r%3D%2221%22%20fill%3D%22%23142D43%22%2F%3E%3Ccircle%20cx%3D%2260.86%22%20cy%3D%2257.52%22%20r%3D%2221%22%20fill%3D%22%23142D43%22%2F%3E%3Cpath%20d%3D%22M72%20128%20L180%20128%22%20fill%3D%22none%22%20stroke%3D%22%23142D43%22%20stroke-width%3D%2226%22%20stroke-linecap%3D%22round%22%2F%3E%3Cpath%20d%3D%22M180%2092%20L238%20128%20L180%20164%20Z%22%20fill%3D%22%23142D43%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E"
+    href="data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%20viewBox%3D%220%200%20256%20256%22%20role%3D%22img%22%3E%3Crect%20width%3D%22256%22%20height%3D%22256%22%20rx%3D%2257%22%20fill%3D%22%23142D43%22%2F%3E%3Cg%20transform%3D%22translate(32.91%2031.4)%20scale(0.75)%22%3E%3Cpath%20d%3D%22M185.05%2062.95%20A92%2092%200%201%200%20185.05%20193.05%22%20fill%3D%22none%22%20stroke%3D%22%23FFFFFF%22%20stroke-width%3D%2228%22%20stroke-linecap%3D%22round%22%2F%3E%3Cpath%20d%3D%22M72%20128%20L180%20128%22%20fill%3D%22none%22%20stroke%3D%22%2312B7C7%22%20stroke-width%3D%2226%22%20stroke-linecap%3D%22round%22%2F%3E%3Cpath%20d%3D%22M180%2092%20L238%20128%20L180%20164%20Z%22%20fill%3D%22%2312B7C7%22%2F%3E%3C%2Fg%3E%3C%2Fsvg%3E"
   />
 
   <style>
@@ -30,17 +33,18 @@
       --bg-input: #1c1c1e;
       --bg-hover: rgba(255, 255, 255, 0.06);
       --border: rgba(255, 255, 255, 0.12);
-      --border-focus: #0a84ff;
+      --border-focus: #12B7C7;
       --text-main: #f5f5f7;
       --text-secondary: #c7c7cc;
       --text-muted: #aeaeb2;
-      --primary: #0a84ff;
-      --primary-hover: #409cff;
-      --primary-text: #409cff;
-      --primary-fill: #0066d6;
-      --primary-fill-hover: #005bb5;
-      --primary-soft: rgba(10, 132, 255, 0.16);
-      --primary-glow: rgba(10, 132, 255, 0.28);
+      --primary: #12B7C7;
+      --primary-hover: #35CBD9;
+      --primary-text: #35CBD9;
+      --primary-fill: #12B7C7;
+      --primary-fill-hover: #35CBD9;
+      --primary-on-fill: #142D43;
+      --primary-soft: rgba(18, 183, 199, 0.16);
+      --primary-glow: rgba(18, 183, 199, 0.28);
       --accent: var(--primary);
       --ok: #30d158;
       --ok-bg: rgba(48, 209, 88, 0.14);
@@ -75,8 +79,8 @@
       --surface-sunken: rgba(0, 0, 0, 0.18);
       --border-strong: rgba(255, 255, 255, 0.20);
       --label-text: #e5e5ea;
-      --code-text: #64d2ff;
-      --info-text: #64d2ff;
+      --code-text: #7FDCE6;
+      --info-text: #7FDCE6;
       /* 终端 / 日志块底色 */
       --bg-terminal: #161617;
       /* 分段导航的底槽 */
@@ -100,17 +104,18 @@
       --bg-input: #ffffff;
       --bg-hover: rgba(0, 0, 0, 0.045);
       --border: rgba(0, 0, 0, 0.12);
-      --border-focus: #007aff;
+      --border-focus: #0C8C99;
       --text-main: #1d1d1f;
       --text-secondary: #48484a;
       --text-muted: #636366;
-      --primary: #007aff;
-      --primary-hover: #005bb5;
-      --primary-text: #0066d6;
-      --primary-fill: #0066d6;
-      --primary-fill-hover: #005bb5;
-      --primary-soft: rgba(0, 122, 255, 0.10);
-      --primary-glow: rgba(0, 122, 255, 0.24);
+      --primary: #0C8C99;
+      --primary-hover: #0A7480;
+      --primary-text: #0A7480;
+      --primary-fill: #0A7480;
+      --primary-fill-hover: #086069;
+      --primary-on-fill: #FFFFFF;
+      --primary-soft: rgba(12, 140, 153, 0.10);
+      --primary-glow: rgba(12, 140, 153, 0.24);
       --accent: var(--primary);
       --ok: #1f7a37;
       --ok-bg: rgba(31, 122, 55, 0.10);
@@ -124,8 +129,8 @@
       --surface-sunken: rgba(0, 0, 0, 0.045);
       --border-strong: rgba(0, 0, 0, 0.22);
       --label-text: #2c2c2e;
-      --code-text: #0066d6;
-      --info-text: #0066d6;
+      --code-text: #0A7480;
+      --info-text: #0A7480;
       --bg-terminal: #f5f5f7;
       --bg-nav: #e8e8ed;
       --bg-btn: #e8e8ed;
@@ -185,13 +190,13 @@
       border-bottom: 1px solid var(--border);
       flex: 0 0 auto;
     }
-    .logo {
-      width: 34px; height: 34px; border-radius: var(--radius-lg);
-      background: var(--primary-fill);
-      display: grid; place-items: center;
-      font-weight: 700; font-size: var(--text-md); color: #fff; letter-spacing: .5px;
-      flex: 0 0 auto;
-    }
+    /* 标识：圆角底板 + 开口 C 形网关 + 出站路由（与 scripts/brand.mjs 同源）。
+       普通版与 +mesh 版各一份，renderer 按 st.variant 给 <html> 加 data-variant 切换。 */
+    .logo { width: 34px; height: 34px; flex: 0 0 auto; display: block; }
+    .logo svg { width: 34px; height: 34px; display: block; }
+    .logo .mark-mesh { display: none; }
+    html[data-variant="mesh"] .logo .mark-normal { display: none; }
+    html[data-variant="mesh"] .logo .mark-mesh { display: block; }
     /* logo 下方的版本号：一眼看清跑的是哪个版本 */
     .logo-box { display: flex; flex-direction: column; align-items: center; gap: var(--space-1); flex: 0 0 auto; }
     .app-version {
@@ -599,7 +604,7 @@
     /* 主按钮：实色系统蓝 */
     .btn.primary, .btn-primary {
       background: var(--primary-fill);
-      color: #fff; border-color: transparent;
+      color: var(--primary-on-fill); border-color: transparent;
     }
     .btn.primary:hover:not(:disabled), .btn-primary:hover:not(:disabled) {
       background: var(--primary-fill-hover);
@@ -1748,7 +1753,10 @@
   <div class="app">
     <header class="top">
       <div class="logo-box">
-        <div class="logo">CP</div>
+        <div class="logo">
+          <svg class="mark-normal" viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="57" fill="#142D43"/><g transform="translate(34.92 32.3) scale(0.75)"><path d="M195.65 68.9 A96 96 0 1 0 195.65 187.1" fill="none" stroke="#FFFFFF" stroke-width="22" stroke-linecap="round"/><circle cx="55" cy="128" r="10" fill="#FFFFFF"/><path d="M83 128 L186 128" fill="none" stroke="#12B7C7" stroke-width="16" stroke-linecap="round"/><path d="M186 101 L236 128 L186 155 Z" fill="#12B7C7"/></g></svg>
+          <svg class="mark-mesh" viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="57" fill="#0C8C99"/><g transform="translate(34.92 32.3) scale(0.75)"><path d="M195.65 68.9 A96 96 0 1 0 195.65 187.1" fill="none" stroke="#FFFFFF" stroke-width="22" stroke-linecap="round"/><circle cx="58.29" cy="201.54" r="17" fill="#142D43"/><circle cx="58.29" cy="54.46" r="17" fill="#142D43"/><circle cx="55" cy="128" r="10" fill="#FFFFFF"/><path d="M83 128 L186 128" fill="none" stroke="#142D43" stroke-width="16" stroke-linecap="round"/><path d="M186 101 L236 128 L186 155 Z" fill="#142D43"/></g></svg>
+        </div>
         <span class="app-version" id="appVersion" title="本程序版本"></span>
       </div>
       <div class="brand">

@@ -7,6 +7,7 @@
 
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="CFPilot Mesh"
         android:theme="@style/Theme.CFPilotMesh"
         android:usesCleartextTraffic="false">

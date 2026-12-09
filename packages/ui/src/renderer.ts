@@ -918,6 +918,12 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       // 窗口 / 标签页标题：+mesh 版按用户要求显示「CFPilot +mesh」，
       // 普通版跟随横幅（Linux 原生标题栏与浏览器标签读的就是 document.title）。
       document.title = meshBuild ? 'CFPilot +mesh' : 'CFPilot 部署与网络维护'
+      // 标识与 favicon 跟着变体走：+mesh 版换成青底板 + 对等节点那一套，
+      // 否则用户从任务栏 / 标签页上看不出自己开的是哪个版本。
+      document.documentElement.dataset.variant = meshBuild ? 'mesh' : 'normal'
+      const favicon = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
+      const faviconHref = meshBuild ? favicon?.dataset.mesh : favicon?.dataset.normal
+      if (favicon && faviconHref) favicon.href = faviconHref
       // 凭据与日志的真实路径。
       //
       // ⚠️ 不能写死：桌面版在用户目录，安卓版在应用私有目录 ——

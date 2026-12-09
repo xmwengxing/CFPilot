@@ -1,4 +1,4 @@
-// 生成 CFPilot 桌面版需要的图标资源。
+// 生成 CFPilot 的品牌资源：SVG 标识 + 桌面 / macOS / Android 图标 + 托盘图标字节。
 //
 // ## 为什么需要这个脚本
 //
@@ -6,29 +6,43 @@
 // 而托盘图标也必须是**真实**的 PNG —— 手写假字节会让
 // systray 的 LoadImage 失败，整个程序静默退出（实测踩过）。
 //
-// 本脚本从 packages/gui/build/icon.png（Electron 版用的 512×512 图标）
-// 生成：
-//   - packages/desktop/build/tray-16.png   托盘图标（16×16）
-//   - packages/desktop/build/tray-32.png   托盘图标（32×32，高 DPI）
-//   - packages/desktop/build/app.ico       应用图标（多尺寸 ICO，给 go-winres 用）
-//   - packages/desktop/build/AppIcon.iconset/   macOS iconset（打包时 iconutil 转 .icns）
-//   - packages/desktop/internal/tray/icon.go  把托盘 PNG 字节内嵌成 Go 代码
+// 图标全部从 `scripts/brand.mjs` 的几何**解析光栅化**（有符号距离 → 覆盖率），
+// 不引入任何图像库：改一处几何，SVG 与所有平台的位图一起变。
 //
-// ## 为什么自己编码而不装图像库
-//
-// 项目坚持零第三方依赖（连图标生成也不想引入 sharp/jimp 之类的重依赖）。
-// PNG 与 ICO 的编码规则都很短，直接手写反而更可控。
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+// 产物：
+//   - assets/brand/*.svg                      标识源文件（界面内联 / README 用）
+//   - packages/desktop/build/tray-{16,32}.png 托盘图标
+//   - packages/desktop/build/app.ico          Windows exe / 托盘（7 个尺寸）
+//   - packages/desktop/build/app-mesh.ico     +mesh 版同上
+//   - packages/desktop/build/AppIcon.iconset/ macOS iconset（打包时 iconutil 转 .icns）
+//   - packages/desktop/internal/tray/icon.go      普通版托盘字节（!mesh）
+//   - packages/desktop/internal/tray/icon_mesh.go +mesh 版托盘字节（mesh）
+//   - packages/android*/app/src/main/res/     启动图标（传统 + 自适应 + 单色层）
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { deflateSync, crc32 } from 'node:zlib'
+import {
+  GRID,
+  ON_DARK,
+  ON_LIGHT,
+  ON_TEAL,
+  PALETTE,
+  lockupSvg,
+  mono,
+  renderMark,
+  symbolSvg,
+  tileSvg,
+  variantFor,
+} from './brand.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, '..')
-const srcIcon = join(repoRoot, 'packages', 'gui', 'build', 'icon.png')
 const outDir = join(repoRoot, 'packages', 'desktop', 'build')
+const brandDir = join(repoRoot, 'assets', 'brand')
 
 mkdirSync(outDir, { recursive: true })
+mkdirSync(brandDir, { recursive: true })
 
 // ---- PNG 编码 ----
 
@@ -42,67 +56,13 @@ function chunk(type, payload) {
   return Buffer.concat([len, body, crc])
 }
 
-/**
- * 生成一张纯色渐变 PNG（RGBA）。
- *
- * 我们不解析源 PNG（避免引入解码器），而是**按品牌色重画**：
- * 左上到右下的紫蓝渐变 + 白色 CP 字样。
- * 这样生成的小尺寸图标在高 DPI 下比缩放的照片类图标更清晰。
- */
-function makePng(size) {
+/** RGBA 像素 → PNG */
+function encodePng(size, rgba) {
   const rows = []
-  const CX = [0x4f, 0x7c, 0xff] // #4f7cff
-  const CY = [0x8b, 0x5c, 0xf6] // #8b5cf6
-
-  // CP 字样用「按比例定位的矩形段」画，比逐像素硬编更好维护
-  const s = (v) => Math.round((v / 16) * size)
-  const white = [
-    // C：左上 → 左下（一个开口向右的 C）
-    [s(4), s(4), s(7), s(5)],
-    [s(4), s(5), s(5), s(11)],
-    [s(4), s(10), s(7), s(11)],
-    // P：竖笔 + 上半圆弧
-    [s(9), s(4), s(10), s(12)],
-    [s(10), s(4), s(13), s(5)],
-    [s(12.5), s(5), s(13.5), s(8)],
-    [s(10), s(7), s(13), s(8)],
-  ]
-
-  const inRect = (x, y, rect) => x >= rect[0] && x < rect[2] && y >= rect[1] && y < rect[3]
-
   for (let y = 0; y < size; y++) {
-    const row = Buffer.alloc(size * 4)
-    for (let x = 0; x < size; x++) {
-      const t = size > 1 ? (x + y) / (2 * size - 2) : 0
-      let r = Math.round(CX[0] + (CY[0] - CX[0]) * t)
-      let g = Math.round(CX[1] + (CY[1] - CX[1]) * t)
-      let b = Math.round(CX[2] + (CY[2] - CX[2]) * t)
-      let a = 255
-
-      // 圆角：四角各去掉一个 2/16 半径的三角
-      const rad = Math.max(1, Math.round(size * 0.125))
-      const cornerX = x < rad ? rad - x : x >= size - rad ? x - (size - rad - 1) : 0
-      const cornerY = y < rad ? rad - y : y >= size - rad ? y - (size - rad - 1) : 0
-      if (cornerX > 0 && cornerY > 0 && cornerX * cornerX + cornerY * cornerY > rad * rad) {
-        a = 0
-      }
-
-      if (a > 0 && white.some((rect) => inRect(x, y, rect))) {
-        r = 255
-        g = 255
-        b = 255
-      }
-
-      const o = x * 4
-      row[o] = r
-      row[o + 1] = g
-      row[o + 2] = b
-      row[o + 3] = a
-    }
     // PNG 每行前加 filter 字节（0 = None）
-    rows.push(Buffer.concat([Buffer.from([0]), row]))
+    rows.push(Buffer.concat([Buffer.from([0]), Buffer.from(rgba.buffer, y * size * 4, size * 4)]))
   }
-
   const ihdr = Buffer.alloc(13)
   ihdr.writeUInt32BE(size, 0)
   ihdr.writeUInt32BE(size, 4)
@@ -111,7 +71,6 @@ function makePng(size) {
   ihdr[10] = 0 // compression
   ihdr[11] = 0 // filter
   ihdr[12] = 0 // interlace
-
   return Buffer.concat([
     Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
     chunk('IHDR', ihdr),
@@ -122,9 +81,7 @@ function makePng(size) {
 
 // ---- ICO 编码（内嵌 PNG，Windows Vista+ 支持）----
 
-function makeIco(sizes) {
-  const pngs = sizes.map((s) => ({ size: s, data: makePng(s) }))
-
+function encodeIco(pngs) {
   const header = Buffer.alloc(6)
   header.writeUInt16LE(0, 0) // reserved
   header.writeUInt16LE(1, 2) // type = icon
@@ -145,23 +102,100 @@ function makeIco(sizes) {
     offset += p.data.length
     entries.push(e)
   }
-
   return Buffer.concat([header, ...entries, ...pngs.map((p) => p.data)])
 }
 
-// ---- 生成 ----
+// ---- 渲染 ----
 
-const tray16 = makePng(16)
-const tray32 = makePng(32)
-const ico = makeIco([16, 24, 32, 48, 64, 128, 256])
+/** 变体 → 底板与前景配色。 */
+const TILE = {
+  normal: { bg: PALETTE.navy, colors: ON_DARK },
+  mesh: { bg: PALETTE.tealDeep, colors: ON_TEAL },
+}
 
-writeFileSync(join(outDir, 'tray-16.png'), tray16)
-writeFileSync(join(outDir, 'tray-32.png'), tray32)
-writeFileSync(join(outDir, 'app.ico'), ico)
+/** 圆角底板图标（exe / 启动器 / 传统 Android 图标）。 */
+function renderTilePng(size, variant) {
+  const { bg, colors } = TILE[variant]
+  return encodePng(size, renderMark({ size, variant: variantFor(variant, size), colors, bg, radius: 57 }))
+}
 
-console.log(`[icons] tray-16.png  ${tray16.length} 字节`)
-console.log(`[icons] tray-32.png  ${tray32.length} 字节`)
-console.log(`[icons] app.ico      ${ico.length} 字节（7 个尺寸）`)
+/** 自适应图标前景 / 单色层：108dp 画布，符号收在中央 60dp 安全区内。 */
+function renderAdaptivePng(size, variant, colors) {
+  return encodePng(
+    size,
+    renderMark({
+      size,
+      variant: variantFor(variant, 96),
+      colors,
+      canvas: 108,
+      fit: { cx: 54, cy: 54, maxW: 60, maxH: 60 },
+    }),
+  )
+}
+
+// ---- SVG 标识源文件 ----
+
+const svgFiles = [
+  ['cfpilot-symbol.svg', symbolSvg('normal', ON_LIGHT, { title: 'CFPilot', desc: '开口 C 形边缘网关与一条出站路由。' })],
+  ['cfpilot-symbol-mesh.svg', symbolSvg('mesh', ON_LIGHT, { title: 'CFPilot +mesh', desc: '在网关环上加两个对等节点。' })],
+  ['cfpilot-symbol-dark.svg', symbolSvg('normal', ON_DARK, { title: 'CFPilot', desc: '深底用符号。' })],
+  ['cfpilot-symbol-mesh-dark.svg', symbolSvg('mesh', ON_DARK, { title: 'CFPilot +mesh', desc: '深底用 +mesh 符号。' })],
+  ['cfpilot-symbol-mono.svg', symbolSvg('normal', mono(PALETTE.navy), { title: 'CFPilot', desc: '单色符号。' })],
+  ['cfpilot-icon.svg', tileSvg('normal', ON_DARK, { bg: PALETTE.navy, title: 'CFPilot' })],
+  ['cfpilot-icon-mesh.svg', tileSvg('mesh', ON_TEAL, { bg: PALETTE.tealDeep, title: 'CFPilot +mesh' })],
+  ['cfpilot-icon-mono.svg', tileSvg('normal', mono(PALETTE.white), { bg: PALETTE.navy, title: 'CFPilot' })],
+  [
+    'cfpilot-lockup.svg',
+    lockupSvg('normal', ON_LIGHT, { navy: PALETTE.navy, teal: PALETTE.tealDeep, tag: PALETTE.tag }, {
+      title: 'CFPilot',
+      desc: 'CFPilot 横排标志（浅底）。',
+    }),
+  ],
+  [
+    'cfpilot-lockup-tagline.svg',
+    lockupSvg('normal', ON_LIGHT, { navy: PALETTE.navy, teal: PALETTE.tealDeep, tag: PALETTE.tag }, {
+      withTagline: true,
+      title: 'CFPilot — Edge Connectivity Platform',
+    }),
+  ],
+  [
+    'cfpilot-lockup-dark.svg',
+    lockupSvg('normal', ON_DARK, { navy: PALETTE.white, teal: PALETTE.teal, tag: PALETTE.tagOnDark }, {
+      title: 'CFPilot',
+      desc: 'CFPilot 横排标志（深底）。',
+    }),
+  ],
+  [
+    'cfpilot-lockup-mesh.svg',
+    lockupSvg('mesh', ON_LIGHT, { navy: PALETTE.navy, teal: PALETTE.tealDeep, tag: PALETTE.tag }, {
+      title: 'CFPilot +mesh',
+      desc: 'CFPilot +mesh 横排标志（浅底）。',
+    }),
+  ],
+]
+for (const [name, svg] of svgFiles) {
+  writeFileSync(join(brandDir, name), `<?xml version="1.0" encoding="UTF-8"?>\n${svg}\n`, 'utf8')
+}
+console.log(`[brand] assets/brand/  ${svgFiles.length} 个 SVG`)
+
+// ---- 桌面图标（普通版 + +mesh） ----
+
+const ICO_SIZES = [16, 24, 32, 48, 64, 128, 256]
+
+function buildDesktopIcons(variant) {
+  const suffix = variant === 'mesh' ? '-mesh' : ''
+  const tray16 = renderTilePng(16, variant)
+  const tray32 = renderTilePng(32, variant)
+  const ico = encodeIco(ICO_SIZES.map((s) => ({ size: s, data: renderTilePng(s, variant) })))
+  writeFileSync(join(outDir, `tray${suffix}-16.png`), tray16)
+  writeFileSync(join(outDir, `tray${suffix}-32.png`), tray32)
+  writeFileSync(join(outDir, `app${suffix}.ico`), ico)
+  console.log(`[brand] tray${suffix}-16.png ${tray16.length} 字节 · tray${suffix}-32.png ${tray32.length} 字节 · app${suffix}.ico ${ico.length} 字节`)
+  return { tray16, tray32, ico }
+}
+
+const normalIcons = buildDesktopIcons('normal')
+const meshIcons = buildDesktopIcons('mesh')
 
 // ---- macOS iconset ----
 //
@@ -184,31 +218,75 @@ for (const [name, size] of [
   ['icon_512x512.png', 512],
   ['icon_512x512@2x.png', 1024],
 ]) {
-  writeFileSync(join(iconsetDir, name), makePng(size))
+  writeFileSync(join(iconsetDir, name), renderTilePng(size, 'normal'))
 }
-console.log('[icons] AppIcon.iconset/  10 个尺寸（打包时转 AppIcon.icns）')
+console.log('[brand] AppIcon.iconset/  10 个尺寸（打包时转 AppIcon.icns）')
 
-// ---- 安卓启动图标 ----
+// ---- Android 启动图标 ----
 //
-// 与托盘图标同源（同一套品牌色画法），只是尺寸按 mipmap 密度给。
-// 生成到 packages/android/app/src/main/res/mipmap-<density>/ic_launcher.png。
-//
-// ⚠️ 为什么要脚本生成而不是放一张图进仓库：
-//   仓库里放二进制图标，改品牌色时容易漏掉；脚本画的话改一处颜色全平台同步。
-const androidResDir = join(repoRoot, 'packages', 'android', 'app', 'src', 'main', 'res')
-for (const [density, size] of [
+// 传统图标（mipmap-<density>/ic_launcher.png）+ 自适应图标（前景 / 背景 / 单色层）。
+// 自适应前景按 108dp 画布出图，符号收在中央 60dp 的安全区里，圆形 / 水滴 / 方形
+// 蒙版都不会切到图案。
+const ANDROID_LEGACY = [
   ['mdpi', 48],
   ['hdpi', 72],
   ['xhdpi', 96],
   ['xxhdpi', 144],
   ['xxxhdpi', 192],
-]) {
-  const dir = join(androidResDir, `mipmap-${density}`)
-  mkdirSync(dir, { recursive: true })
-  const png = makePng(size)
-  writeFileSync(join(dir, 'ic_launcher.png'), png)
-  console.log(`[icons] 安卓 mipmap-${density}/ic_launcher.png  ${size}×${size}  ${png.length} 字节`)
+]
+const ANDROID_ADAPTIVE = [
+  ['mdpi', 108],
+  ['hdpi', 162],
+  ['xhdpi', 216],
+  ['xxhdpi', 324],
+  ['xxxhdpi', 432],
+]
+
+function buildAndroidIcons(pkgDir, variant) {
+  const resDir = join(pkgDir, 'app', 'src', 'main', 'res')
+  const { bg, colors } = TILE[variant]
+  for (const [density, size] of ANDROID_LEGACY) {
+    const dir = join(resDir, `mipmap-${density}`)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'ic_launcher.png'), renderTilePng(size, variant))
+  }
+  for (const [density, size] of ANDROID_ADAPTIVE) {
+    const dir = join(resDir, `mipmap-${density}`)
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'ic_launcher_foreground.png'), renderAdaptivePng(size, variant, colors))
+    writeFileSync(join(dir, 'ic_launcher_monochrome.png'), renderAdaptivePng(size, variant, mono(PALETTE.white)))
+  }
+  const anydpi = join(resDir, 'mipmap-anydpi-v26')
+  mkdirSync(anydpi, { recursive: true })
+  writeFileSync(
+    join(anydpi, 'ic_launcher.xml'),
+    `<?xml version="1.0" encoding="utf-8"?>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/ic_launcher_background" />
+    <foreground android:drawable="@mipmap/ic_launcher_foreground" />
+    <monochrome android:drawable="@mipmap/ic_launcher_monochrome" />
+</adaptive-icon>
+`,
+    'utf8',
+  )
+  const valuesDir = join(resDir, 'values')
+  mkdirSync(valuesDir, { recursive: true })
+  writeFileSync(
+    join(valuesDir, 'colors.xml'),
+    `<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 自适应图标底板色；由 scripts/gen-desktop-icons.mjs 生成，不要手改。 -->
+    <color name="ic_launcher_background">${bg}</color>
+</resources>
+`,
+    'utf8',
+  )
+  const rel = pkgDir.replace(repoRoot, '').replace(/^[\\/]/, '').replace(/\\/g, '/')
+  console.log(`[brand] ${rel}/app/src/main/res  传统 5 密度 + 自适应前景 / 单色 5 密度`)
 }
+
+buildAndroidIcons(join(repoRoot, 'packages', 'android'), 'normal')
+buildAndroidIcons(join(repoRoot, 'packages', 'android-mesh'), 'mesh')
 
 // ---- 内嵌进 Go 代码 ----
 
@@ -224,9 +302,12 @@ function toGoBytes(name, buf, comment) {
   return lines.join('\n')
 }
 
-const goSrc = `package tray
+function iconGoSource(buildTag, icons) {
+  const tag = buildTag ? `//go:build ${buildTag}\n\n` : ''
+  const label = buildTag === 'mesh' ? '+mesh 版' : '普通版'
+  return `${tag}package tray
 
-// 托盘图标资源（多格式）。
+// 托盘图标资源（多格式）—— ${label}。
 //
 // ## ⚠️ Windows 必须用 ICO，不能用 PNG（2026-10-26 最终结论）
 //
@@ -239,32 +320,21 @@ const goSrc = `package tray
 // 只认 ICO。喂 PNG **不会报错**，但句柄不可用，
 // 托盘上就是一个**完全透明的占位** —— 看得见位置、点得到菜单、没有图案。
 //
-// 排查历程（前两次判断都是错的，记下来避免重走）：
-//   1. 以为是「手写假 PNG 字节」→ 换真 PNG，仍透明
-//   2. 以为是 16×16 被 LR_DEFAULTSIZE 拉伸丢 Alpha → 换 32×32，仍透明
-//   3. 最后看库文档：**Windows 要 .ico**
-//
 // 因此三种格式都内嵌，由 icon_platform.go 按 GOOS 选用：
 //   Windows        → iconICO（多尺寸 ICO）
 //   Linux / macOS  → iconPNG32
 //
 // 本文件由 scripts/gen-desktop-icons.mjs 生成，**不要手改**。
 
-${toGoBytes('iconICO', ico, '// iconICO 是多尺寸 ICO（16/24/32/48/64/128/256）。Windows 托盘与 exe 都用它。')}
+${toGoBytes('iconICO', icons.ico, '// iconICO 是多尺寸 ICO（16/24/32/48/64/128/256）。Windows 托盘与 exe 都用它。')}
 
-${toGoBytes('iconPNG16', tray16, '// iconPNG16 是 16×16 PNG（Linux / macOS 备用）。')}
+${toGoBytes('iconPNG16', icons.tray16, '// iconPNG16 是 16×16 PNG（Linux / macOS 备用）。')}
 
-${toGoBytes('iconPNG32', tray32, '// iconPNG32 是 32×32 PNG（Linux / macOS 主用）。')}
+${toGoBytes('iconPNG32', icons.tray32, '// iconPNG32 是 32×32 PNG（Linux / macOS 主用）。')}
 `
-
-const iconGoPath = join(repoRoot, 'packages', 'desktop', 'internal', 'tray', 'icon.go')
-writeFileSync(iconGoPath, goSrc, 'utf8')
-console.log(`[icons] icon.go      已更新（ICO + PNG16 + PNG32）`)
-
-// 源图标仅供参考（不参与生成，因为我们是按品牌色重画）
-try {
-  const src = readFileSync(srcIcon)
-  console.log(`[icons] 参考源图标 ${src.length} 字节（品牌色取自它）`)
-} catch {
-  console.log('[icons] 未找到参考源图标，已使用内置品牌色')
 }
+
+writeFileSync(join(repoRoot, 'packages', 'desktop', 'internal', 'tray', 'icon.go'), iconGoSource('!mesh', normalIcons), 'utf8')
+writeFileSync(join(repoRoot, 'packages', 'desktop', 'internal', 'tray', 'icon_mesh.go'), iconGoSource('mesh', meshIcons), 'utf8')
+console.log('[brand] internal/tray/icon.go（!mesh）· icon_mesh.go（mesh）已更新')
+console.log(`[brand] 网格 ${GRID}，品牌色 藏青 ${PALETTE.navy} / 青 ${PALETTE.teal} / 深青 ${PALETTE.tealDeep}`)

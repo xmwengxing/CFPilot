@@ -6,5 +6,9 @@
     -->
     <style name="Theme.CFPilot" parent="Theme.Material3.Dark.NoActionBar">
         <item name="android:windowBackground">@android:color/black</item>
+        <!-- 品牌青：与标识、面板主色同源（scripts/brand.mjs）。 -->
+        <item name="colorPrimary">#12B7C7</item>
+        <item name="colorPrimaryDark">#0C8C99</item>
+        <item name="colorAccent">#12B7C7</item>
     </style>
 </resources>

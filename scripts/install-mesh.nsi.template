@@ -24,6 +24,9 @@ RequestExecutionLevel admin
 
 Name "${APP_NAME} ${APP_VERSION}"
 OutFile "SETUP_OUT_PLACEHOLDER"
+; 安装器与卸载器图标：与 +mesh 版 exe / 托盘同一套（由 build-installers.mjs 拷进暂存目录）。
+Icon "app-mesh.ico"
+UninstallIcon "app-mesh.ico"
 ; 默认安装路径（仅首次安装会显示目录选择页）
 InstallDir "$LOCALAPPDATA\CFPilot-Mesh"
 InstallDirRegKey HKCU "${UNINST_KEY}" "InstallDir"

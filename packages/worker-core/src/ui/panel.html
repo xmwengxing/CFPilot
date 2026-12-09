@@ -17,14 +17,17 @@
     --bg-input: #0b111e;
     --bg-hover: rgba(255, 255, 255, 0.04);
     --border: rgba(255, 255, 255, 0.08);
-    --border-focus: #3b82f6;
+    --border-focus: #12B7C7;
     --text-main: #f3f4f6;
     --text-secondary: #9ca3af;
     --text-muted: #6b7280;
-    --primary: #3b82f6;
-    --primary-hover: #2563eb;
-    --primary-glow: rgba(59, 130, 246, 0.18);
-    --accent: #6366f1;
+    --primary: #12B7C7;
+    --primary-hover: #35CBD9;
+    --primary-fill: #12B7C7;
+    --primary-fill-hover: #35CBD9;
+    --primary-on-fill: #142D43;
+    --primary-glow: rgba(18, 183, 199, 0.18);
+    --accent: #0C8C99;
     --ok: #10b981;
     --ok-bg: rgba(16, 185, 129, 0.12);
     --warn: #f59e0b;
@@ -42,8 +45,8 @@
   body {
     background-color: var(--bg-base);
     background-image:
-      radial-gradient(ellipse 80% 50% at 50% -15%, rgba(59, 130, 246, 0.18), transparent),
-      radial-gradient(ellipse 50% 40% at 85% 10%, rgba(99, 102, 241, 0.1), transparent);
+      radial-gradient(ellipse 80% 50% at 50% -15%, rgba(18, 183, 199, 0.18), transparent),
+      radial-gradient(ellipse 50% 40% at 85% 10%, rgba(12, 140, 153, 0.1), transparent);
     background-attachment: fixed;
     color: var(--text-main);
     font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
@@ -54,7 +57,7 @@
   }
 
   a { color: var(--primary); text-decoration: none; transition: color .15s; }
-  a:hover { color: #60a5fa; text-decoration: underline; }
+  a:hover { color: #35CBD9; text-decoration: underline; }
 
   .wrap { max-width: 1140px; margin: 0 auto; padding: 24px 20px 72px; }
 
@@ -65,13 +68,10 @@
     border-bottom: 1px solid var(--border);
     flex-wrap: wrap;
   }
-  .logo {
-    width: 42px; height: 42px; border-radius: 11px;
-    display: grid; place-items: center;
-    background: linear-gradient(135deg, var(--primary), var(--accent));
-    box-shadow: 0 4px 14px rgba(59, 130, 246, 0.35);
-    font-weight: 700; font-size: 16px; letter-spacing: .5px; color: #fff;
-  }
+  /* 标识：圆角底板 + 开口 C 形网关 + 出站路由（与 scripts/brand.mjs 同源）。
+     面板必须单文件零框架，所以内联 SVG，不引用外部图片。 */
+  .logo { width: 42px; height: 42px; flex: 0 0 auto; }
+  .logo svg { width: 100%; height: 100%; display: block; }
   /* logo 下方的版本号：一眼看清跑的是哪个版本 */
   .logo-box { display: flex; flex-direction: column; align-items: center; gap: 4px; }
   .logo-ver {
@@ -101,9 +101,9 @@
   }
   nav.tabs button:hover { color: var(--text-main); background: var(--bg-hover); transform: none; }
   nav.tabs button.active {
-    background: linear-gradient(135deg, var(--primary), var(--accent));
-    color: #fff; font-weight: 600;
-    box-shadow: 0 2px 10px rgba(59, 130, 246, 0.3);
+    background: var(--primary-fill);
+    color: var(--primary-on-fill); font-weight: 600;
+    box-shadow: 0 2px 10px rgba(18, 183, 199, 0.28);
   }
 
   /* === Buttons === */
@@ -119,11 +119,11 @@
   button:hover:not(:disabled) { background: #334155; }
   button:active:not(:disabled) { transform: translateY(1px); }
   button.primary {
-    background: linear-gradient(135deg, var(--primary), var(--accent));
-    color: #fff; border-color: rgba(255,255,255,0.1);
-    box-shadow: 0 2px 10px rgba(59, 130, 246, 0.25);
+    background: var(--primary-fill);
+    color: var(--primary-on-fill); border-color: rgba(255,255,255,0.1);
+    box-shadow: 0 2px 10px rgba(18, 183, 199, 0.24);
   }
-  button.primary:hover:not(:disabled) { filter: brightness(1.08); }
+  button.primary:hover:not(:disabled) { background: var(--primary-fill-hover); }
   button.ghost { background: rgba(255,255,255,0.03); border-color: var(--border); color: var(--text-main); }
   /* 内核通道有更新时的横幅按钮（橙色提示态） */
   button.warn-btn { color: var(--warn); border-color: var(--warn); font-weight: 600; }
@@ -188,7 +188,7 @@
     padding: 16px; margin-bottom: 12px; background: rgba(255,255,255,.015);
     transition: border-color .2s, background .2s;
   }
-  .source.on { border-color: rgba(59, 130, 246, 0.5); background: rgba(59, 130, 246, 0.05); }
+  .source.on { border-color: rgba(18, 183, 199, 0.5); background: rgba(18, 183, 199, 0.05); }
   .source-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
   .source .chk { display: flex; align-items: center; gap: 10px; margin: 0; color: var(--text-main); font-size: 14.5px; font-weight: 600; cursor: pointer; }
   .source .chk input { width: 16px; height: 16px; accent-color: var(--primary); cursor: pointer; }
@@ -239,7 +239,7 @@
   pre.cmd {
     background: #060911; border: 1px solid var(--border); border-radius: var(--radius-sm);
     padding: 13px 14px; overflow-x: auto; white-space: pre-wrap; word-break: break-all;
-    color: #93c5fd; margin: 0; font-size: 12.5px;
+    color: #7FDCE6; margin: 0; font-size: 12.5px;
     font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   }
   /* === Tables === */
@@ -252,7 +252,7 @@
   /* === Badges & Pills === */
   .tag { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 500; border: 1px solid var(--border); }
   .tag.official { color: var(--ok); background: var(--ok-bg); border-color: rgba(16,185,129,.3); }
-  .tag.domain { color: #60a5fa; background: rgba(59,130,246,.12); border-color: rgba(59,130,246,.3); }
+  .tag.domain { color: #35CBD9; background: rgba(18,183,199,.12); border-color: rgba(18,183,199,.3); }
   .tag.manual, .tag.local, .tag.add { color: var(--warn); background: var(--warn-bg); border-color: rgba(245,158,11,.3); }
   .tag.api, .tag.addapi, .tag.csv, .tag.addcsv { color: #a78bfa; background: rgba(139,92,246,.12); border-color: rgba(139,92,246,.3); }
   .summary-bar { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
@@ -272,13 +272,13 @@
   .muted { color: var(--text-secondary); font-size: 12.5px; }
   .muted.err, .err { color: #fca5a5; font-size: 12.5px; }
   .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
-  code.inline, code { background: var(--bg-input); padding: 2px 6px; border-radius: 5px; border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; color: #93c5fd; }
+  code.inline, code { background: var(--bg-input); padding: 2px 6px; border-radius: 5px; border: 1px solid var(--border); font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; color: #7FDCE6; }
   .hidden { display: none !important; }
 
   /* === Login View === */
   .login-wrap { max-width: 400px; margin: 14vh auto; padding: 0 16px; }
   .login-head { text-align: center; margin-bottom: 20px; }
-  .login-head .logo { margin: 0 auto 12px; width: 48px; height: 48px; font-size: 18px; }
+  .login-head .logo { margin: 0 auto 12px; width: 48px; height: 48px; }
 
   /* === Toast === */
   .toast {
@@ -292,7 +292,7 @@
   /* === Step Guide Cards === */
   .steps { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); margin-top: 10px; }
   .step-card { background: rgba(255,255,255,0.02); border: 1px solid var(--border); border-radius: var(--radius-md); padding: 14px; }
-  .step-num { display: inline-block; width: 22px; height: 22px; line-height: 22px; text-align: center; border-radius: 6px; background: var(--primary-glow); color: #60a5fa; font-weight: 700; font-size: 12px; margin-bottom: 8px; }
+  .step-num { display: inline-block; width: 22px; height: 22px; line-height: 22px; text-align: center; border-radius: 6px; background: var(--primary-glow); color: #35CBD9; font-weight: 700; font-size: 12px; margin-bottom: 8px; }
   .step-card h4 { margin: 0 0 4px; font-size: 13.5px; }
   .step-card p { margin: 0; color: var(--text-secondary); font-size: 12px; line-height: 1.55; }
 </style>
@@ -303,7 +303,7 @@
 <div id="app" class="wrap hidden">
   <header class="top">
     <div class="logo-box">
-      <div class="logo">CP</div>
+      <div class="logo"><svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="57" fill="#142D43"/><g transform="translate(34.92 32.3) scale(0.75)"><path d="M195.65 68.9 A96 96 0 1 0 195.65 187.1" fill="none" stroke="#FFFFFF" stroke-width="22" stroke-linecap="round"/><circle cx="55" cy="128" r="10" fill="#FFFFFF"/><path d="M83 128 L186 128" fill="none" stroke="#12B7C7" stroke-width="16" stroke-linecap="round"/><path d="M186 101 L236 128 L186 155 Z" fill="#12B7C7"/></g></svg></div>
       <span class="logo-ver" id="logoVer" title="内核版本"></span>
     </div>
     <div>
@@ -522,7 +522,7 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
         </div>
       </div>
 
-      <div class="row" style="margin:16px 0 0;padding:12px 14px;background:rgba(59,130,246,0.06);border:1px solid rgba(59,130,246,0.25);border-radius:10px">
+      <div class="row" style="margin:16px 0 0;padding:12px 14px;background:rgba(18,183,199,0.06);border:1px solid rgba(18,183,199,0.25);border-radius:10px">
         <span class="muted" style="color:var(--text-main)">
           不想用命令行？下载桌面版：内置优选与一键部署，图形界面操作。
         </span>
@@ -913,7 +913,7 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
 <div id="login" class="login-wrap hidden">
   <div class="card">
     <div class="login-head">
-      <div class="logo">CP</div>
+      <div class="logo"><svg viewBox="0 0 256 256" aria-hidden="true"><rect width="256" height="256" rx="57" fill="#142D43"/><g transform="translate(34.92 32.3) scale(0.75)"><path d="M195.65 68.9 A96 96 0 1 0 195.65 187.1" fill="none" stroke="#FFFFFF" stroke-width="22" stroke-linecap="round"/><circle cx="55" cy="128" r="10" fill="#FFFFFF"/><path d="M83 128 L186 128" fill="none" stroke="#12B7C7" stroke-width="16" stroke-linecap="round"/><path d="M186 101 L236 128 L186 155 Z" fill="#12B7C7"/></g></svg></div>
       <span class="logo-ver" title="内核版本"></span>
       <h2 style="justify-content:center;font-size:18px">CFPilot 管理控制台</h2>
       <p class="muted" style="margin:4px 0 0">请输入管理员密码以解锁面板配置</p>
@@ -938,35 +938,38 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
     --bg-input: #eef2f7;
     --bg-hover: rgba(0, 0, 0, 0.04);
     --border: rgba(15, 23, 42, 0.12);
-    --border-focus: #2563eb;
+    --border-focus: #0C8C99;
     --text-main: #0f172a;
     --text-secondary: #475569;
     --text-muted: #94a3b8;
-    --primary: #2563eb;
-    --primary-hover: #1d4ed8;
-    --primary-glow: rgba(37, 99, 235, 0.14);
-    --accent: #4f46e5;
+    --primary: #0C8C99;
+    --primary-hover: #0A7480;
+    --primary-fill: #0A7480;
+    --primary-fill-hover: #086069;
+    --primary-on-fill: #FFFFFF;
+    --primary-glow: rgba(12, 140, 153, 0.14);
+    --accent: #0A7480;
     --ok: #059669; --ok-bg: rgba(5, 150, 105, 0.12);
     --warn: #d97706; --warn-bg: rgba(217, 119, 6, 0.14);
     --err: #dc2626; --err-bg: rgba(220, 38, 38, 0.12);
     --shadow: 0 10px 30px -12px rgba(15, 23, 42, 0.18);
     background-color: var(--bg-base);
     background-image:
-      radial-gradient(ellipse 80% 50% at 50% -15%, rgba(37, 99, 235, 0.10), transparent),
-      radial-gradient(ellipse 50% 40% at 85% 10%, rgba(79, 70, 229, 0.07), transparent);
+      radial-gradient(ellipse 80% 50% at 50% -15%, rgba(12, 140, 153, 0.10), transparent),
+      radial-gradient(ellipse 50% 40% at 85% 10%, rgba(10, 116, 128, 0.07), transparent);
   }
   body.light nav.tabs { background: #ffffff; }
   body.light button:not(.primary):not(.danger) { background: #e5eaf2; color: var(--text-main); }
   body.light button:not(.primary):not(.danger):hover:not(:disabled) { background: #d5dde8; }
   body.light button.ghost { background: #ffffff; border-color: var(--border); }
   body.light button.ghost:hover:not(:disabled) { background: #eef2f7; border-color: rgba(15, 23, 42, 0.22); }
-  body.light button.primary { color: #fff; }
+  body.light button.primary { color: var(--primary-on-fill); }
   body.light label { color: #334155; }
   body.light input[readonly] { background: #eef2f7; color: #334155; }
   body.light th { background: #f6f8fc; color: var(--text-secondary); }
   body.light tbody tr:hover { background: rgba(15, 23, 42, 0.035); }
-  body.light pre.cmd { background: #f6f8fc; color: #1d4ed8; }
-  body.light code, body.light code.inline { color: #1d4ed8; background: var(--bg-input); }
+  body.light pre.cmd { background: #f6f8fc; color: #0A7480; }
+  body.light code, body.light code.inline { color: #0A7480; background: var(--bg-input); }
   body.light .fold { background: rgba(255, 255, 255, 0.75); }
   body.light .fold > summary { color: #334155; }
   body.light .fold > summary:hover { background: var(--bg-hover); color: var(--text-main); }
@@ -974,9 +977,9 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
   body.light .step-card,
   body.light .source,
   body.light .switch-box { background: rgba(15, 23, 42, 0.02); }
-  body.light .source.on { background: rgba(37, 99, 235, 0.06); border-color: rgba(37, 99, 235, 0.45); }
+  body.light .source.on { background: rgba(12, 140, 153, 0.06); border-color: rgba(12, 140, 153, 0.45); }
   body.light .pill { background: rgba(15, 23, 42, 0.04); }
-  body.light .tip { background: rgba(37, 99, 235, 0.06); }
+  body.light .tip { background: rgba(12, 140, 153, 0.06); }
   body.light .toast { background: #ffffff; border-color: rgba(15, 23, 42, 0.12); color: var(--text-main); }
   body.light .tag { border-color: var(--border); }
 </style>

@@ -213,6 +213,13 @@ if (requestedTargets.includes('windows') && existsSync(winExe) && makensis) {
     }
     copyFileSync(meshdSrc, join(stage, meshdName))
 
+    // 安装器图标：与 +mesh 版 exe / 托盘同一套（gen-desktop-icons.mjs 生成）。
+    const iconSrc = join(repoRoot, 'packages', 'desktop', 'build', 'app-mesh.ico')
+    if (!existsSync(iconSrc)) {
+      throw new Error('[installers] 缺少 app-mesh.ico（先跑 build-desktop.mjs --mesh）')
+    }
+    copyFileSync(iconSrc, join(stage, 'app-mesh.ico'))
+
     // 官方 WebView2Loader.dll（与编译用的模块版本一致，不做网络下载）。
     //
     // 缺了它，安装后的 exe 会退回到「内嵌字节 + 内存加载」，

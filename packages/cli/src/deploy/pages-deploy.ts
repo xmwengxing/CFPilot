@@ -1993,6 +1993,14 @@ async function configureProject(
   const envVars: Record<string, { value: string }> =
     label === '控制面'
       ? {
+          // 订阅鉴权在**控制面**完成（/sub/<UUID>）：authorizeSubscription 读
+          // config.uuid（KV CONFIG > 环境变量）。新部署后 KV 有约 60 秒传播
+          // 窗口，控制面边缘 isolate 可能读到尚未生效的 CONFIG —— 此时
+          // config.uuid 为空，用户部署完立刻导入订阅会拿到 403「订阅令牌无效」，
+          // 等一两分钟又莫名其妙好了。把凭据同时注入控制面环境变量后，
+          // 鉴权在传播窗口内也能立即拿到正确 UUID（与数据面的同源值）。
+          UUID: { value: effective.uuid },
+          TROJAN_PASSWORD: { value: effective.trojanPassword },
           PANEL_PATH: { value: effective.panelPath },
           PANEL_PASSWORD: { value: effective.panelPassword },
           // 拆分部署：控制面用 DATA_HOST 指定节点域名

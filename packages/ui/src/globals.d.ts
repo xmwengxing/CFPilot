@@ -1095,6 +1095,32 @@ interface Window {
       ips: string[],
       mode: 'incremental' | 'overwrite'
     ): Promise<{ ok: boolean; written?: number; total?: number; error?: string }>
+    /** 家宽候选体检（同步）：lines 为代理端点行，allowAny 跳过 ASN 住宅判定 */
+    residentialProbe(
+      lines: string[],
+      allowAny?: boolean
+    ): Promise<{
+      ok: boolean
+      entries?: Array<{
+        entry: string
+        kind?: string
+        ok: boolean
+        exitIp?: string
+        asnType?: string
+        asnOrg?: string
+        country?: string
+        latencyMs?: number
+        speedMBps?: number
+        error?: string
+      }>
+      skipped?: number
+      error?: string
+    }>
+    /** 写入面板链式代理（proxyIp，上限 20 条）：incremental / overwrite */
+    pushResidentialResults(
+      ips: string[],
+      mode: 'incremental' | 'overwrite'
+    ): Promise<{ ok: boolean; written?: number; total?: number; error?: string }>
     onRelayResult(cb: (payload: CFPilotRelayResult) => void): () => void
     onRelayProgress(
       cb: (p: { done: number; total: number; ip: string; ok: boolean }) => void
@@ -1663,4 +1689,3 @@ interface SourcesListResult {
 }
 
 type ExternalSourceType = 'github-raw' | 'custom-url' | 'ripe-stat'
-

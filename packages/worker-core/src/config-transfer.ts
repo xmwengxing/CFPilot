@@ -53,6 +53,7 @@ const EXPORTABLE: ReadonlyArray<keyof UserConfig> = [
   'aggressiveRedial',
   'enableTrojan',
   'enableXhttp',
+  'xhttpMode',
   'subProtocol',
   'subTransport',
   'subVariants',

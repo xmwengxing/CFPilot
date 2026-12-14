@@ -100,8 +100,8 @@ function addPeer(state, tag) {
 function makeRoom(state, env = {}) {
   return new MeshRoom(state, {
     WINDOW_MS: "1000",
-    MAX_BYTES_PER_WINDOW: "1048576",
-    MAX_PACKETS_PER_WINDOW: "2000",
+    MAX_BYTES_PER_WINDOW: "4194304",
+    MAX_PACKETS_PER_WINDOW: "8000",
     MAX_PEERS_PER_ROOM: "16",
     ...env,
   });

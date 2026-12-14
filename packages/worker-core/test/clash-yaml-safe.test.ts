@@ -30,7 +30,7 @@ function makeConfig(over: Partial<UserConfig> = {}): UserConfig {
     subVariants: 'vless-ws',
     subName: 'CFPilot',
     subPorts: '443',
-    enableTrojan: true, enableXhttp: true,
+    enableTrojan: true, enableXhttp: true, xhttpMode: 'packet-up',
     subDomain: '', subProtocol: 'both', subTransport: 'ws',
     clientFingerprint: 'chrome',
     ech: false, echHost: 'cloudflare-ech.com', echDns: '',

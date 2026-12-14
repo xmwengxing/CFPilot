@@ -561,10 +561,26 @@ export async function handleApi(
     const fresh = await readFreshConfig(store, config)
 
     // 后端才是安全边界：前端校验只负责体验，任何值都能绕过前端直接打接口
-    const invalid = validateConfigPatch(body.config as Record<string, unknown>)
+    const submitted = body.config as Record<string, unknown>
+    const invalid = validateConfigPatch(submitted)
     if (invalid.length > 0) return error(describeFieldErrors(invalid), 400)
     const merged = stripFactoryOverlays(mergeConfig(fresh, body.config))
-    const mergedInvalid = validateConfigPatch(merged as unknown as Record<string, unknown>)
+    // 合并后的校验**只针对本次提交的字段**：validateConfigPatch 的约定是
+    // 「只校验本次提交的字段」，整份喂进去会把 KV 里遗留的无关脏值
+    // （如早年填过的非法 echDns）卷进来，用户改任何字段都会撞上
+    // 「echDns 必须是 https:// 开头」这类与本次操作无关的报错，永远存不了。
+    // path 字段要连同兄弟字段一起校验 —— 重复路径是跨字段约束。
+    const PATH_KEYS = ['wsPath', 'trojanPath', 'xhttpPath'] as const
+    const submittedKeys = Object.keys(submitted)
+    const pathSubmitted = PATH_KEYS.some((k) => submittedKeys.includes(k))
+    const keysToCheck = pathSubmitted
+      ? Array.from(new Set([...submittedKeys, ...PATH_KEYS]))
+      : submittedKeys
+    const mergedPatch: Record<string, unknown> = {}
+    for (const key of keysToCheck) {
+      mergedPatch[key] = (merged as unknown as Record<string, unknown>)[key]
+    }
+    const mergedInvalid = validateConfigPatch(mergedPatch)
     if (mergedInvalid.length > 0) return error(describeFieldErrors(mergedInvalid), 400)
     await saveConfig(store, merged)
     ctx.onConfigChanged()

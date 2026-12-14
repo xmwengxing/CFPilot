@@ -15,6 +15,7 @@ CFPilot 本地真连接优选器 —— 用你自己的 Worker 域名做 SNI/Hos
   ${NAME} scan [选项]        执行三阶优选扫描
   ${NAME} scan compare      双栈对照报告（IPv4 vs IPv6，同参数跑两轮）
   ${NAME} scan relay        反代入口候选的出站体检（从 Worker 内部发起）
+  ${NAME} scan residential  家宽出口候选体检（SOCKS5/HTTP 握手 + 出口 ASN 复核 + 测速）
   ${NAME} scan serve [选项]   启动本地桥接服务（HTTP 接口，供脚本驱动扫描）
   ${NAME} scan ips [选项]     打印 Cloudflare 官方网段
   ${NAME} --help             显示帮助
@@ -265,4 +266,50 @@ ${NAME} scan relay —— 反代入口（ProxyIP 池）候选的出站体检
 示例:
   ${NAME} scan relay --file docs/relay-ip-candidates.csv \\
     --host data.example.com --ws-path /xxxx --uuid 00000000-0000-0000-0000-000000000000
+`
+
+/**
+ * `scan residential` 的帮助 —— 家宽出口（链式代理）候选体检。
+ *
+ * 与 `scan relay` 的分工：relay 验 443 SNI 透传（进反代入口池），
+ * residential 验 SOCKS5/HTTP 落地代理（进链式代理），出口是家宽 IP 才算过。
+ */
+export const SCAN_RESIDENTIAL_HELP = `
+${NAME} scan residential —— 家宽出口候选体检（链式代理）
+
+做什么:
+  对用户自备的代理端点逐条经代理握手，读回真实出口 IP，
+  再按出口 IP 的 ASN 类型判定它是不是住宅（isp）：
+    · hosting 等机房类型在严格模式下直接淘汰；
+    · --allow-any 放宽为只看「握手能通 + 测速」，适合出口明明是
+      住宅但公开库没标准的情形（结果里仍会标注 ASN 类型）。
+
+用法:
+  ${NAME} scan residential --file <候选文件> [选项]
+
+选项:
+  --file <path>          候选文件（必填，每行一条，支持 # 注释）
+                          格式：socks5://user:pass@host:port / http://host:port /
+                          裸 host:port（先按 SOCKS5 试、失败再按 HTTP 试）
+  --timeout <ms>         单条总超时，默认 10000
+  --top <n>              最多入选几条（按速度排序），默认 10
+  --allow-any            不做 ASN 住宅判定（仅握手+测速）
+  --out <path>           写出入选行（可直接填进面板链式代理）
+  --push <mode>          直接写入面板链式代理（proxyIp）：
+                          incremental 增量 / overwrite 覆盖；
+                          需要 --panel 与 --panel-password；上限 20 条自动截断
+  --panel <domain>       控制面域名（--push 时必填）
+  --panel-password <pw>  面板登录密码（--push 时必填）
+  --json                 输出机器可读 JSON
+  --quiet                只输出结果
+  -h, --help             显示本帮助
+
+产出怎么用:
+  入选行填进面板「出站与高级 → 链式代理」（每行一条）。
+  ⚠️ 这是 SOCKS5/HTTP 端点，不是裸 IP：只有完成握手的那种协议会被写出。
+  裸家宽 IP（没跑代理服务的）在这里测不通、也填不进出站选路。
+
+示例:
+  ${NAME} scan residential --file ~/residential-proxies.txt \\
+    --push incremental --panel cpmanager.pages.dev --panel-password ***
 `

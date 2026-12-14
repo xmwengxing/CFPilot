@@ -809,6 +809,18 @@
       return post('/api/relay/push-results', { ips: ips || [], mode: mode || 'incremental' })
     },
 
+    /* ---------------- 家宽出口优选（链式代理体检） ---------------- */
+
+    // 同步体检：单批上限 50 条，结果直接返回（不等 SSE）。
+    residentialProbe: function (lines, allowAny) {
+      return post('/api/residential/probe', { lines: lines || [], allowAny: !!allowAny })
+    },
+
+    // 写入面板链式代理（proxyIp）：incremental 增量 / overwrite 覆盖，上限 20 条。
+    pushResidentialResults: function (ips, mode) {
+      return post('/api/residential/push-results', { ips: ips || [], mode: mode || 'incremental' })
+    },
+
     onRelayResult: function (cb) {
       return subscribe('relay-result', cb)
     },

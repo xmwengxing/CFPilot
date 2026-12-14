@@ -426,6 +426,11 @@ export async function runScanCommand(args: ParsedArgs): Promise<void> {
     await runRelayCommand(args)
     return
   }
+  if (sub === 'residential') {
+    const { runResidentialCommand } = await import('./residential')
+    await runResidentialCommand(args)
+    return
+  }
 
   // scan 专属帮助
   if (flagBool(args, 'h') || flagBool(args, 'help')) {

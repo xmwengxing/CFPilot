@@ -710,7 +710,19 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
         <p class="tip">
           订阅仅会为上方勾选的协议形态生成节点。若勾选 Trojan 或 XHTTP，请确保下方对应的服务端入站开关处于启用状态。
           <br>全部未勾选，后端会回落到 VLESS + WebSocket（保证订阅不为空）。
-          <br>⚠️ <b>XHTTP 已可用</b>：上行改用 packet-up 分包、关闭 gRPC 头伪装（边缘不再返回 403），支持上下行分离与 H3 降级。
+           <br>⚠️ <b>XHTTP 已可用</b>：关闭 gRPC 头伪装（边缘不再返回 403），支持上下行分离与 H3 降级。上行模式在下方选择。
+         </p>
+       </div>
+
+      <div class="field">
+        <label for="cfgXhttpMode">XHTTP 上行模式</label>
+        <select id="cfgXhttpMode">
+          <option value="packet-up">packet-up（默认，兼容性最强）—— 上行拆成多个短 POST、下行独立 GET</option>
+          <option value="stream-one">stream-one（单请求全双工）—— 自定义域名 + 已开启 gRPC 的部署可能更稳</option>
+        </select>
+        <p class="tip">
+          packet-up 不依赖全双工，Cloudflare Pages / Workers 上通用；stream-one 在 CF 边缘会缓冲 POST 请求体，未开启 gRPC 时服务端看不到首包会死锁，普通 *.pages.dev 不要选。
+          切换后客户端更新订阅即可生效。
         </p>
       </div>
 
@@ -783,12 +795,12 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
         <div class="field">
           <label>链式代理</label>
           <textarea id="cfgProxyIp" class="mono" rows="3" placeholder="1.2.3.4:443"></textarea>
-          <p class="tip">连接此地址、转发到目标站（按下方调度模式参与选路）。</p>
+          <p class="tip">连接此地址、转发到目标站（按下方调度模式参与选路）。<b>家宽出口填这里</b>：填已跑 SOCKS5/HTTP 代理的端点，如 <code>socks5://user:pass@host:1080</code>，出口即代理的家宽 IP；只有裸 IP、没跑代理服务的地址在这里不生效。</p>
         </div>
         <div class="field">
           <label>自定义反代入口池</label>
           <textarea id="cfgRelayPool" class="mono" rows="3" placeholder="1.2.3.4:443&#10;relay.example.com:443"></textarea>
-          <p class="tip">自配第三方反代入口，优先于内置反代；内置入口每日体检更新（无需重新部署）。目标落在 Cloudflare 网段、直连全部失败或直连假活（连上收不到数据）时启用。</p>
+          <p class="tip">自配第三方反代入口，优先于内置反代；内置入口每日体检更新（无需重新部署）。目标落在 Cloudflare 网段、直连全部失败或直连假活（连上收不到数据）时启用。<b>不要把 SOCKS5/HTTP 家宽代理填这里</b>——它只认 443 的 SNI 透传入口，代理协议会被当域名解析而失效；家宽出口请填左侧「链式代理」。</p>
         </div>
         <div class="field">
           <label>固定落地 IP / 固定反代入口</label>
@@ -1276,6 +1288,7 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
     var xhttpEnabled = c.enableXhttp !== false;
     $('cfgEnableTrojan').checked = trojanEnabled;
     $('cfgEnableXhttp').checked = xhttpEnabled;
+    $('cfgXhttpMode').value = c.xhttpMode === 'stream-one' ? 'stream-one' : 'packet-up';
 
     $('cfgAdd').value = c.add || '';
     $('cfgAddApi').value = c.addApi || '';
@@ -1767,7 +1780,8 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
           $('cfgVarTrojan').checked ? 'trojan' : ''
         ].filter(Boolean).join(','),
         enableTrojan: $('cfgEnableTrojan').checked,
-        enableXhttp: $('cfgEnableXhttp').checked
+        enableXhttp: $('cfgEnableXhttp').checked,
+        xhttpMode: $('cfgXhttpMode').value
       }, '入站配置已保存');
     });
 
@@ -1945,4 +1959,3 @@ cfpilot scan --host &lt;数据面域名&gt; --panel &lt;控制面域名&gt;</pre
 </script>
 </body>
 </html>
-

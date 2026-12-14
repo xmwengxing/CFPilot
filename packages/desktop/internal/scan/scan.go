@@ -570,7 +570,22 @@ func Run(ctx context.Context, raw Options) (*Summary, error) {
 	})
 	stage2 := sortedTLS
 	if len(stage2) > effectiveProbeLimit {
-		stage2 = stage2[:effectiveProbeLimit]
+		if len(opt.Countries) > 0 {
+			// 带地区筛选时不能只按 TLS 耗时取前 N：
+			//
+			// 机房只有阶段二 101 响应里才有，而同一机房的 IP 延迟高度接近 ——
+			// 纯按延迟截断会让「延迟最低的那批机房」（对中国用户常是 LAX / SJC）
+			// 占满整个阶段二池，目标地区的节点（如 SIN / NRT）即便采样到了，
+			// 也排在截断线之后被砍掉，最终表现为「选亚洲组 0 命中」。
+			//
+			// 改成按 /16 网段轮流取样：sortedTLS 已按延迟升序，roundRobinBy
+			// 在每个桶内保持这个顺序、跨桶轮流，于是每个网段（≈每个机房）
+			// 都能先贡献一个最快节点，目标地区有机会真正进入探测。
+			// 不带筛选时维持原来的纯延迟截断，行为完全不变。
+			stage2 = roundRobinBy(sortedTLS, effectiveProbeLimit, entryBucketKey)
+		} else {
+			stage2 = stage2[:effectiveProbeLimit]
+		}
 	}
 	stats["stage2Input"] = len(stage2)
 

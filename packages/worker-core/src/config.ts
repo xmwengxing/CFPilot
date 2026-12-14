@@ -96,6 +96,7 @@ export const DEFAULT_CONFIG: UserConfig = {
   pinnedHosts: '',
   useBuiltinRelay: true,
   enableTrojan: true,
+  xhttpMode: 'packet-up',
   // XHTTP 出厂关闭（2026-11-29 真机）：XHTTP 入站没有「假活 → 换反代入口」兜底
   // （那套只在 protocols/websocket-self.ts 里有）。YouTube / Google 443 在部分
   // 边缘 colo 上 `connect()` 成功却零下行，XHTTP 节点接上就静默挂着 ——
@@ -182,6 +183,11 @@ export function normalizeUdpDns(value: string): 'off' | 'doh' {
   return value.trim().toLowerCase() === 'doh' ? 'doh' : 'off'
 }
 
+/** 归一化 XHTTP 订阅模式；读不懂一律 `packet-up`（兼容性最强） */
+export function normalizeXhttpMode(value: string): 'packet-up' | 'stream-one' {
+  return value.trim().toLowerCase() === 'stream-one' ? 'stream-one' : 'packet-up'
+}
+
 function text(value: unknown, fallback: string): string {
   if (value === undefined || value === null) return fallback
   return String(value)
@@ -235,6 +241,7 @@ export function configFromEnv(env: Env): UserConfig {
     useBuiltinRelay: bool(env.USE_BUILTIN_RELAY, DEFAULT_CONFIG.useBuiltinRelay),
     enableTrojan: bool(env.ENABLE_TROJAN ?? env.TROJAN, DEFAULT_CONFIG.enableTrojan),
     enableXhttp: bool(env.ENABLE_XHTTP ?? env.XHTTP, DEFAULT_CONFIG.enableXhttp),
+    xhttpMode: normalizeXhttpMode(text(env.XHTTP_MODE, DEFAULT_CONFIG.xhttpMode)),
     subDomain: '',
     subProtocol: 'both',
     subTransport: 'both',
@@ -390,6 +397,8 @@ export function mergeConfig(base: UserConfig, override: Partial<UserConfig>): Us
     } else if (key === 'subTransport') {
       const v = String(value)
       ;(merged as unknown as Record<string, string>)[key] = v === 'ws' || v === 'xhttp' || v === 'both' ? v : 'both'
+    } else if (key === 'xhttpMode') {
+      ;(merged as unknown as Record<string, string>)[key] = normalizeXhttpMode(String(value))
     } else if (key === 'subToken') {
       ;(merged as unknown as Record<string, string>)[key] = normalizeSubTokenMode(String(value))
     } else if (key === 'pinnedHosts') {
@@ -651,5 +660,4 @@ export async function saveDomainLibrary(store: Store, domains: string[]): Promis
   }
   await store.put(POOL_DOMAIN_KEY, cleaned.join('\n'))
 }
-
 

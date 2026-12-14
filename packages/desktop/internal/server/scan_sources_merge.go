@@ -157,7 +157,9 @@ func fetchCandidateSources(ctx context.Context, ids []string) sourceFetchResult 
 				fail(src.Name + " 是 API 型来源，不提供清单文本")
 				return
 			}
-			res, err := scan.FetchSourceText(ctx, src, scan.SourceFetchOptions{TimeoutMS: 8000})
+			// 真正优选时要清单原文：带条件头遇到 304 会拿到空文本，
+			// 于是整份来源一条候选都不进（与预取计数口径一致）
+			res, err := scan.FetchSourceText(ctx, src, scan.SourceFetchOptions{TimeoutMS: 8000, NoConditional: true})
 			if err != nil {
 				fail(src.Name + "：" + err.Error())
 				return

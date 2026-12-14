@@ -24,7 +24,7 @@ import {
 import { EDGE_RELAY_SCHEMAS, splitSchemaSql } from '../deploy/edge-relay-schema'
 
 const EDGE_RELAY_COMPAT_DATE = '2026-01-01'
-const EDGE_VERSION = '2026.12.1'
+const EDGE_VERSION = '2026.12.3'
 /**
  * 保留策略的 Cron 触发器（UTC）。
  *
@@ -519,9 +519,12 @@ export async function deployEdgeRelay(
     { name: 'MONITOR_TOKEN', type: 'secret_text', text: monitorToken },
     { name: 'MONITOR_SETUP_TOKEN', type: 'secret_text', text: monitorSetupToken },
     { name: 'EDGE_VERSION', type: 'plain_text', text: edgeVersion },
+    // ⚠️ 默认限速必须与上游 `MobiHop/edge/cf-worker-relay/wrangler.toml` 的 `[vars]`
+    // 和 `src/index.ts` 的 `DEFAULT_LIMITS` 三处一致（2026.12.3：4 MiB/s、8000 pkt/s）。
+    // 这里是**上传时注入**的 plain_text 绑定：不改就会把部署值覆盖回旧的 1 MiB/s。
     { name: 'WINDOW_MS', type: 'plain_text', text: opts.limits?.windowMs ?? '1000' },
-    { name: 'MAX_BYTES_PER_WINDOW', type: 'plain_text', text: opts.limits?.maxBytesPerWindow ?? '1048576' },
-    { name: 'MAX_PACKETS_PER_WINDOW', type: 'plain_text', text: opts.limits?.maxPacketsPerWindow ?? '2000' },
+    { name: 'MAX_BYTES_PER_WINDOW', type: 'plain_text', text: opts.limits?.maxBytesPerWindow ?? '4194304' },
+    { name: 'MAX_PACKETS_PER_WINDOW', type: 'plain_text', text: opts.limits?.maxPacketsPerWindow ?? '8000' },
     { name: 'MAX_PEERS_PER_ROOM', type: 'plain_text', text: opts.limits?.maxPeersPerRoom ?? '512' },
   ]
   const doExports = {

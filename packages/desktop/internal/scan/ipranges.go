@@ -46,6 +46,7 @@ import (
 	mathrand "math/rand"
 	"net"
 	"sort"
+	"strconv"
 	"strings"
 )
 
@@ -872,6 +873,21 @@ func ParseCandidateList(raw string) []string {
 			if ok && isAllDigits(port) && net.ParseIP(host) != nil {
 				add(host)
 				continue
+			}
+			// 域名:port —— 内置清单（域名·精选系列）大量使用
+			// `www.example.com:443#企业域名 | 备注` 形态。
+			//
+			// ⚠️ 此前只处理 IP:port，域名:port 落到下面的 isHostname(token)
+			// 时因为 token 仍带 `:443`（isHostname 不允许冒号）被整个丢弃，
+			// 于是「域名·精选迷你版」十几条只报出 2 个 IP —— 数据源页
+			// 「测试」也跟着少算，优选候选被无声砍掉一大半。
+			// 端口由 collectPorts 从原文补齐；这里只保留主机部分。
+			if ok && isAllDigits(port) {
+				if n, err := strconv.Atoi(port); err == nil && n >= 1 && n <= 65535 &&
+					!looksLikeIPv4(host) && isHostname(host) {
+					add(host)
+					continue
+				}
 			}
 		}
 

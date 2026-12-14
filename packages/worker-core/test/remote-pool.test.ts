@@ -51,7 +51,7 @@ function makeConfig(over: Partial<UserConfig> = {}): UserConfig {
     resolvePreferred: false,
     aggressiveRedial: false,
     enableTrojan: true,
-    enableXhttp: false,
+    enableXhttp: false, xhttpMode: 'packet-up',
     subDomain: '',
     subProtocol: 'both',
     subTransport: 'both',

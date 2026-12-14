@@ -57,6 +57,7 @@ const config: UserConfig = {
   subPorts: '443',
   enableTrojan: true,
   enableXhttp: true,
+  xhttpMode: 'packet-up',
   subDomain: '',
   subProtocol: 'both',
   subTransport: 'both',

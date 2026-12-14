@@ -293,6 +293,13 @@ export function validateConfigPatch(patch: Record<string, unknown>): FieldError[
     }
   }
 
+  if (has('xhttpMode')) {
+    const mode = String(patch.xhttpMode ?? '').trim().toLowerCase()
+    if (mode !== 'packet-up' && mode !== 'stream-one') {
+      errors.push({ field: 'xhttpMode', message: 'xhttpMode 只能是 packet-up 或 stream-one' })
+    }
+  }
+
   if (has('clientFingerprint')) {
     const fingerprint = String(patch.clientFingerprint ?? '').trim().toLowerCase()
     // 空串是合法的（显式「不伪装」）；其它值必须落在两个客户端的交集枚举里

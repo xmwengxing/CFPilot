@@ -116,6 +116,7 @@ describe('数据面出站池汇总（逻辑与 routes/data.ts 的 collectProxies
     subPorts: '443',
     enableTrojan: true,
     enableXhttp: true,
+    xhttpMode: 'packet-up',
     subDomain: '',
     subProtocol: 'vless',
     subTransport: 'ws',

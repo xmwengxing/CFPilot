@@ -487,6 +487,14 @@ type SourceFetchOptions struct {
 	MaxBytes  int64 // 0 = 默认 2MB
 	AllowHTTP bool  // 仅本地自建测试源
 	Client    *http.Client
+	// NoConditional 为 true 时不带 If-None-Match / If-Modified-Since。
+	//
+	// 「取原文」的场景（清单预取计数、加载清单填候选框、优选合并清单）
+	// 必须设 true：这些场景要的是清单正文，带条件头时上游返回 304，
+	// FetchSourceText 会给出空 Text —— 界面显示「0 个地址」、优选一条都不进，
+	// 而数据源页「测试」因为显式清了条件头却正常，两边结论矛盾。
+	// 定时同步（SyncSources）保持 false，继续享受 304 省流量。
+	NoConditional bool
 }
 
 type SourceFetchResult struct {
@@ -542,10 +550,10 @@ func FetchSourceText(ctx context.Context, s SourceConfig, opts SourceFetchOption
 		}
 		req.Header.Set("User-Agent", "CFPilot-ExternalSources/1.0")
 		req.Header.Set("Accept", "text/plain, application/json, text/csv, */*")
-		if s.ETag != "" {
+		if s.ETag != "" && !opts.NoConditional {
 			req.Header.Set("If-None-Match", s.ETag)
 		}
-		if s.LastModified != "" {
+		if s.LastModified != "" && !opts.NoConditional {
 			req.Header.Set("If-Modified-Since", s.LastModified)
 		}
 		res, err := client.Do(req)

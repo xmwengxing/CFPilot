@@ -5416,7 +5416,7 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
   /* ------------------------------------------------------------------ */
 
   /** 当前选中的优选方向 */
-  let scanTab: 'entry' | 'relay' | 'mesh' | 'task' = 'entry'
+  let scanTab: 'entry' | 'relay' | 'residential' | 'mesh' | 'task' = 'entry'
   /** 已勾选的数据源清单 ID（来源胶囊的第二路来源，可与网段采样同时生效） */
   let sourceListIds: string[] = []
   /** 已勾选的数据源清单名称（只用于胶囊与会话摘要展示） */
@@ -5446,6 +5446,8 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
   let lastScanCompare: ScanCompareState | null = null
   /** 反代体检「全通可取」的 IP（回填按钮用） */
   let relayPicked: string[] = []
+  /** 家宽体检通过的代理端点行（回填链式代理用） */
+  let residentialPicked: string[] = []
 
   /** 最近一次盲中继部署结果（供「填入组网配置」跨页回填） */
   let lastEdgeDeploy: { workerUrl?: string; wssEndpoint?: string; monitorToken?: string } | null = null
@@ -7526,9 +7528,11 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       ) as HTMLButtonElement | null
       if (!btn) return
       const raw = btn.dataset.scanTab
-      const next: 'entry' | 'relay' | 'mesh' | 'task' =
+      const next: 'entry' | 'relay' | 'residential' | 'mesh' | 'task' =
         raw === 'relay'
           ? 'relay'
+          : raw === 'residential'
+            ? 'residential'
           : raw === 'mesh'
             ? 'mesh'
             : raw === 'task'
@@ -7541,10 +7545,12 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       }
       const entryPanel = document.getElementById('scanPanelEntry')
       const relayPanel = document.getElementById('scanPanelRelay')
+      const residentialPanel = document.getElementById('scanPanelResidential')
       const meshPanel = document.getElementById('scanPanelMesh')
       const taskPanel = document.getElementById('scanPanelTask')
       if (entryPanel) entryPanel.hidden = next !== 'entry'
       if (relayPanel) relayPanel.hidden = next !== 'relay'
+      if (residentialPanel) residentialPanel.hidden = next !== 'residential'
       if (meshPanel) meshPanel.hidden = next !== 'mesh'
       if (taskPanel) taskPanel.hidden = next !== 'task'
 
@@ -7552,7 +7558,7 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       // 定时任务自己会从账号的部署清单取数据面域名与 WS 路径，
       // 让用户在这里填一遍只会误导（填了也不生效）。
       const sourceCard = document.getElementById('sourceCard')
-      if (sourceCard) sourceCard.hidden = next === 'task' || next === 'mesh'
+      if (sourceCard) sourceCard.hidden = next === 'task' || next === 'mesh' || next === 'residential'
 
       // 入口方向的两张产物卡（结果 / 自适应对照）在反代页签下**收起**：
       // 它们只跟入口优选有关，留在反代页里既占地方又容易看错。
@@ -8232,6 +8238,162 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       relayProgressState.pct = payload.ok ? 100 : 0
       relayProgressState.text = payload.ok ? '已完成' : '未完成'
       syncRelayProgressUI()
+    })
+  }
+
+  /** 渲染家宽体检结果表并设定回填清单（只含通过项，前 20 条）。 */
+  function renderResidentialResult(
+    entries: Array<{
+      entry: string
+      kind?: string
+      ok: boolean
+      exitIp?: string
+      asnType?: string
+      asnOrg?: string
+      country?: string
+      latencyMs?: number
+      speedMBps?: number
+      error?: string
+    }>,
+    skipped: number
+  ): void {
+    const out = document.getElementById('residentialOut')
+    const pushHint = document.getElementById('residentialPushHint')
+    const appendBtn = document.getElementById('btnResidentialPushAppend') as HTMLButtonElement | null
+    const overBtn = document.getElementById('btnResidentialPushOverwrite') as HTMLButtonElement | null
+    const copyBtn = document.getElementById('btnResidentialCopy') as HTMLButtonElement | null
+
+    const passed = entries
+      .filter((e) => e.ok)
+      .sort((a, b) => (b.speedMBps ?? 0) - (a.speedMBps ?? 0))
+    residentialPicked = passed.slice(0, 20).map((e) => e.entry)
+    const hasPicked = residentialPicked.length > 0
+    if (appendBtn) appendBtn.disabled = !hasPicked
+    if (overBtn) overBtn.disabled = !hasPicked
+    if (copyBtn) copyBtn.disabled = !hasPicked
+    if (!out) return
+
+    out.textContent = ''
+    const head = document.createElement('p')
+    head.className = 'hint'
+    head.textContent =
+      '体检 ' + entries.length + ' 条 · 通过 ' + passed.length +
+      (skipped > 0 ? ' · 未识别跳过 ' + skipped + ' 条' : '') +
+      ' → 入选 ' + residentialPicked.length + ' 条（按速度取前 20，链式代理上限）'
+    out.appendChild(head)
+
+    if (entries.length === 0) {
+      const empty = document.createElement('p')
+      empty.className = 'hint'
+      empty.textContent = '没有可识别的代理端点（每行一条，host:port 或带 socks5:// / http:// 前缀）。'
+      out.appendChild(empty)
+    } else {
+      const table = document.createElement('table')
+      const thead = document.createElement('thead')
+      thead.innerHTML =
+        '<tr><th>#</th><th>端点</th><th>出口 IP</th><th>ASN 类型</th><th>归属</th><th>国家</th><th>延迟(ms)</th><th>MB/s</th><th>结论</th></tr>'
+      table.appendChild(thead)
+      const tbody = document.createElement('tbody')
+      for (const [index, entry] of entries.entries()) {
+        const tr = document.createElement('tr')
+        const cells = [
+          String(index + 1),
+          entry.entry,
+          entry.exitIp || '—',
+          entry.asnType || '—',
+          entry.asnOrg || '—',
+          entry.country || '—',
+          entry.latencyMs ? String(entry.latencyMs) : '—',
+          entry.speedMBps ? entry.speedMBps.toFixed(2) : '—',
+          entry.ok ? '✓ 家宽' : entry.error || '失败',
+        ]
+        for (const cell of cells) {
+          const td = document.createElement('td')
+          td.textContent = cell
+          tr.appendChild(td)
+        }
+        tbody.appendChild(tr)
+      }
+      table.appendChild(tbody)
+      out.appendChild(table)
+    }
+
+    if (pushHint) {
+      pushHint.textContent = hasPicked
+        ? '可写入 ' + residentialPicked.length + ' 条到面板链式代理（增量保留原有，覆盖清空原有）'
+        : '没有通过项，无法写入'
+    }
+  }
+
+  function bindResidential(): void {
+    document.getElementById('btnResidentialRun')?.addEventListener('click', () => {
+      void (async () => {
+        const area = document.getElementById('optResidentialCandidates') as HTMLTextAreaElement | null
+        const lines = (area?.value || '')
+          .split(/\r?\n|,/)
+          .map((v) => v.trim())
+          .filter(Boolean)
+        if (lines.length === 0) {
+          log('请先填写代理端点（每行一条）', 'warn')
+          return
+        }
+        if (lines.length > 50) {
+          log('单批上限 50 条，请分批体检（当前 ' + lines.length + ' 条）', 'warn')
+          return
+        }
+        const allowAny = (document.getElementById('optResidentialAllowAny') as HTMLInputElement | null)?.checked === true
+        const out = document.getElementById('residentialOut')
+        if (out) out.textContent = '正在体检 ' + lines.length + ' 条，请稍候…'
+        try {
+          const res = await window.cfpilot.residentialProbe(lines, allowAny)
+          if (!res.ok) {
+            log('家宽体检失败：' + (res.error || '未知错误'), 'err')
+            if (out) out.textContent = '家宽体检失败：' + (res.error || '')
+            return
+          }
+          renderResidentialResult(res.entries ?? [], res.skipped ?? 0)
+          log('家宽体检完成：入选 ' + residentialPicked.length + ' 条', 'ok')
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          log('家宽体检失败：' + msg, 'err')
+          if (out) out.textContent = '家宽体检失败：' + msg
+        }
+      })()
+    })
+
+    const pushTo = (mode: 'incremental' | 'overwrite'): void => {
+      void (async () => {
+        if (residentialPicked.length === 0) {
+          log('没有可写入的端点', 'warn')
+          return
+        }
+        const hint = document.getElementById('residentialPushHint')
+        try {
+          const res = await window.cfpilot.pushResidentialResults(residentialPicked, mode)
+          if (!res.ok) {
+            if (hint) hint.textContent = '写入失败：' + (res.error || '未知错误')
+            return
+          }
+          if (hint) {
+            hint.textContent =
+              '✅ 已写入 ' + (res.written ?? residentialPicked.length) + ' 条，链式代理池内共 ' + (res.total ?? '?') + ' 条'
+          }
+          log('已写入面板链式代理（' + (mode === 'incremental' ? '增量' : '覆盖') + '）', 'ok')
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err)
+          if (hint) hint.textContent = '写入失败：' + msg
+        }
+      })()
+    }
+    document
+      .getElementById('btnResidentialPushAppend')
+      ?.addEventListener('click', () => pushTo('incremental'))
+    document
+      .getElementById('btnResidentialPushOverwrite')
+      ?.addEventListener('click', () => pushTo('overwrite'))
+    document.getElementById('btnResidentialCopy')?.addEventListener('click', () => {
+      if (residentialPicked.length === 0) return
+      copy(residentialPicked.join('\n'))
     })
   }
 
@@ -9855,6 +10017,7 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
     safeBind('表格拖曳', bindTableResizers)
     safeBind('候选来源', bindCandidateSource)
     safeBind('反代优选', bindRelay)
+    safeBind('家宽优选', bindResidential)
     safeBind('优选历史', bindHistory)
     safeBind('实验性设置', bindExperimental)
     safeBind('自适应对照', bindAdaptiveEffect)
@@ -9939,9 +10102,6 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
     })
   })
 })()
-
-
-
 
 
 

@@ -30,11 +30,13 @@ database_id = "959a5468-3ea9-444b-8df2-74f798d97efe"
 crons = ["17 3 * * *"]
 
 # 默认限速 / 容量（可在 dashboard 或 `wrangler deploy --var` 覆盖）。
-# 与 P2.2 盲中继默认一致：每连接 1 MiB/s、2000 pkt/s。
+# 2026.12.3：每发送方 4 MiB/s、8000 pkt/s（2026.12.2 为 1 MiB/s、2000 pkt/s）。
+# ⚠️ 必须与 src/index.ts 的 DEFAULT_LIMITS 一致，避免「默认值」与「部署值」漂移。
+# 取值依据与 Cloudflare 免费额度边界见 README.md 的「限速与免费额度」一节。
 [vars]
 WINDOW_MS = "1000"
-MAX_BYTES_PER_WINDOW = "1048576"
-MAX_PACKETS_PER_WINDOW = "2000"
+MAX_BYTES_PER_WINDOW = "4194304"
+MAX_PACKETS_PER_WINDOW = "8000"
 MAX_PEERS_PER_ROOM = "512"
 
 # 生产建议：为 Worker 绑定自定义域（WSS URL 使用该域名；证书由 CF 自动签发）。

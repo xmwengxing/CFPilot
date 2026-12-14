@@ -52,8 +52,8 @@ deploy 选项:
   --secrets-file <path>  指定秘密文件路径（默认 ~/.cfpilot/edge-secrets/）
   --zone-id <id>         绑定自定义域名所需 zone ID（不传则按域名主域查）
   --window-ms <n>        滑动窗口 ms（默认 1000）
-  --max-bytes <n>        窗口字节上限（默认 1048576）
-  --max-packets <n>      窗口包数上限（默认 2000）
+  --max-bytes <n>        窗口字节上限（默认 4194304 = 4 MiB/s）
+  --max-packets <n>      窗口包数上限（默认 8000）
   --max-peers <n>        单房间连接上限（默认 512）
   --json                 以 JSON 输出（秘密仍只写文件，不进入 JSON）
 
@@ -274,8 +274,8 @@ export async function runEdgeCommand(args: ParsedArgs): Promise<void> {
       zoneId: zoneId || undefined,
       limits: {
         windowMs: flagNumber(args, 'window-ms', 1000).toString(),
-        maxBytesPerWindow: flagNumber(args, 'max-bytes', 1048576).toString(),
-        maxPacketsPerWindow: flagNumber(args, 'max-packets', 2000).toString(),
+        maxBytesPerWindow: flagNumber(args, 'max-bytes', 4194304).toString(),
+        maxPacketsPerWindow: flagNumber(args, 'max-packets', 8000).toString(),
         maxPeersPerRoom: flagNumber(args, 'max-peers', 512).toString(),
       },
       onSecrets: writeSecrets

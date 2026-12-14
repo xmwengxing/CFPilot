@@ -2725,6 +2725,7 @@
           <div class="subtabs" id="scanTabs">
             <button type="button" class="active" data-scan-tab="entry">入口优选</button>
             <button type="button" data-scan-tab="relay">反代优选</button>
+            <button type="button" data-scan-tab="residential">家宽优选</button>
             <button type="button" data-scan-tab="mesh">组网入口</button>
             <button type="button" data-scan-tab="task">定时优选任务</button>
           </div>
@@ -3144,6 +3145,46 @@
                   title="只复制 IP 列表到剪贴板，自行粘贴进面板。">复制 IP 列表</button>
               </div>
               <p class="hint" id="relayPushHint"></p>
+            </div>
+          </div>
+
+          <!-- ============ 家宽优选（链式代理体检） ============ -->
+          <div id="scanPanelResidential" hidden>
+            <div class="card">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-return"></use></svg> 家宽优选（链式代理体检）</h2>
+              <p class="desc">
+                验候选代理<b>出口是不是家宽</b>：经代理握手拿到出口 IP，
+                再按出口 IP 的 ASN 类型判定住宅（isp）；机房（hosting）直接淘汰。
+                通过的写入面板<b>链式代理</b>，出口即对应家宽 IP。
+                候选必须自己准备（住宅代理服务商给的端点、或自建家宽设备上跑的代理），这里不内置 IP 源。
+              </p>
+              <div class="field">
+                <label title="每行一条代理端点。裸 host:port 先按 SOCKS5 试、失败再按 HTTP 试。">代理端点（每行一条）</label>
+                <textarea id="optResidentialCandidates" class="mono" rows="6" placeholder="socks5://user:pass@host:1080&#10;http://host:8080&#10;1.2.3.4:1080"></textarea>
+              </div>
+              <div class="field">
+                <label class="check-pill"><input type="checkbox" id="optResidentialAllowAny" /> 放宽判定：只看握手与测速，不要求出口 ASN 为住宅（结果仍标注 ASN 类型）</label>
+              </div>
+              <div class="btn-row" style="margin-top:var(--space-3)">
+                <button class="btn btn-primary" id="btnResidentialRun">开始家宽优选</button>
+              </div>
+              <p class="tip">
+                单批上限 50 条。裸家宽 IP（没跑代理服务的）测不通——要用它当出口，必须先在那台设备上跑 SOCKS5/HTTP 代理。
+              </p>
+            </div>
+
+            <div class="card">
+              <h2><svg class="icon" aria-hidden="true"><use href="#icon-list"></use></svg> 家宽优选结果</h2>
+              <div class="result-box" id="residentialOut">暂无结果</div>
+              <div class="btn-row" style="margin-top:var(--space-2)">
+                <button class="btn btn-ghost" id="btnResidentialPushAppend" disabled
+                  title="保留链式代理里已有的条目，只补真正新的（上限 20 条）。">增量写入链式代理</button>
+                <button class="btn btn-ghost" id="btnResidentialPushOverwrite" disabled
+                  title="清空链式代理后写入这一批（上限 20 条）。">覆盖写入链式代理</button>
+                <button class="btn btn-ghost" id="btnResidentialCopy" disabled
+                  title="只复制端点列表到剪贴板，自行粘贴进面板。">复制端点列表</button>
+              </div>
+              <p class="hint" id="residentialPushHint"></p>
             </div>
           </div>
 
@@ -3938,7 +3979,6 @@
   <script src="./renderer.js"></script>
 </body>
 </html>
-
 
 
 

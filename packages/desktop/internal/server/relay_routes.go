@@ -44,6 +44,8 @@ func (s *Server) registerRelayRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("/api/relay/uuid", s.guard(s.handleRelayUUID))
 	mux.HandleFunc("/api/relay/builtin", s.guard(s.handleRelayBuiltin))
 	mux.HandleFunc("/api/relay/push-results", s.guard(s.handleRelayPushResults))
+	mux.HandleFunc("/api/residential/probe", s.guard(s.handleResidentialProbe))
+	mux.HandleFunc("/api/residential/push-results", s.guard(s.handleResidentialPushResults))
 }
 
 // handleRelayBuiltin 返回随版本发布的内置反代候选清单。
@@ -554,6 +556,26 @@ const relayPoolConfigKey = "relayPool"
 // ⚠️ 与「回填手动优选 IP」是两回事：那个池会进订阅（每个 IP 变成一个节点），
 // 而反代入口池只影响 Worker 的出站选路，**不进订阅**。
 func (s *Server) handleRelayPushResults(w http.ResponseWriter, r *http.Request) {
+	s.handlePoolPushResults(w, r, relayPoolConfigKey, "反代入口池", 0)
+}
+
+// residentialProxyIPKey 是家宽优选结果写入的配置键。
+//
+// ⚠️ 是链式代理 `proxyIp`，**不是** `relayPool`：家宽候选是
+// SOCKS5/HTTP 落地代理，全部流量经它出去、出口即家宽 IP；
+// `relayPool` 只是 CF 网段目标的 SNI 透传兜底，写错池子家宽出口不生效。
+// `proxyIp` 的校验上限是 20 条（config-validate），回填在此截断。
+const residentialProxyIPKey = "proxyIp"
+const residentialProxyIPMax = 20
+
+// handleResidentialPushResults 把体检入选行写进面板的**链式代理**。
+func (s *Server) handleResidentialPushResults(w http.ResponseWriter, r *http.Request) {
+	s.handlePoolPushResults(w, r, residentialProxyIPKey, "链式代理", residentialProxyIPMax)
+}
+
+// handlePoolPushResults 把一批行写进指定配置键的池：incremental 合并 / overwrite 替换。
+// max>0 时合并结果截断到前 max 条（与内核校验上限对齐，避免被后端 400 拒绝）。
+func (s *Server) handlePoolPushResults(w http.ResponseWriter, r *http.Request, configKey, poolLabel string, max int) {
 	if r.Method != http.MethodPost {
 		writeJSON(w, http.StatusMethodNotAllowed, map[string]any{"error": "仅支持 POST"})
 		return
@@ -613,19 +635,22 @@ func (s *Server) handleRelayPushResults(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
-	existing := splitPool(strings.TrimSpace(asString(cfg[relayPoolConfigKey])))
+	existing := splitPool(strings.TrimSpace(asString(cfg[configKey])))
 	next := req.IPs
 	if strings.EqualFold(req.Mode, "incremental") || strings.EqualFold(req.Mode, "append") {
 		next = mergePool(existing, req.IPs)
 	}
+	if max > 0 && len(next) > max {
+		next = next[:max]
+	}
 
-	if _, err := session.patchConfig(ctx, map[string]any{relayPoolConfigKey: strings.Join(next, "\n")}); err != nil {
+	if _, err := session.patchConfig(ctx, map[string]any{configKey: strings.Join(next, "\n")}); err != nil {
 		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error()})
 		return
 	}
 
 	s.logLevel(
-		fmt.Sprintf("✅ 已写入面板反代入口池：%d 条（池内共 %d 条）", len(req.IPs), len(next)),
+		fmt.Sprintf("✅ 已写入面板%s：%d 条（池内共 %d 条）", poolLabel, len(req.IPs), len(next)),
 		"ok",
 	)
 	writeJSON(w, http.StatusOK, map[string]any{

@@ -1543,12 +1543,11 @@ export function vlessUri(
   params.set('host', ctx.domain)
   params.set('path', path)
   if (transport === 'xhttp') {
-    // XHTTP 的模式必须选 packet-up（兼容性最强）：
-    // stream-one / stream-up 是单请求全双工流式上行，
-    // Cloudflare 边缘对 Pages/Workers 的 POST 会缓冲请求体，
-    // 服务端看不到首包、客户端等不到下行，表现就是全部 -1。
-    // packet-up 把上行拆成多个短 POST、下行独立 GET，不依赖全双工。
-    params.set('mode', 'packet-up')
+    // XHTTP 模式由用户在面板选择（config.xhttpMode，默认 packet-up）：
+    // - packet-up：上行拆成多个短 POST、下行独立 GET，不依赖全双工，CF 上兼容性最强；
+    // - stream-one：单请求全双工，自定义域名 + 已开启 gRPC 的部署实测可能更稳，
+    //   但 CF 边缘会缓冲 POST 请求体、未开 gRPC 时 deadlock，用户需自行确认部署形态。
+    params.set('mode', ctx.config.xhttpMode === 'stream-one' ? 'stream-one' : 'packet-up')
     // ALPN 显式 h2：Xray 默认 H2，但部分 GUI 客户端无 alpn 时会退到 HTTP/1.1，
     // H2 才能走 XMUX 复用与 H3 降级，显式声明更稳。
     params.set('alpn', 'h2')
@@ -1710,7 +1709,7 @@ export function renderClash(ctx: RenderContext): string {
         }
         if (wantXhttp) {
           // VLESS + XHTTP（mihomo 1.19+）：network: xhttp + xhttp-opts。
-          // 参数与 vlessUri 的 XHTTP 分支保持一致：packet-up / h2 / noGRPCHeader。
+          // 参数与 vlessUri 的 XHTTP 分支保持一致：mode（用户可选）/ h2 / noGRPCHeader。
           const xhttpLabel = `${label} XHTTP`
           allNames.push(xhttpLabel)
           bucket.push(xhttpLabel)
@@ -1730,7 +1729,7 @@ export function renderClash(ctx: RenderContext): string {
               `    xhttp-opts:`,
               `      path: ${yamlQuote(ctx.config.xhttpPath)}`,
               `      host: ${ctx.domain}`,
-              `      mode: packet-up`,
+              `      mode: ${ctx.config.xhttpMode === 'stream-one' ? 'stream-one' : 'packet-up'}`,
               `      no-grpc-header: true`,
             ].join('\n')
           )

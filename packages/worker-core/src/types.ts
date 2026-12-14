@@ -30,6 +30,8 @@ export interface Env {
   /** 是否启用 XHTTP 入站（兼容旧名 `XHTTP`） */
   ENABLE_XHTTP?: string
   XHTTP?: string
+  /** XHTTP 订阅模式：packet-up（默认）| stream-one */
+  XHTTP_MODE?: string
   /** 数据面实现（仅 `self`，纯自研） */
   DATAPLANE?: string
   /** 客户端 TLS 指纹（uTLS 枚举；留空 = 不伪装） */
@@ -262,6 +264,18 @@ export interface UserConfig {
   enableTrojan: boolean
   /** 是否启用 XHTTP 入站 */
   enableXhttp: boolean
+  /**
+   * XHTTP 上行模式（只影响订阅下发的 `mode`，与入站路径无关）。
+   *
+   * - `packet-up`（默认）：上行拆成多个短 POST、下行独立 GET，不依赖全双工，
+   *   Cloudflare Pages / Workers 上兼容性最强；
+   * - `stream-one`：单请求全双工（POST 请求体上行、响应体下行），部分部署
+   *   （自定义域名 + 已开启 gRPC）实测更稳，但 CF 边缘会缓冲 POST 请求体，
+   *   未开启 gRPC 时服务端看不到首包会死锁。
+   *
+   * 数据面两种模式都已实现（见 protocols/xhttp.ts），这里只切换订阅口径。
+   */
+  xhttpMode: 'packet-up' | 'stream-one'
   /** 订阅使用的域名覆盖（留空则使用请求来源域名） */
   subDomain: string
   /** 订阅协议 */

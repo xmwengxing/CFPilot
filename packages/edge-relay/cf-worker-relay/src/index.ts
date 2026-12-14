@@ -46,14 +46,29 @@ export interface Env {
   MAX_PEERS_PER_ROOM?: string;
 }
 
+/**
+ * 每发送方默认限速（2026.12.3 起整体 4× 上调：1 MiB/s → 4 MiB/s、2000 → 8000 pkt/s）。
+ *
+ * 取值依据（Cloudflare 免费额度，完整推导见 `edge/cf-worker-relay/README.md`）：
+ * - DO 单实例是**单线程**的，官方软上限约 1000 请求/s（入站 WS 消息按 1 请求计）——
+ *   4 MiB/s ≈ 2930 pkt/s（满帧 1432 B）已经高于单房间的 DO 吞吐天花板，
+ *   再往上调不会提升单发送方的实际可达速率，只会放大对同房间其他 peer 的挤占；
+ * - Workers Free 额度：Worker 10 万请求/天（**WS 消息不计 Worker 请求**），
+ *   DO 10 万请求/天且入站 WS 消息按 **20:1** 折算（≈ 200 万条消息/天，账号级共享）；
+ * - 字节/包比保持 **524 B/包**（旧值 1 MiB ÷ 2000 pkt 完全一致），
+ *   只放大额度、不改变限速语义形状；
+ * - 单条 WS 消息上限 32 MiB（DO 收方向），帧长 ≤ 1432 B，余量 5 万倍。
+ *
+ * ⚠️ 与 `wrangler.toml` 的 `[vars]` 必须保持一致（env 仍可覆盖）。
+ */
 const DEFAULT_LIMITS: RateLimits = {
   windowMs: 1000,
-  maxBytes: 1024 * 1024,
-  maxPackets: 2000,
+  maxBytes: 4 * 1024 * 1024,
+  maxPackets: 8000,
 };
 const DEFAULT_MAX_PEERS = 512;
 const MAX_PEERS_HARD_CAP = 4096;
-const EDGE_VERSION = "2026.12.2";
+const EDGE_VERSION = "2026.12.3";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const SESSION_COOKIE = "__Host-mh_session";
 const CSRF_COOKIE = "mh_csrf";

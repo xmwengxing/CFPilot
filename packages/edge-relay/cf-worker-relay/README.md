@@ -36,8 +36,9 @@ edge/cf-worker-relay/
   未知目标 / 自我单播 / TTL 耗尽 / 超长 / 畸形 / `0x08 UdpProbe` 一律丢弃并计数。
 - **源地址强制**：DO 要求帧头 `src` == 发送连接自身的 peer_id，否则整帧丢弃。
   因此边缘房间只承载**本机直接发出**的帧；多跳转发帧会被节点侧主动拒绝。
-- 限速：**每连接**滑动窗口（默认 1000ms / 1 MiB / 2000 pkt，可用变量覆盖），
+- 限速：**每发送方**滑动窗口（默认 1000ms / **4 MiB** / **8000 pkt**，可用变量覆盖），
   语义与 P2.2 中继一致；被拒帧不计入已准入流量。
+  取值依据与 Cloudflare 免费额度边界见下方「限速与 Cloudflare 免费额度」。
 - 零知识：日志只有 `room` **前 4 字符** + `peer_id` + 包长；绝不打印载荷；
   DO 不落盘任何载荷（仅内存限速窗口 / 计数，Hibernation 唤醒后重置）。
 - 同一 `peer_id` 重连：新连接踢掉旧连接（close code 4001），避免同一 NodeId 双链路。
@@ -64,9 +65,14 @@ routes = [{ pattern = "edge.example.com", custom_domain = true }]
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `WINDOW_MS` | `1000` | 滑动窗口长度 |
-| `MAX_BYTES_PER_WINDOW` | `1048576` | 每连接窗口字节上限 |
-| `MAX_PACKETS_PER_WINDOW` | `2000` | 每连接窗口包数上限 |
+| `MAX_BYTES_PER_WINDOW` | `4194304` | 每发送方窗口字节上限（4 MiB/s） |
+| `MAX_PACKETS_PER_WINDOW` | `8000` | 每发送方窗口包数上限 |
 | `MAX_PEERS_PER_ROOM` | `512` | 单房间连接上限（硬上限 4096） |
+
+> ⚠️ **三处必须一致**：`src/index.ts` 的 `DEFAULT_LIMITS`、本目录的 `wrangler.toml`
+> `[vars]`、以及部署器（CFPilot `packages/cli/src/edge/deploy.ts`）注入的默认值。
+> 部署器是**上传时注入 plain_text 绑定**，只改前两处而不改部署器，会把线上限速
+> 覆盖回旧值（2026-12-10 之前三处都是 1 MiB / 2000 pkt）。
 
 部署后验证：
 
@@ -79,6 +85,58 @@ curl -i "https://<domain>/mesh/0123456789abcdef0123456789abcdef?peer_id=00112233
 ```
 
 > workers.dev 域名与自定义域行为可能不同；生产请用自定义域，并在节点配置里只填该域名。
+
+## 限速与 Cloudflare 免费额度
+
+限速上限不是「随便挑一个大数」，它同时受 **Cloudflare 免费额度**与
+**单房间 DO 的吞吐天花板**约束。下面是 2026-12-10 核对官方文档后的结论。
+
+### 免费额度（Workers Free，2026-12-10 核对官方文档）
+
+| 资源 | 免费额度 | 官方文档 |
+|---|---|---|
+| Worker 请求 | 100,000 / 天，10 ms CPU / 次 | [Workers Limits](https://developers.cloudflare.com/workers/platform/limits/#account-plan-limits) |
+| Worker 请求里的 WebSocket | **只算握手那 1 次 Upgrade；后续 WS 消息不计 Worker 请求** | [Workers Pricing](https://developers.cloudflare.com/workers/platform/pricing/)（脚注 2） |
+| DO 请求 | 100,000 / 天（含 HTTP、RPC、**WS 消息**、alarm） | [DO Pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/#compute-billing) |
+| DO 的入站 WS 消息 | 计入 DO 请求，按 **20:1** 折算（100 条入站消息 ≈ 5 个请求） | [DO Pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/#compute-billing)（脚注 2） |
+| DO 时长（Duration） | 13,000 GB-s / 天；**用 Hibernation API 时空闲即冻结，不计时长** | [DO Pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/#compute-billing) |
+| DO 存储 | SQLite 后端，账号级 5 GB（本实现只存内存状态，实际占用≈0） | [DO Limits](https://developers.cloudflare.com/durable-objects/platform/limits/) |
+| 单条 WS 消息 | **32 MiB**（仅收方向） | [DO Limits](https://developers.cloudflare.com/durable-objects/platform/limits/) |
+| DO CPU | 每次请求 30 s（可配到 5 min） | [DO Limits](https://developers.cloudflare.com/durable-objects/platform/limits/) |
+| 单个 DO 吞吐 | **软上限约 1000 请求/s**（单线程，房间内所有 peer 共享） | [DO Limits](https://developers.cloudflare.com/durable-objects/platform/limits/#frequently-asked-questions) |
+| 出网带宽 / 吞吐 | Workers **不按带宽（egress）计费** | [Workers Pricing](https://developers.cloudflare.com/workers/platform/pricing/) |
+
+> 免费额度是**账号级共享**的：超限后官方明确写「further operations of that type
+> will fail with an error」，即 DO 请求超限会直接让中继转发**失败**，而不是降速。
+
+### 取值推导（为什么是 4 MiB/s + 8000 pkt/s）
+
+1. **帧长上限 1432 B**（32 B 头 + 1400 B 载荷），故 4 MiB/s ≈ **2930 pkt/s**，
+   已高于单个 DO 的 ~1000 请求/s 软上限 ⇒ 再往上加（8 MiB/s）**不会**提高单发送方
+   的实际可达速率，只会让它更快抢光同房间其他 peer 的 DO 时间片。
+2. **字节/包比保持 524 B/包**（旧值 1 MiB ÷ 2000 pkt 完全一致）⇒ 只放大额度，
+   不改变限速语义形状；满帧时字节上限先触发，小帧时包数上限先触发。
+3. **免费额度换算**：DO 免费 100,000 请求/天 ÷ 20:1 ≈ **200 万条入站消息/天**
+   （账号级共享）。单发送方满速灌 4 MiB/s（≈2930 pkt/s）约 **11 分钟**就能烧掉
+   一天的 DO 请求额度；8 MiB/s 则只需 ~6 分钟 ⇒ 这是选 4× 而不是 8× 的主要理由。
+4. **CPU 侧无压力**：前门 Worker 只做 WS 升级与每 IP 120 次/分钟的连接限流
+   （10 ms CPU/次，Free 额度内）；限速判定在 DO 内，实测限速器 O(1) 约 0.73 ms/帧。
+
+### 风险与边界
+
+- **超限帧被静默丢弃**（只计数 + 节流日志，不回压给发送方）——这是既有行为，
+  上调限速只是把丢弃点推后，节点侧仍看不到明确错误码。
+- **房间内无公平性**：限速是「每发送方」的，单个 peer 灌满 4 MiB/s 会挤占同房间
+  其他 peer 的 DO 时间片（DO 单线程）。根治需加房间级聚合限速（当前未做）。
+- **额度是账号级共享**：测试账号若与其它 Worker 共用，DO 请求额度会被一起消耗；
+  超限时 DO 操作直接失败（不是降速），表现为中继「突然不通」。
+- 房间隔离（PSK 派生 hash）与每 IP 连接限流仍然生效，扫描 / 重连风暴不因本次
+  上调而放大。
+
+### 线上实测（2026-12-10，测试实例 `mh-edge.wxsina.kdns.fr`）
+
+两 peer 同房间，A 连灌 3000 个满帧（4.10 MiB），B 实收 **2928 帧 = 4,192,896 B
+≈ 4.00 MiB**，与 4 MiB 窗口上限精确吻合（旧 1 MiB 上限时只能收到 ~732 帧）。
 
 ## 客户端配置（Rust 节点）
 

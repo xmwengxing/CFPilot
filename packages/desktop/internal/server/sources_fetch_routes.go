@@ -155,7 +155,8 @@ func (s *Server) handleSourcesPreview(w http.ResponseWriter, r *http.Request) {
 				results[i].Error = "API 型来源不提供清单文本"
 				return
 			}
-			res, err := scan.FetchSourceText(ctx, src, scan.SourceFetchOptions{TimeoutMS: 8000})
+			// 要的是清单原文来计数：不带条件头，否则上游 304 → 空文本 → 误报 0 个地址
+			res, err := scan.FetchSourceText(ctx, src, scan.SourceFetchOptions{TimeoutMS: 8000, NoConditional: true})
 			if err != nil {
 				results[i].Error = err.Error()
 				return
@@ -256,7 +257,8 @@ func (s *Server) handleSourcesFetch(w http.ResponseWriter, r *http.Request) {
 				results[i] = fetched{err: src.Name + " 是 API 型来源，不提供清单文本"}
 				return
 			}
-			res, err := scan.FetchSourceText(ctx, src, scan.SourceFetchOptions{TimeoutMS: 8000})
+			// 加载清单原文填候选框：同样不能带条件头，304 会让清单空空如也
+			res, err := scan.FetchSourceText(ctx, src, scan.SourceFetchOptions{TimeoutMS: 8000, NoConditional: true})
 			if err != nil {
 				results[i] = fetched{err: src.Name + "：" + err.Error()}
 				return

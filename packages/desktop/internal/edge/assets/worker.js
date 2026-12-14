@@ -1560,12 +1560,12 @@ function roomLogPrefix(networkHash) {
 // ../edge-relay/cf-worker-relay/src/index.ts
 var DEFAULT_LIMITS = {
   windowMs: 1e3,
-  maxBytes: 1024 * 1024,
-  maxPackets: 2e3
+  maxBytes: 4 * 1024 * 1024,
+  maxPackets: 8e3
 };
 var DEFAULT_MAX_PEERS = 512;
 var MAX_PEERS_HARD_CAP = 4096;
-var EDGE_VERSION = "2026.12.2";
+var EDGE_VERSION = "2026.12.3";
 var SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1e3;
 var SESSION_COOKIE = "__Host-mh_session";
 var CSRF_COOKIE = "mh_csrf";

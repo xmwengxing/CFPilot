@@ -341,15 +341,18 @@ func round2(v float64) float64 {
 }
 
 // candidateSourcePlanError 说明「一个候选都没有」时的原因。
-func candidateSourcePlanError(sample, custom int, sourceIDs []string, fetched int) error {
+//
+// parsedCandidates 是清单实际解析出的候选数（不是取回的清单份数）——
+// 取回 1 份清单并解析出 14 个地址时它是 14，不应误报「没有解析出候选」。
+func candidateSourcePlanError(sample, custom int, sourceIDs []string, parsedCandidates int) error {
 	if sample > 0 || custom > 0 {
 		return nil
 	}
-	if len(sourceIDs) > 0 && fetched == 0 {
+	if len(sourceIDs) > 0 && parsedCandidates == 0 {
 		return fmt.Errorf("选中的 %d 个数据源都没取到清单，换一个来源或勾上「网段采样」", len(sourceIDs))
 	}
-	if len(sourceIDs) > 0 {
-		return fmt.Errorf("清单已取回，但没有解析出候选地址；请确认来源内容是 IP 或域名列表")
+	if len(sourceIDs) > 0 && parsedCandidates > 0 {
+		return nil
 	}
 	return fmt.Errorf("请至少选择一种候选来源")
 }

@@ -140,8 +140,8 @@ func TestCandidateSourcePlanError(t *testing.T) {
 	if err := candidateSourcePlanError(0, 0, []string{"a", "b"}, 0); err == nil || !strings.Contains(err.Error(), "没取到清单") {
 		t.Errorf("清单全失败时应提示换来源，实际 %v", err)
 	}
-	if err := candidateSourcePlanError(0, 0, []string{"a"}, 1); err == nil || !strings.Contains(err.Error(), "没有解析出") {
-		t.Errorf("取回但无候选时应提示内容格式，实际 %v", err)
+	if err := candidateSourcePlanError(0, 0, []string{"a"}, 14); err != nil {
+		t.Errorf("清单解析出 14 个候选时不应报错，实际 %v", err)
 	}
 	if err := candidateSourcePlanError(5, 0, nil, 0); err != nil {
 		t.Errorf("有采样候选时不应报错，实际 %v", err)

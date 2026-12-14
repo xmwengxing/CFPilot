@@ -313,11 +313,15 @@ func (s *Server) handleScanRun(w http.ResponseWriter, r *http.Request) {
 
 	// 候选来源：网段采样 / 手填列表 / 数据源清单三者可同时生效。
 	//
-	// 「补采网段」判据：请求里没带候选、或者界面明确要求合并采样，
-	// 都算要网段候选。旧客户端不带 mergedSources，行为与历史一致。
+	// 「补采网段」判据：**三种来源一个都没给**时才补默认采样，
+	// 或者界面明确要求合并采样（SampleSources=true）。
+	//
+	// ⚠️ 不能只看 customRaw == ""：用户只勾数据源清单（没勾自定义列表）时，
+	// customRaw 也是空的，旧判据会误判成「没给候选」而追加 6556 个网段采样，
+	// 结果候选里混进大量未勾选来源的地址（界面却显示网段采样已置灰）。
 	customRaw := strings.TrimSpace(req.Candidates)
 	sourceIDs := normalizeSourceIDs(req.MergedSources)
-	wantSample := customRaw == "" || req.SampleSources
+	wantSample := shouldSampleCandidates(customRaw, sourceIDs, req.SampleSources)
 	if customRaw != "" {
 		// ⚠️ 手填清单是「有多少就试多少」，没有采样预算兜着。
 		// 一次几万个候选 = 对几万个边缘 IP 逐个握手：
@@ -429,7 +433,12 @@ func (s *Server) handleScanRun(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	if err := candidateSourcePlanError(len(sample), len(scan.ParseCandidateList(customRaw)), sourceIDs, batch.Fetched); err != nil {
+	// 清单解析出的候选数（不是取回的清单份数）：取回 1 份并解析出 14 个地址时是 14。
+	sourceParsed := 0
+	for _, c := range batch.Counts {
+		sourceParsed += c.Count
+	}
+	if err := candidateSourcePlanError(len(sample), len(scan.ParseCandidateList(customRaw)), sourceIDs, sourceParsed); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": err.Error()})
 		return
 	}
@@ -670,6 +679,18 @@ func (s *Server) handleScanRun(w http.ResponseWriter, r *http.Request) {
 		"candidates": len(candidates),
 		"note":       "扫描已开始，进度会通过 SSE 实时推送",
 	})
+}
+
+// shouldSampleCandidates 决定本次优选是否追加默认网段采样。
+//
+// 三种来源（网段采样 / 自定义列表 / 数据源清单）一个都没有时补采样，
+// 保证「什么都没勾」也能跑出结果；用户显式给了任一来源时只尊重所选，
+// 除非界面明确要求把网段采样也合并进来。
+func shouldSampleCandidates(customRaw string, sourceIDs []string, sampleSources bool) bool {
+	if sampleSources {
+		return true
+	}
+	return strings.TrimSpace(customRaw) == "" && len(sourceIDs) == 0
 }
 
 // resolveFamily 解析地址族（auto → v4 / both），并给出 IPv6 环境预检结论。

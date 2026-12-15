@@ -26,14 +26,25 @@ const ids = new Set()
 /** id → 运营商标签（ct / cu / cm）；未标注的源对任何线路都算中性 */
 const ispById = {}
 for (const row of rows) {
-  if (!Array.isArray(row) || (row.length !== 3 && row.length !== 4)) {
-    console.error('每条来源必须是 [id, name, url] 或 [id, name, url, isp]')
+  if (!Array.isArray(row) || row.length < 3 || row.length > 5) {
+    console.error('每条来源必须是 [id, name, url]、[id, name, url, isp] 或 [id, name, url, isp?, mirrors]')
     process.exit(1)
   }
   const [id, name, url] = row
-  const isp = row[3] === undefined ? 'all' : row[3]
+  const isp = row[3] === undefined || row[3] === null ? 'all' : row[3]
   if (!['ct', 'cu', 'cm', 'all'].includes(isp)) {
     console.error(`来源 ${id} 的运营商标签非法：${String(isp)}（只接受 ct / cu / cm / all）`)
+    process.exit(1)
+  }
+  // 备用镜像行 [5]：主链接失败时的候选（Pages 部署链接等）；jsDelivr 等
+  // 可由主链接派生的镜像不写进清单，拉取层运行时派生（见 sources/fetch 的 sourceUrls）。
+  const mirrors = row[4] === undefined || row[4] === null ? [] : row[4]
+  if (!Array.isArray(mirrors) || mirrors.length > 4 || mirrors.some((m) => typeof m !== 'string' || !/^https:\/\//.test(m))) {
+    console.error(`来源 ${id} 的备用镜像非法（须为 ≤4 条 https 链接数组）`)
+    process.exit(1)
+  }
+  if (new Set(mirrors).size !== mirrors.length || mirrors.includes(url)) {
+    console.error(`来源 ${id} 的备用镜像有重复或与主链接相同`)
     process.exit(1)
   }
   if (isp !== 'all') ispById[id] = isp
@@ -56,12 +67,20 @@ for (const row of rows) {
   }
 }
 
-const configs = rows.map(([id, name, url]) => ({
+const configs = rows.map(([id, name, url, , mirrors]) => ({
   id,
   name,
-  type: 'custom-url',
+  // GitHub raw 主链接标为 github-raw：拉取层据此追加前缀镜像与
+  // jsDelivr 镜像派生；其余（Pages 部署、作者自有域名）走 custom-url。
+  type: (() => {
+    try {
+      return new URL(url).hostname === 'raw.githubusercontent.com' ? 'github-raw' : 'custom-url'
+    } catch {
+      return 'custom-url'
+    }
+  })(),
   url,
-  mirrors: [],
+  mirrors: mirrors ?? [],
   // 内置来源默认停用：链接会失效，开箱就同步会在第一次使用中撞 404。
   // 数据源页可启用；「加载数据源清单」弹窗不受 enabled 限制。
   enabled: false,

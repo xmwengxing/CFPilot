@@ -118,19 +118,76 @@ export function validateSourceUrl(raw: string, opts: SourceFetchOptions = {}): U
 
 const REDIRECT_CODES = new Set([301, 302, 303, 307, 308])
 
+/** 并发竞速的候选上限：主链接 + 显式备用镜像优先入围，其余顺序兜底。 */
+export const SOURCE_RACE_MAX = 4
+
+/**
+ * 同步拉取的源级并发上限（manager 两阶段都用它夹紧）。
+ * 没有上限时「81 源 × 竞速 4」= 三百多个连接同时打向同一批主机，
+ * 会互相挤占触发超时与镜面劣选（实测整批 40s+、劣质镜像胜出）；夹到 8 后整批稳定在秒级。
+ */
+export const SOURCE_SYNC_CONCURRENCY = 8
+
+/** 组合超时与外部取消信号（竞速胜出后取消落败尝试用），返回合并信号与清理函数。 */
+function combineSignals(timeoutMs: number, external?: AbortSignal): { signal: AbortSignal; done: () => void } {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError')), timeoutMs)
+  const onAbort = () => {
+    clearTimeout(timer)
+    controller.abort(external?.reason)
+  }
+  if (external) {
+    if (external.aborted) onAbort()
+    else external.addEventListener('abort', onAbort, { once: true })
+  }
+  return {
+    signal: controller.signal,
+    done: () => {
+      clearTimeout(timer)
+      external?.removeEventListener('abort', onAbort)
+    },
+  }
+}
+
 /** 手动跟随重定向：每跳都重新做一次 SSRF 校验，且总跳数有上限。 */
 export async function fetchWithRedirects(
   url: URL,
   headers: Record<string, string>,
-  opts: Required<Pick<SourceFetchOptions, 'timeoutMs'>> & SourceFetchOptions,
+  opts: Required<Pick<SourceFetchOptions, 'timeoutMs'>> & SourceFetchOptions & { signal?: AbortSignal },
   hopsLeft: number,
   fetchImpl: typeof fetch = fetch
 ): Promise<Response> {
-  const res = await fetchImpl(url, {
-    redirect: 'manual',
-    signal: AbortSignal.timeout(opts.timeoutMs),
-    headers,
-  })
+  const combined = combineSignals(opts.timeoutMs, opts.signal)
+  let res: Response
+  try {
+    res = await fetchImpl(url, {
+      redirect: 'manual',
+      signal: combined.signal,
+      headers,
+    })
+  } catch (err) {
+    combined.done()
+    throw err
+  }
+  // 超时须覆盖到正文读完为止：响应头到达后不清理计时器，
+  // 而是包一层透传流，流结束/取消时才清理（慢滴正文同样受超时约束）。
+  if (res.body && !REDIRECT_CODES.has(res.status)) {
+    const done = combined.done
+    const wrapped = res.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, controller) {
+        controller.enqueue(chunk)
+      },
+      flush() {
+        done()
+      },
+      cancel() {
+        done()
+      },
+    }))
+    res = new Response(wrapped, res)
+  } else {
+    combined.done()
+  }
   if (REDIRECT_CODES.has(res.status)) {
     if (hopsLeft <= 0) throw new Error(`重定向超过 ${SOURCE_MAX_REDIRECTS} 跳上限`)
     const loc = res.headers.get('location')
@@ -174,9 +231,39 @@ export async function readBodyLimited(res: Response, maxBytes: number): Promise<
   return text + decoder.decode()
 }
 
-/** 按「主 URL → 用户镜像 →（github-raw 才有的）公共镜像」构造候选。 */
+/**
+ * GitHub raw → jsDelivr 镜像派生：`raw.githubusercontent.com/<owner>/<repo>/<branch>/<path>`
+ * → `cdn.jsdelivr.net/gh/<owner>/<repo>@<branch>/<path>`（含 refs/heads/ 形式归一）。
+ * jsDelivr 在国内直连通常可达且快；派生不出（非 raw 链接）返回 null。
+ */
+export function jsdelivrMirrorUrl(raw: string): string | null {
+  let u: URL
+  try {
+    u = new URL(raw)
+  } catch {
+    return null
+  }
+  if (u.hostname.toLowerCase() !== 'raw.githubusercontent.com') return null
+  const parts = u.pathname.split('/').filter(Boolean)
+  if (parts.length < 4) return null
+  const [owner, repo] = parts
+  let rest = parts.slice(2)
+  if (rest[0] === 'refs' && rest[1] === 'heads' && rest.length > 3) rest = rest.slice(2)
+  const [branch, ...pathParts] = rest
+  if (!branch || pathParts.length === 0) return null
+  return `https://cdn.jsdelivr.net/gh/${owner}/${repo}@${branch}/${pathParts.join('/')}`
+}
+
+/**
+ * 按「主 URL → 显式镜像 → jsDelivr 派生镜像 →（github-raw 才有的）公共前缀镜像」构造候选。
+ * 顺序即拉取优先级：前 SOURCE_RACE_MAX 个并发竞速，其余顺序兜底。
+ */
 export function sourceUrls(source: SourceConfig): string[] {
   const out: string[] = [source.url, ...source.mirrors]
+  for (const raw of [source.url, ...source.mirrors]) {
+    const derived = jsdelivrMirrorUrl(raw)
+    if (derived) out.push(derived)
+  }
   if (source.type === 'github-raw') {
     for (const m of MIRRORS) {
       out.push(m.prefix + source.url)
@@ -204,37 +291,74 @@ export async function fetchSourceText(
   if (source.etag) headers['If-None-Match'] = source.etag
   if (source.lastModified) headers['If-Modified-Since'] = source.lastModified
 
-  const errors: string[] = []
-  for (const raw of sourceUrls(source)) {
-    let url: URL
+  // 候选先全部做 SSRF 校验，非法链接只记错误不参与拉取。
+  const candidates: Array<{ raw: string; url: URL }> = []
+  const errorsByIndex = new Map<number, string>()
+  const all = sourceUrls(source)
+  all.forEach((raw, i) => {
     try {
-      url = validateSourceUrl(raw, opts)
+      candidates.push({ raw, url: validateSourceUrl(raw, opts) })
     } catch (err) {
-      errors.push(`${sanitizeUrl(raw)}：${err instanceof Error ? err.message : String(err)}`)
-      continue
+      errorsByIndex.set(i, `${sanitizeUrl(raw)}：${err instanceof Error ? err.message : String(err)}`)
     }
-    try {
-      const res = await fetchWithRedirects(url, headers, { ...opts, timeoutMs }, SOURCE_MAX_REDIRECTS)
-      if (res.status === 304) {
-        return { text: '', url: sanitizeUrl(raw), etag: source.etag, lastModified: source.lastModified, notModified: true }
-      }
-      if (!res.ok) {
-        errors.push(`${sanitizeUrl(raw)}：HTTP ${res.status}`)
-        continue
-      }
-      const text = await readBodyLimited(res, maxBytes)
-      return {
-        text,
-        url: sanitizeUrl(raw),
-        etag: res.headers.get('etag') ?? source.etag,
-        lastModified: res.headers.get('last-modified') ?? source.lastModified,
-        notModified: false,
-      }
-    } catch (err) {
-      errors.push(`${sanitizeUrl(raw)}：${err instanceof Error ? err.message : String(err)}`)
+  })
+  if (candidates.length === 0) {
+    throw new Error(errorsByIndex.size > 0 ? [...errorsByIndex.values()].join('；') : '数据源没有可用链接')
+  }
+
+  // 单源总预算：竞速与顺序兜底共享同一 deadline，超时到点即停——
+  // 最坏情况每源耗时约 timeoutMs，不随候选数量线性叠加（防慢节点拖死整批）。
+  const deadline = Date.now() + timeoutMs
+  const remainingMs = () => Math.max(0, deadline - Date.now())
+  const attempt = async (raw: string, url: URL, signal?: AbortSignal): Promise<SourceFetchResult> => {
+    const res = await fetchWithRedirects(url, headers, { ...opts, timeoutMs: Math.max(1, remainingMs()), signal }, SOURCE_MAX_REDIRECTS)
+    if (res.status === 304) {
+      return { text: '', url: sanitizeUrl(raw), etag: source.etag, lastModified: source.lastModified, notModified: true }
+    }
+    if (!res.ok) throw new Error(`HTTP ${res.status}`)
+    const text = await readBodyLimited(res, maxBytes)
+    return {
+      text,
+      url: sanitizeUrl(raw),
+      etag: res.headers.get('etag') ?? source.etag,
+      lastModified: res.headers.get('last-modified') ?? source.lastModified,
+      notModified: false,
     }
   }
-  throw new Error(errors.length > 0 ? errors.join('；') : '数据源没有可用链接')
+  const recordError = (index: number, raw: string, err: unknown) => {
+    errorsByIndex.set(index, `${sanitizeUrl(raw)}：${err instanceof Error ? err.message : String(err)}`)
+  }
+
+  // 竞速阶段：前 SOURCE_RACE_MAX 个候选同时发起，首个完整成功者胜出，
+  // 其余立即取消（省连接也防慢节点拖住整源）。候选顺序即优先级，
+  // 结果与完成顺序无关——慢的主链接不会让已到手的镜像结果被推翻。
+  const raceCount = Math.min(SOURCE_RACE_MAX, candidates.length)
+  const controller = new AbortController()
+  try {
+    return await Promise.any(candidates.slice(0, raceCount).map(async (c, i) => {
+      try {
+        return await attempt(c.raw, c.url, controller.signal)
+      } catch (err) {
+        recordError(i, c.raw, err)
+        throw err
+      }
+    }))
+  } catch {
+    // 竞速全败：错误已按候选序记入 errorsByIndex，继续顺序兜底剩余候选。
+  } finally {
+    controller.abort()
+  }
+  for (let i = raceCount; i < candidates.length; i++) {
+    if (remainingMs() <= 0) break
+    const c = candidates[i]!
+    try {
+      return await attempt(c.raw, c.url)
+    } catch (err) {
+      recordError(i, c.raw, err)
+    }
+  }
+  const ordered = [...errorsByIndex.entries()].sort((a, b) => a[0] - b[0]).map(([, e]) => e)
+  throw new Error(ordered.length > 0 ? ordered.join('；') : '数据源没有可用链接')
 }
 
 /** URL 脱敏：去掉 query / fragment，避免令牌类参数进日志与采集记录。 */

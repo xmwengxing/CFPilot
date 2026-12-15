@@ -24,6 +24,7 @@ import {
   type SyncRun,
 } from './config'
 import {
+  SOURCE_SYNC_CONCURRENCY,
   fetchSourceText,
   sanitizeUrl,
   type SourceFetchOptions,
@@ -133,8 +134,16 @@ export async function syncSources(options: SyncOptions = {}): Promise<SyncReport
   const listTargets = targets.filter((s) => !isApiSource(s))
   const apiTargets = targets.filter(isApiSource)
 
-  const listResults = await Promise.all(
-    listTargets.map(async (source): Promise<Fetched> => {
+  // 源级并发夹紧（见 fetch.ts 的 SOURCE_SYNC_CONCURRENCY）：结果按 targets 原序落槽，
+  // 完成顺序不影响合并顺序；worker 池结构与 light.ts 同构。
+  const listResults: Fetched[] = new Array(listTargets.length)
+  let listCursor = 0
+  const listWorker = async (): Promise<void> => {
+    for (;;) {
+      const idx = listCursor++
+      if (idx >= listTargets.length) return
+      const source = listTargets[idx]!
+      listResults[idx] = await (async (): Promise<Fetched> => {
       const startedAt = Date.now()
       try {
         const res = await fetcher(source, {
@@ -164,7 +173,11 @@ export async function syncSources(options: SyncOptions = {}): Promise<SyncReport
       } catch (err) {
         return failure(source, err instanceof Error ? err.message : String(err), startedAt)
       }
-    })
+      })()
+    }
+  }
+  await Promise.all(
+    Array.from({ length: Math.min(SOURCE_SYNC_CONCURRENCY, listTargets.length) }, () => listWorker())
   )
   fetched.push(...listResults)
 

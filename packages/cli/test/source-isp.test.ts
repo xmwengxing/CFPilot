@@ -39,7 +39,7 @@ describe('数据源运营商标签', () => {
     expect(builtinSourceIsp('bestcf-mjz-ct')).toBe('ct')
     expect(builtinSourceIsp('bestcf-ss-cmcc')).toBe('cm')
     expect(builtinSourceIsp('bestcf-lz-cu')).toBe('cu')
-    expect(builtinSourceIsp('bestcf-api-cmcc')).toBe('cm')
+    expect(builtinSourceIsp('bestcf-api-cmcc')).toBe('all')
   })
 
   it('通用源与未知 id 都是中性', () => {

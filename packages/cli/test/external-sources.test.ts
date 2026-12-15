@@ -20,7 +20,9 @@ import {
 import {
   SOURCE_MAX_BYTES,
   fetchSourceText,
+  jsdelivrMirrorUrl,
   sanitizeUrl,
+  sourceUrls,
   validateSourceUrl,
 } from '../src/sources/fetch'
 import { parseSourcePayload, toCandidateInputs } from '../src/sources/normalizer'
@@ -97,20 +99,28 @@ describe('数据源配置契约', () => {
     expect(serializeSources(parseSources(SOURCES_GOLDEN))).toBe(SOURCES_GOLDEN)
   })
 
-  it('emptySources 播种随版本内置的来源清单：88 条、id 唯一、默认停用', () => {
+  it('emptySources 播种随版本内置的来源清单：80 条、id 唯一、默认停用', () => {
     const file = emptySources()
     expect(file.updatedAt).toBe(0)
     expect(file.runs).toEqual([])
-    expect(file.sources).toHaveLength(88)
-    expect(new Set(file.sources.map((s) => s.id)).size).toBe(88)
+    expect(file.sources).toHaveLength(80)
+    expect(new Set(file.sources.map((s) => s.id)).size).toBe(80)
     expect(file.sources.every((s) => s.enabled === false)).toBe(true)
-    expect(file.sources.every((s) => s.type === 'custom-url')).toBe(true)
+    // 类型按主链接主机判定：GitHub raw 为 github-raw（自动获得镜像回退），其余 custom-url
+    expect(file.sources.every((s) => s.type === (new URL(s.url).hostname === 'raw.githubusercontent.com' ? 'github-raw' : 'custom-url'))).toBe(true)
+    // 换到 raw 的条目必须自带 Pages 备用镜像（无代理直连时 raw 不可达靠它兜底），
+    // 仅剩的 pages 主链接条目（仓库无同名文件）除外
+    for (const s of file.sources) {
+      if (s.type === 'github-raw' && s.id.startsWith('bestcf-') && /free-nodes|gslege/.test(s.url)) {
+        expect(s.mirrors.some((m) => m.includes('bestcf.pages.dev/')), `${s.id} 应带 Pages 备用镜像`).toBe(true)
+      }
+    }
   })
 
-  it('播种的 88 条落盘后读回不丢失（字段都过 validSource）', async () => {
+  it('播种的 80 条落盘后读回不丢失（字段都过 validSource）', async () => {
     // 空回调也会把播种内容落盘；再次解析时不能被字段校验丢掉
     await withSources(() => {})
-    expect(loadSources().sources).toHaveLength(88)
+    expect(loadSources().sources).toHaveLength(80)
   })
 
   it('删除内置条目后重新加载不会被回灌（以用户文件为准）', async () => {
@@ -291,6 +301,63 @@ describe('拉取（mock fetch）', () => {
     }))
     const r = await fetchSourceText(src)
     expect(r.url).toContain('mirror.example.com')
+  })
+
+  it('主链接挂起时镜像竞速先胜出，不等主链接超时', async () => {
+    const src = {
+      ...customSource(),
+      mirrors: ['https://mirror.example.com/ips.txt'],
+    }
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+      if (String(url).includes('mirror.example.com')) return textResponse('104.16.0.1')
+      // 主链接挂起：只在被取消信号中止时返回（模拟 raw 直连卡死）
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => reject(new Error('aborted')), { once: true })
+      })
+    }))
+    const started = Date.now()
+    const r = await fetchSourceText(src, { timeoutMs: 3000 })
+    expect(r.text).toBe('104.16.0.1')
+    expect(r.url).toContain('mirror.example.com')
+    expect(Date.now() - started).toBeLessThan(2000)
+  })
+
+  it('竞速全败后顺序兜底剩余候选', async () => {
+    const src = {
+      ...customSource(),
+      mirrors: [
+        'https://m1.example.com/ips.txt',
+        'https://m2.example.com/ips.txt',
+        'https://m3.example.com/ips.txt',
+        'https://m4.example.com/ips.txt',
+      ],
+    }
+    vi.stubGlobal('fetch', vi.fn(async (url: string) =>
+      String(url).includes('m4.example.com')
+        ? textResponse('104.16.0.9')
+        : new Response('nope', { status: 404 })))
+    const r = await fetchSourceText(src)
+    expect(r.text).toBe('104.16.0.9')
+    expect(r.url).toContain('m4.example.com')
+  })
+
+  it('jsDelivr 镜像由 raw 主链接运行时派生并排在前缀镜像之前', () => {
+    expect(jsdelivrMirrorUrl('https://raw.githubusercontent.com/o/r/refs/heads/main/a/b.txt'))
+      .toBe('https://cdn.jsdelivr.net/gh/o/r@main/a/b.txt')
+    expect(jsdelivrMirrorUrl('https://raw.githubusercontent.com/o/r/main/a.txt'))
+      .toBe('https://cdn.jsdelivr.net/gh/o/r@main/a.txt')
+    expect(jsdelivrMirrorUrl('https://example.com/a.txt')).toBeNull()
+    const src = makeSource({
+      id: 'gh',
+      type: 'github-raw',
+      url: 'https://raw.githubusercontent.com/o/r/refs/heads/main/ips.txt',
+      mirrors: ['https://bestcf.pages.dev/ips.txt'],
+    })
+    const urls = sourceUrls(src)
+    expect(urls[0]).toContain('raw.githubusercontent.com')
+    expect(urls[1]).toContain('bestcf.pages.dev')
+    expect(urls[2]).toBe('https://cdn.jsdelivr.net/gh/o/r@main/ips.txt')
+    expect(urls.some((u) => u.includes('ghfast.top'))).toBe(true)
   })
 
   it('超过字节上限被拒，不会把整份内容读进内存', async () => {

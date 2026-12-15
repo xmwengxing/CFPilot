@@ -456,9 +456,46 @@ func SanitizeURL(raw string) string {
 	return fmt.Sprintf("%s//%s%s", u.Scheme, u.Host, u.Path)
 }
 
+// SourceRaceMax 是竞速阶段的并发候选上限（与 CLI SOURCE_RACE_MAX 一致）。
+const SourceRaceMax = 4
+
+// SourceSyncConcurrency 是同步拉取的源级并发上限（与 CLI SOURCE_SYNC_CONCURRENCY 一致）。
+// 无上限时「全部源 × 竞速候选」会把同一批主机打到连接风暴，应夹紧后再竞速。
+const SourceSyncConcurrency = 8
+
+// jsdelivrMirrorURL 把 GitHub raw 链接派生为 jsDelivr 镜像：
+// raw.githubusercontent.com/<owner>/<repo>/<branch>/<path>
+// → cdn.jsdelivr.net/gh/<owner>/<repo>@<branch>/<path>（含 refs/heads/ 归一）。
+// 派生不出（非 raw 链接）返回 ""。
+func jsdelivrMirrorURL(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || !strings.EqualFold(u.Hostname(), "raw.githubusercontent.com") {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	if len(parts) < 4 {
+		return ""
+	}
+	owner, repo := parts[0], parts[1]
+	rest := parts[2:]
+	if len(rest) > 3 && rest[0] == "refs" && rest[1] == "heads" {
+		rest = rest[2:]
+	}
+	if len(rest) < 2 {
+		return ""
+	}
+	return "https://cdn.jsdelivr.net/gh/" + owner + "/" + repo + "@" + rest[0] + "/" + strings.Join(rest[1:], "/")
+}
+
+// SourceURLs 按「主 URL → 显式镜像 → jsDelivr 派生 →（github-raw）前缀镜像」构造候选。
 func SourceURLs(s SourceConfig) []string {
 	out := []string{s.URL}
 	out = append(out, s.Mirrors...)
+	for _, raw := range append([]string{s.URL}, s.Mirrors...) {
+		if derived := jsdelivrMirrorURL(raw); derived != "" {
+			out = append(out, derived)
+		}
+	}
 	if s.Type == SourceTypeGitHubRaw {
 		for _, prefix := range githubMirrors {
 			out = append(out, prefix+s.URL)
@@ -505,8 +542,13 @@ type SourceFetchResult struct {
 	NotModified  bool
 }
 
-// FetchSourceText 逐跳校验重定向、带条件请求、按 2MB 双口径截断；
-// 主 URL 失败自动试镜像，全失败才返回错误。
+// FetchSourceText 逐跳校验重定向、带条件请求、按 2MB 双口径截断。
+//
+// 拉取策略与 CLI fetchSourceText 一致：候选先全部 SSRF 校验，前
+// SourceRaceMax 个并发竞速（首个完整成功胜出并取消其余），竞速全败后
+// 剩余候选顺序兜底。胜出者与完成顺序无关——结果按源槽位归属。
+// 调用方提供的 opts.Client 必须可并发使用（http.Client 本身即可；
+// 若其 CheckRedirect 闭包捕获了共享状态，竞速下需调用方自理）。
 func FetchSourceText(ctx context.Context, s SourceConfig, opts SourceFetchOptions) (SourceFetchResult, error) {
 	timeout := time.Duration(opts.TimeoutMS) * time.Millisecond
 	if timeout <= 0 {
@@ -516,17 +558,29 @@ func FetchSourceText(ctx context.Context, s SourceConfig, opts SourceFetchOption
 	if limit <= 0 {
 		limit = SourceMaxBytes
 	}
-	client := opts.Client
-	redirects := 0
-	if client == nil {
-		client = &http.Client{
-			Timeout: timeout,
+	// 单源总预算：竞速与顺序兜底共享同一 deadline（与 CLI fetchSourceText 一致），
+	// 最坏情况每源耗时约 timeout，不随候选数量线性叠加。
+	overallCtx, cancelOverall := context.WithTimeout(ctx, timeout)
+	defer cancelOverall()
+	deadline := time.Now().Add(timeout)
+
+	// 每尝试一个 http.Client 克隆：重定向计数器各自独立（竞速并发下不能共享）。
+	newClient := func() *http.Client {
+		if opts.Client != nil {
+			return opts.Client
+		}
+		redirects := 0
+		remaining := time.Until(deadline)
+		if remaining < time.Millisecond {
+			remaining = time.Millisecond
+		}
+		return &http.Client{
+			Timeout: remaining,
 			CheckRedirect: func(req *http.Request, via []*http.Request) error {
 				redirects++
 				if redirects > SourceMaxRedirects {
 					return fmt.Errorf("重定向超过 %d 跳上限", SourceMaxRedirects)
 				}
-				// 每一跳都重新做 SSRF 校验
 				if _, err := ValidateSourceURL(req.URL.String(), opts.AllowHTTP); err != nil {
 					return err
 				}
@@ -535,18 +589,37 @@ func FetchSourceText(ctx context.Context, s SourceConfig, opts SourceFetchOption
 		}
 	}
 
-	var errs []string
-	for _, raw := range SourceURLs(s) {
+	type candidate struct {
+		raw    string
+		parsed *url.URL
+	}
+	var candidates []candidate
+	errByIndex := map[int]string{}
+	for i, raw := range SourceURLs(s) {
 		parsed, err := ValidateSourceURL(raw, opts.AllowHTTP)
 		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s：%v", SanitizeURL(raw), err))
+			errByIndex[i] = fmt.Sprintf("%s：%v", SanitizeURL(raw), err)
 			continue
 		}
-		redirects = 0
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, parsed.String(), nil)
+		candidates = append(candidates, candidate{raw: raw, parsed: parsed})
+	}
+	if len(candidates) == 0 {
+		if len(errByIndex) == 0 {
+			return SourceFetchResult{}, errors.New("数据源没有可用链接")
+		}
+		ordered := make([]string, 0, len(errByIndex))
+		for i := 0; i < len(SourceURLs(s)); i++ {
+			if e, ok := errByIndex[i]; ok {
+				ordered = append(ordered, e)
+			}
+		}
+		return SourceFetchResult{}, errors.New(strings.Join(ordered, "；"))
+	}
+
+	attempt := func(actx context.Context, c candidate) (SourceFetchResult, error) {
+		req, err := http.NewRequestWithContext(actx, http.MethodGet, c.parsed.String(), nil)
 		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s：%v", SanitizeURL(raw), err))
-			continue
+			return SourceFetchResult{}, err
 		}
 		req.Header.Set("User-Agent", "CFPilot-ExternalSources/1.0")
 		req.Header.Set("Accept", "text/plain, application/json, text/csv, */*")
@@ -556,34 +629,29 @@ func FetchSourceText(ctx context.Context, s SourceConfig, opts SourceFetchOption
 		if s.LastModified != "" && !opts.NoConditional {
 			req.Header.Set("If-Modified-Since", s.LastModified)
 		}
-		res, err := client.Do(req)
+		res, err := newClient().Do(req)
 		if err != nil {
-			errs = append(errs, fmt.Sprintf("%s：%v", SanitizeURL(raw), err))
-			continue
+			return SourceFetchResult{}, err
 		}
 		if res.StatusCode == http.StatusNotModified {
 			_ = res.Body.Close()
-			return SourceFetchResult{URL: SanitizeURL(raw), ETag: s.ETag, LastModified: s.LastModified, NotModified: true}, nil
+			return SourceFetchResult{URL: SanitizeURL(c.raw), ETag: s.ETag, LastModified: s.LastModified, NotModified: true}, nil
 		}
 		if res.StatusCode < 200 || res.StatusCode >= 300 {
 			_ = res.Body.Close()
-			errs = append(errs, fmt.Sprintf("%s：HTTP %d", SanitizeURL(raw), res.StatusCode))
-			continue
+			return SourceFetchResult{}, fmt.Errorf("HTTP %d", res.StatusCode)
 		}
 		if declared := res.ContentLength; declared > limit {
 			_ = res.Body.Close()
-			errs = append(errs, fmt.Sprintf("%s：清单过大（声明 %d 字节）", SanitizeURL(raw), declared))
-			continue
+			return SourceFetchResult{}, fmt.Errorf("清单过大（声明 %d 字节）", declared)
 		}
 		data, readErr := io.ReadAll(io.LimitReader(res.Body, limit+1))
 		_ = res.Body.Close()
 		if readErr != nil {
-			errs = append(errs, fmt.Sprintf("%s：%v", SanitizeURL(raw), readErr))
-			continue
+			return SourceFetchResult{}, readErr
 		}
 		if int64(len(data)) > limit {
-			errs = append(errs, fmt.Sprintf("%s：清单过大（超过 %d 字节）", SanitizeURL(raw), limit))
-			continue
+			return SourceFetchResult{}, fmt.Errorf("清单过大（超过 %d 字节）", limit)
 		}
 		etag := res.Header.Get("ETag")
 		if etag == "" {
@@ -594,13 +662,73 @@ func FetchSourceText(ctx context.Context, s SourceConfig, opts SourceFetchOption
 			lm = s.LastModified
 		}
 		return SourceFetchResult{
-			Text: string(data), URL: SanitizeURL(raw), ETag: etag, LastModified: lm,
+			Text: string(data), URL: SanitizeURL(c.raw), ETag: etag, LastModified: lm,
 		}, nil
 	}
-	if len(errs) == 0 {
-		errs = append(errs, "数据源没有可用链接")
+
+	// 竞速阶段
+	raceN := SourceRaceMax
+	if raceN > len(candidates) {
+		raceN = len(candidates)
 	}
-	return SourceFetchResult{}, errors.New(strings.Join(errs, "；"))
+	type outcome struct {
+		idx int
+		res SourceFetchResult
+		err error
+	}
+	raceCtx, cancelRace := context.WithCancel(overallCtx)
+	results := make(chan outcome, raceN)
+	for i := 0; i < raceN; i++ {
+		c := candidates[i]
+		attemptCtx, cancel := context.WithTimeout(raceCtx, time.Until(deadline))
+		go func(idx int, c candidate, actx context.Context, cancel context.CancelFunc) {
+			defer cancel()
+			res, err := attempt(actx, c)
+			results <- outcome{idx: idx, res: res, err: err}
+		}(i, c, attemptCtx, cancel)
+	}
+	raceDone := 0
+	for raceDone < raceN {
+		o := <-results
+		raceDone++
+		if o.err == nil {
+			cancelRace()
+			return o.res, nil
+		}
+		errByIndex[o.idx] = fmt.Sprintf("%s：%v", SanitizeURL(candidates[o.idx].raw), o.err)
+	}
+	cancelRace()
+
+	// 顺序兜底剩余候选
+	for i := raceN; i < len(candidates); i++ {
+		if overallCtx.Err() != nil {
+			break
+		}
+		attemptCtx, cancel := context.WithTimeout(overallCtx, time.Until(deadline))
+		res, err := attempt(attemptCtx, candidates[i])
+		cancel()
+		if err == nil {
+			return res, nil
+		}
+		errByIndex[i] = fmt.Sprintf("%s：%v", SanitizeURL(candidates[i].raw), err)
+	}
+
+	ordered := make([]string, 0, len(errByIndex))
+	for i := 0; i < len(candidates); i++ {
+		if e, ok := errByIndex[i]; ok {
+			ordered = append(ordered, e)
+		}
+	}
+	// 校验阶段的错误按其在 SourceURLs 中的位置补入（候选下标与之错位时只影响报错顺序）
+	for i := 0; i < len(SourceURLs(s)); i++ {
+		if e, ok := errByIndex[i]; ok && i >= len(candidates) {
+			ordered = append(ordered, e)
+		}
+	}
+	if len(ordered) == 0 {
+		ordered = append(ordered, "数据源没有可用链接")
+	}
+	return SourceFetchResult{}, errors.New(strings.Join(ordered, "；"))
 }
 
 // ------------------------------------------------------------------
@@ -885,10 +1013,13 @@ func SyncSources(opts SyncOptions) SyncReport {
 	fetched := make([]fetchedSource, 0, len(targets))
 	listResults := make([]fetchedSource, len(listTargets))
 	var wg sync.WaitGroup
+	sem := make(chan struct{}, SourceSyncConcurrency)
 	for i, s := range listTargets {
 		wg.Add(1)
+		sem <- struct{}{}
 		go func(i int, s SourceConfig) {
 			defer wg.Done()
+			defer func() { <-sem }()
 			started := nowMS()
 			res, err := fetch(ctx, s, opts.FetchOpts)
 			if err != nil {

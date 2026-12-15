@@ -8,6 +8,8 @@ package scan
 import (
 	"context"
 	"fmt"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -479,6 +481,57 @@ func TestLightCheckCandidatesMaxPerSync(t *testing.T) {
 	}
 	if checked != 3 {
 		t.Fatalf("数量闸门没生效：校验了 %d 条", checked)
+	}
+}
+
+// raceRoundTripper：primary.example.com 挂起等取消，mirror.example.com 立即回正文。
+type raceRoundTripper struct{}
+
+func (raceRoundTripper) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.URL.Host == "mirror.example.com" {
+		return &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": []string{"text/plain"}},
+			Body:       io.NopCloser(strings.NewReader("104.16.0.1\n")),
+			Request:    req,
+		}, nil
+	}
+	<-req.Context().Done()
+	return nil, req.Context().Err()
+}
+
+// 主链接挂起（等 ctx 取消）时镜像竞速先胜出，不必等主链接超时——
+// 与 CLI fetchSourceText 的竞速语义一致。
+func TestFetchSourceTextRaceMirrorWins(t *testing.T) {
+	client := &http.Client{Transport: raceRoundTripper{}}
+	src := MakeSource("race", "race", SourceTypeCustomURL, "https://primary.example.com/ips.txt", []string{"https://mirror.example.com/ips.txt"}, true, 6)
+	started := time.Now()
+	res, err := FetchSourceText(context.Background(), src, SourceFetchOptions{Client: client, TimeoutMS: 3000})
+	if err != nil {
+		t.Fatalf("竞速应由镜像胜出: %v", err)
+	}
+	if !strings.Contains(res.Text, "104.16.0.1") || !strings.Contains(res.URL, "mirror.example.com") {
+		t.Fatalf("结果不对: url=%s text=%q", res.URL, res.Text)
+	}
+	if elapsed := time.Since(started); elapsed > 2*time.Second {
+		t.Fatalf("竞速耗时 %v 过长（主链接挂起未被镜像绕过）", elapsed)
+	}
+}
+
+// jsDelivr 镜像从 raw 主链接运行时派生，排在显式镜像之后、(prefix 镜像之前）。
+func TestSourceURLsJsdelivrDerivation(t *testing.T) {
+	if got := jsdelivrMirrorURL("https://raw.githubusercontent.com/o/r/refs/heads/main/a/b.txt"); got != "https://cdn.jsdelivr.net/gh/o/r@main/a/b.txt" {
+		t.Fatalf("refs/heads 派生错误: %s", got)
+	}
+	if got := jsdelivrMirrorURL("https://example.com/a.txt"); got != "" {
+		t.Fatalf("非 raw 链接不应派生: %s", got)
+	}
+	src := MakeSource("gh", "gh", SourceTypeGitHubRaw,
+		"https://raw.githubusercontent.com/o/r/refs/heads/main/ips.txt",
+		[]string{"https://bestcf.pages.dev/ips.txt"}, true, 12)
+	urls := SourceURLs(src)
+	if len(urls) < 3 || urls[0] != src.URL || urls[1] != "https://bestcf.pages.dev/ips.txt" || urls[2] != "https://cdn.jsdelivr.net/gh/o/r@main/ips.txt" {
+		t.Fatalf("候选顺序错误: %v", urls)
 	}
 }
 

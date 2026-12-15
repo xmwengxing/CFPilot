@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
+	"strconv"
 )
 
 // 转发表的本机侧：邻居声明采集 + 按 LSDB 版本惰性重建（W2）。
@@ -46,11 +48,80 @@ func (m *meshLifecycle) neighborEntries() []NeighborEntry {
 	return out
 }
 
+// refreshNatProfile 由当前 STUN 结果生成本机 NAT 画像并写入本地描述符
+// （对齐 punch_runtime current_nat_profile）：
+//   - NAT4：易预测图案 → APDM，否则 ADM；过滤行为未单独探测 → not-probed；
+//   - NAT3（锥形保守判定）：EIM / not-probed（口径与 Go 的保守 NAT3 一致）；
+//   - 探测未完成但已有候选/步长：insufficient 画像（仍宣告端点，对端可据此打洞）；
+//   - Public / 无候选：不宣告（nil）。
+//
+// 端点取本机候选表前 MaxProfileEndpoints 个（协议上限）。
+func (m *meshLifecycle) refreshNatProfile() {
+	if m.gossip == nil {
+		return
+	}
+	m.natMu.Lock()
+	nat := m.nat
+	m.natMu.Unlock()
+	var p *NatProfile
+	endpoints := m.localCandidates()
+	if len(endpoints) > MaxProfileEndpoints {
+		endpoints = endpoints[:MaxProfileEndpoints]
+	}
+	var mappedPort, portStep *uint16
+	if nat.Reflexive != "" {
+		if _, portStr, err := net.SplitHostPort(nat.Reflexive); err == nil {
+			if port, err := strconv.Atoi(portStr); err == nil && port > 0 && port < 65536 {
+				v := uint16(port)
+				mappedPort = &v
+			}
+		}
+	}
+	if nat.PortStep > 0 && nat.PortStep < 65536 {
+		v := uint16(nat.PortStep)
+		portStep = &v
+	}
+	switch nat.Type {
+	case "NAT4":
+		mapping := "ADM"
+		if nat.Pattern.Kind == "easy-inc" || nat.Pattern.Kind == "easy-dec" {
+			mapping = "APDM"
+		}
+		p = &NatProfile{Mapping: mapping, Filtering: "not-probed", MappedPort: mappedPort, PortStep: portStep, Endpoints: endpoints}
+	case "NAT3":
+		p = &NatProfile{Mapping: "EIM", Filtering: "not-probed", MappedPort: mappedPort, PortStep: portStep, Endpoints: endpoints}
+	default:
+		if len(endpoints) > 0 || portStep != nil {
+			p = &NatProfile{Mapping: "insufficient", Filtering: "", MappedPort: mappedPort, PortStep: portStep, Endpoints: endpoints}
+		}
+	}
+	changed, err := m.gossip.SetNatProfile(p)
+	if err != nil {
+		if m.cfg.Verbose {
+			log.Printf("[mesh] NAT 画像更新失败: %v", err)
+		}
+		return
+	}
+	if changed && m.cfg.Verbose {
+		log.Printf("[mesh] NAT 画像已更新（type=%s endpoints=%d）", nat.Type, len(endpoints))
+	}
+}
+
 // refreshNeighbors 把最新邻居质量写进本地描述符（内容不变则不动 seq、不重签）。
 func (m *meshLifecycle) refreshNeighbors() {
 	if m.gossip == nil {
 		return
 	}
+	// 与本机有新鲜链路的邻居受保护：体积裁剪时不整条删除（双向边确认需要成员关系）。
+	m.mu.Lock()
+	protected := make([]NodeID, 0, len(m.links))
+	for id, link := range m.links {
+		if link != nil && !link.IsRelayed() {
+			protected = append(protected, id)
+		}
+	}
+	m.mu.Unlock()
+	m.gossip.SetProtectedNeighbors(protected)
 	changed, err := m.gossip.SetNeighbors(m.neighborEntries())
 	if err != nil {
 		if m.cfg.Verbose {

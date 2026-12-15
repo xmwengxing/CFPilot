@@ -18,12 +18,12 @@ describe('relayPortFromAddr', () => {
   })
 
   it('没有端口时回退默认值', () => {
-    expect(relayPortFromAddr('relay.example.com')).toBe(51820)
-    expect(relayPortFromAddr('')).toBe(51820)
+    expect(relayPortFromAddr('relay.example.com')).toBe(52018)
+    expect(relayPortFromAddr('')).toBe(52018)
   })
 
   it('端口越界时回退默认值', () => {
-    expect(relayPortFromAddr('1.2.3.4:70000')).toBe(51820)
+    expect(relayPortFromAddr('1.2.3.4:70000')).toBe(52018)
   })
 })
 

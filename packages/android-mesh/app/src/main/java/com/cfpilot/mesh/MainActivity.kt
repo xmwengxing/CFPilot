@@ -333,7 +333,7 @@ class MainActivity : Activity() {
         o.put("networkName", edNetwork.text.toString().trim())
         o.put("psk", edPsk.text.toString().trim())
         o.put("virtualIp", edVirtualIp.text.toString().trim())
-        o.put("listen", edListen.text.toString().trim().ifEmpty { "0.0.0.0:51820" })
+        o.put("listen", edListen.text.toString().trim().ifEmpty { "0.0.0.0:52018" })
         o.put("relayDomain", edRelayDomain.text.toString().trim())
         o.put("relayRoom", edRelayRoom.text.toString().trim())
         o.put("relayConnectIp", edRelayConnectIp.text.toString().trim())

@@ -2574,7 +2574,7 @@
 
                   <div class="dim" style="margin:var(--space-4) 0 var(--space-2);font-weight:600">连接与打洞</div>
                   <div class="pair-grid">
-                    <div class="pair"><label for="meshListen" class="has-tip" data-tip="【可选】本机接收对端数据的 UDP 端口，默认 0.0.0.0:51820。同机多节点要改不同端口；有防火墙时放行该 UDP 端口。&#10;示例：0.0.0.0:51831">UDP 监听 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label><input type="text" id="meshListen" placeholder="如 0.0.0.0:51820" /></div>
+                    <div class="pair"><label for="meshListen" class="has-tip" data-tip="【可选】本机接收对端数据的 UDP 端口，默认 0.0.0.0:52018。同机多节点要改不同端口；有防火墙时放行该 UDP 端口。&#10;示例：0.0.0.0:52031">UDP 监听 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label><input type="text" id="meshListen" placeholder="如 0.0.0.0:52018" /></div>
                     <div class="pair"><label for="meshTunName" class="has-tip" data-tip="【可选】虚拟网卡名，留空=cfpilot0。同机多节点必须不同（如 cfpilotA / cfpilotB），否则冲突。&#10;示例：cfpilotA">TUN 网卡名 <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label><input type="text" id="meshTunName" placeholder="留空 = cfpilot0" /></div>
                   </div>
 
@@ -2644,7 +2644,7 @@
                   <div class="dim" style="margin:var(--space-3) 0 var(--space-2);font-weight:600">对端节点（手动添加）</div>
                   <div class="pair-grid">
                     <div class="pair"><label for="peerNodeId" class="has-tip" data-tip="【添加对端时必填】对方节点 ID（16 位 hex），就是对方「本节点 ID」的值。两端要互相添加对方。&#10;示例：0200000000000002">对端 ID（16 hex）ⓘ</label><input type="text" id="peerNodeId" placeholder="如 0200000000000002" /></div>
-                    <div class="pair"><label for="peerAddr" class="has-tip" data-tip="【添加对端时必填】对方可达的 IP:端口。同机测试用 127.0.0.1:端口；异地用对方公网 IP/域名；端口是对方的「UDP 监听」端口。&#10;示例：10.0.0.2:51820">对端地址（IP:端口）ⓘ</label><input type="text" id="peerAddr" placeholder="如 10.0.0.2:51820" /></div>
+                    <div class="pair"><label for="peerAddr" class="has-tip" data-tip="【添加对端时必填】对方可达的 IP:端口。同机测试用 127.0.0.1:端口；异地用对方公网 IP/域名；端口是对方的「UDP 监听」端口。&#10;示例：10.0.0.2:52018">对端地址（IP:端口）ⓘ</label><input type="text" id="peerAddr" placeholder="如 10.0.0.2:52018" /></div>
                     <div class="pair"><label for="peerPub" class="has-tip" data-tip="【添加对端时必填】对方的 X25519 静态公钥（64 位 hex），由对方节点生成后提供给你。用于端到端加密身份验证，填错会握手失败。&#10;示例：对方给出的 64 位公钥字符串">对端静态公钥（64 hex）ⓘ</label><input type="text" id="peerPub" placeholder="X25519 公钥" /></div>
                     <div class="pair"><label for="peerVip" class="has-tip" data-tip="【添加对端时必填】对方的虚拟 IP，就是对方「本节点虚拟 IP」的值。用于 IP 包→对端的路由查表。&#10;【必须】与本节点同一网段（前三段相同），只有最后一段不同。&#10;示例：本机 10.97.0.1，对端填 10.97.0.2">对端虚拟 IP <svg class="icon icon-inline" aria-hidden="true"><use href="#icon-info"></use></svg></label><input type="text" id="peerVip" placeholder="如 10.97.0.2" /></div>
                   </div>

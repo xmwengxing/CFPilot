@@ -221,6 +221,230 @@ func mapHeader(b []byte) (int, int, error) {
 	}
 }
 
+// uintArrayZeros64 是 Rust `vec![0u8; 64]` 的 rmp-serde 线上形态
+// （array16 + 64 个零），sig_version=1 签名基线的 signature 值。
+func uintArrayZeros64() []byte {
+	out := make([]byte, 0, 3+msgpackSignaturePadding)
+	out = append(out, 0xdc, 0x00, byte(msgpackSignaturePadding))
+	for range msgpackSignaturePadding {
+		out = append(out, 0x00)
+	}
+	return out
+}
+
+// ReplaceSignatureZeros 生成 sig_version=1 的签名基线（descriptor.rs:375）：
+// 从原始 map 中把 `signature` 的值换成 64 字节零（uint 数组形态），
+// 其余键值对（含未知键）原样保留、顺序不变。
+// 本地结构体重编码会丢掉 Rust 独有字段（virtual_ipv6/subnet_cidrs/lease_secs…），
+// 字节必然对不齐 ⇒ 必须在原始字节上替换，这与 v2 的 StripSignedKeys 同一纪律。
+func ReplaceSignatureZeros(raw []byte) ([]byte, error) {
+	pairs, off, err := mapHeader(raw)
+	if err != nil {
+		return nil, err
+	}
+	var out []byte
+	pos := off
+	replaced := false
+	for i := 0; i < pairs; i++ {
+		pairStart := pos
+		key, next, err := readMsgpackString(raw, pos)
+		if err != nil {
+			return nil, err
+		}
+		pos = next
+		valEnd, err := skipMsgpackValue(raw, pos)
+		if err != nil {
+			return nil, err
+		}
+		if key == msgpackKeySignature {
+			if !replaced {
+				out = append(out, raw[:pairStart]...)
+				replaced = true
+			}
+			out = append(out, raw[pairStart:pos]...)
+			out = append(out, uintArrayZeros64()...)
+		} else if replaced {
+			out = append(out, raw[pairStart:valEnd]...)
+		}
+		pos = valEnd
+	}
+	if !replaced {
+		return nil, fmt.Errorf("msgpack: 原始载荷无 signature 键")
+	}
+	// replaced 之后的所有对都已追加；尾部若有 map 外字节（不应有）一律丢弃。
+	return out, nil
+}
+
+// NormalizeMsgpackInts 把载荷里所有整数值重写为最小宽度标记，
+// 其余值（浮点/字符串/bin/头长度按元素数最小化）原样或等价重编码。
+//
+// 为什么需要：Rust v1 基线是类型化结构体编码（整数按值选最小标记），
+// 而 Go 线上编码对 uint32/uint64 字段总是写固定宽度（ce/cf）。
+// 验签时把原始字节的整数归一到最小宽度，才能与签名基线对齐 ——
+// 这与 Rust「解码成结构体再重编码验签」在整数维度等价，同时保留
+// 未知字段与键顺序（结构体路径会丢字段）。
+func NormalizeMsgpackInts(raw []byte) ([]byte, error) {
+	out, next, err := normalizeValue(raw, 0)
+	if err != nil {
+		return nil, err
+	}
+	if next != len(raw) {
+		return nil, fmt.Errorf("msgpack: 归一化后有尾随字节")
+	}
+	return out, nil
+}
+
+func normalizeValue(b []byte, pos int) ([]byte, int, error) {
+	if pos >= len(b) {
+		return nil, 0, fmt.Errorf("msgpack: 归一化越界")
+	}
+	m := b[pos]
+	switch {
+	case m <= 0x7f || m >= 0xe0: // fixint（已是最小）
+		return append([]byte{}, b[pos]), pos + 1, nil
+	case m >= 0x80 && m <= 0x8f: // fixmap
+		return normalizeMap(b, pos+1, int(m&0x0f))
+	case m >= 0x90 && m <= 0x9f: // fixarray
+		return normalizeArray(b, pos+1, int(m&0x0f))
+	case m >= 0xa0 && m <= 0xbf: // fixstr 原样
+		end, err := skipBytes(b, pos+1, int(m&0x1f))
+		if err != nil {
+			return nil, 0, err
+		}
+		return append([]byte{}, b[pos:end]...), end, nil
+	case m == 0xc0 || m == 0xc2 || m == 0xc3: // nil/bool
+		return append([]byte{}, b[pos]), pos + 1, nil
+	case m == 0xca: // float32 原样
+		if pos+5 > len(b) {
+			return nil, 0, fmt.Errorf("msgpack: float32 截断")
+		}
+		return append([]byte{}, b[pos:pos+5]...), pos + 5, nil
+	case m == 0xcb: // float64 原样（基线比较的是精确位模式）
+		if pos+9 > len(b) {
+			return nil, 0, fmt.Errorf("msgpack: float64 截断")
+		}
+		return append([]byte{}, b[pos:pos+9]...), pos + 9, nil
+	case m == 0xcc || m == 0xcd || m == 0xce || m == 0xcf: // 无符号整数族 → 最小宽度
+		var v uint64
+		var n int
+		switch m {
+		case 0xcc:
+			if pos+2 > len(b) {
+				return nil, 0, fmt.Errorf("msgpack: uint8 截断")
+			}
+			v = uint64(b[pos+1])
+			n = 2
+		case 0xcd:
+			if pos+3 > len(b) {
+				return nil, 0, fmt.Errorf("msgpack: uint16 截断")
+			}
+			v = uint64(b[pos+1])<<8 | uint64(b[pos+2])
+			n = 3
+		case 0xce:
+			if pos+5 > len(b) {
+				return nil, 0, fmt.Errorf("msgpack: uint32 截断")
+			}
+			v = uint64(b[pos+1])<<24 | uint64(b[pos+2])<<16 | uint64(b[pos+3])<<8 | uint64(b[pos+4])
+			n = 5
+		case 0xcf:
+			if pos+9 > len(b) {
+				return nil, 0, fmt.Errorf("msgpack: uint64 截断")
+			}
+			v = uint64(b[pos+1])<<56 | uint64(b[pos+2])<<48 | uint64(b[pos+3])<<40 | uint64(b[pos+4])<<32 | uint64(b[pos+5])<<24 | uint64(b[pos+6])<<16 | uint64(b[pos+7])<<8 | uint64(b[pos+8])
+			n = 9
+		}
+		return appendMinUint(nil, v), pos + n, nil
+	case m == 0xd0 || m == 0xd1 || m == 0xd2 || m == 0xd3: // 有符号整数族：原样保留（基线目录无负数路径）
+		end, err := skipMsgpackValue(b, pos)
+		if err != nil {
+			return nil, 0, err
+		}
+		return append([]byte{}, b[pos:end]...), end, nil
+	case m == 0xdc: // array16
+		n, err := readBE(b[pos+1:], 2)
+		if err != nil {
+			return nil, 0, err
+		}
+		return normalizeArray(b, pos+3, n)
+	case m == 0xdd: // array32
+		n, err := readBE(b[pos+1:], 4)
+		if err != nil {
+			return nil, 0, err
+		}
+		return normalizeArray(b, pos+5, n)
+	case m == 0xde: // map16
+		n, err := readBE(b[pos+1:], 2)
+		if err != nil {
+			return nil, 0, err
+		}
+		return normalizeMap(b, pos+3, n)
+	case m == 0xdf: // map32
+		n, err := readBE(b[pos+1:], 4)
+		if err != nil {
+			return nil, 0, err
+		}
+		return normalizeMap(b, pos+5, n)
+	default: // str/bin/ext 等原样拷贝
+		end, err := skipMsgpackValue(b, pos)
+		if err != nil {
+			return nil, 0, err
+		}
+		return append([]byte{}, b[pos:end]...), end, nil
+	}
+}
+
+func appendArrayHeader(out []byte, n int) []byte {
+	switch {
+	case n < 16:
+		return append(out, byte(0x90|n))
+	case n < 0x10000:
+		return append(out, 0xdc, byte(n>>8), byte(n))
+	default:
+		return append(out, 0xdd, byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
+	}
+}
+
+func appendMapHeader(out []byte, n int) []byte {
+	switch {
+	case n < 16:
+		return append(out, byte(0x80|n))
+	case n < 0x10000:
+		return append(out, 0xde, byte(n>>8), byte(n))
+	default:
+		return append(out, 0xdf, byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
+	}
+}
+
+func normalizeArray(b []byte, pos, n int) ([]byte, int, error) {
+	out := appendArrayHeader(nil, n)
+	for i := 0; i < n; i++ {
+		var v []byte
+		var err error
+		v, pos, err = normalizeValue(b, pos)
+		if err != nil {
+			return nil, 0, err
+		}
+		out = append(out, v...)
+	}
+	return out, pos, nil
+}
+
+func normalizeMap(b []byte, pos, n int) ([]byte, int, error) {
+	out := appendMapHeader(nil, n)
+	for i := 0; i < n; i++ {
+		for range 2 {
+			var v []byte
+			var err error
+			v, pos, err = normalizeValue(b, pos)
+			if err != nil {
+				return nil, 0, err
+			}
+			out = append(out, v...)
+		}
+	}
+	return out, pos, nil
+}
+
 // StripSignedKeys 生成 sig_version=2 的签名基线：
 // 从原始 map 中删除 `signature` 与 `raw_signed_bytes`，**保持其余键值对的原始顺序**。
 func StripSignedKeys(raw []byte) ([]byte, error) {

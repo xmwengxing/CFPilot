@@ -28,13 +28,13 @@ export interface RelayDeployInput {
   dataDir?: string
 }
 
-export const RELAY_DEFAULT_PORT = 51820
+export const RELAY_DEFAULT_PORT = 52018
 const DEFAULT_BINARY = '/usr/local/bin/mobihop-relay'
 const DEFAULT_DATA_DIR = '/var/lib/mobihop-relay'
 /** 与 mobihop-relay 的 MIN_TOKEN_LEN 对齐。 */
 const MIN_TOKEN_LEN = 8
 
-/** `ip:port` / `[v6]:port` / 裸主机 → 端口（解析不出时返回默认 51820）。 */
+/** `ip:port` / `[v6]:port` / 裸主机 → 端口（解析不出时返回默认 52018）。 */
 export function relayPortFromAddr(addr: string): number {
   const s = (addr || '').trim()
   const m = /:(\d{1,5})$/.exec(s)
@@ -43,7 +43,7 @@ export function relayPortFromAddr(addr: string): number {
   return Number.isInteger(port) && port > 0 && port <= 65535 ? port : RELAY_DEFAULT_PORT
 }
 
-/** 去掉端口的主机部分（`[240e::1]:51820` → `240e::1`；裸主机原样返回）。 */
+/** 去掉端口的主机部分（`[240e::1]:52018` → `240e::1`；裸主机原样返回）。 */
 export function relayHostFromAddr(addr: string): string {
   const s = (addr || '').trim()
   if (!s) return ''
@@ -90,7 +90,7 @@ export function buildRelayDeployScript(input: RelayDeployInput): string {
   const host = relayHostFromAddr(input.addr)
   const port = relayPortFromAddr(input.addr)
   if (!host) {
-    throw new Error('请先填写服务器公网地址（IP:端口），例如 203.0.113.10:51820')
+    throw new Error('请先填写服务器公网地址（IP:端口），例如 203.0.113.10:52018')
   }
   if (!/^[A-Za-z0-9._:-]+$/.test(host)) {
     throw new Error(`服务器地址里有非法字符：${host}`)

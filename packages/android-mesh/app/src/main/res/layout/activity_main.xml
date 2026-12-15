@@ -114,7 +114,7 @@
                 <EditText
                     android:id="@+id/edListen"
                     style="@style/Field"
-                    android:hint="留空 = 0.0.0.0:51820"
+                    android:hint="留空 = 0.0.0.0:52018"
                     android:inputType="text" />
 
                 <TextView style="@style/Section" android:text="盲中继微调" />
@@ -190,7 +190,7 @@
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="格式：对端ID,地址,公钥,虚拟IP&#10;例：0200000000000002,1.2.3.4:51820,64位hex,10.97.0.2"
+                    android:text="格式：对端ID,地址,公钥,虚拟IP&#10;例：0200000000000002,1.2.3.4:52018,64位hex,10.97.0.2"
                     android:textSize="11sp"
                     android:paddingBottom="4dp" />
                 <EditText

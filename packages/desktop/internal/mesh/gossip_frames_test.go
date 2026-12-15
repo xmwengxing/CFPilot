@@ -25,7 +25,7 @@ func peerDescriptorForTest(t *testing.T, i int, virtualIP string) *NodeDescripto
 		NodeID:      ident.NodeID,
 		IdentityPub: pubKeyFromBytes(ident.IdentityPub),
 		TunnelPub:   pubKeyFromBytes(ident.TunnelPub),
-		VirtualIPv4: virtualIP,
+		VirtualIPv4: optIPv4Of(virtualIP),
 		Neighbors:   []NeighborEntry{},
 		Seq:         uint64(i),
 	}
@@ -101,7 +101,10 @@ func TestSnapshotFramesSplitsUnderTightBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	frames, err := g.SnapshotFrames(len(one) + 8)
+	// 预算须同时满足：两条描述符装不下一帧（触发拆帧）、超大单条的分片帧
+	// （uint 数组编码，约比单条描述符帧大两成）能装下。签名大小随机抖动
+	// ±64B，所以取「两条单帧长之和略下方」而不是恰好一条。
+	frames, err := g.SnapshotFrames(2*len(one) - 50)
 	if err != nil {
 		t.Fatal(err)
 	}

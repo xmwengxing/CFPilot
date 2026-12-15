@@ -185,7 +185,7 @@ func (c *Config) Validate() error {
 		return fmt.Errorf("mesh config: PSK 不能为空")
 	}
 	if c.Listen == "" {
-		c.Listen = "0.0.0.0:51820"
+		c.Listen = "0.0.0.0:52018"
 	}
 	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
 		return fmt.Errorf("mesh config: UDP 监听需填写地址和端口")

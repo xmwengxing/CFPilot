@@ -1,10 +1,17 @@
 package mesh
 
 import (
+	"bytes"
+	"log"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
+
+	"github.com/vmihailenco/msgpack/v5"
 )
+
+func msgpackMarshalProfile(p *NatProfile) ([]byte, error) { return msgpack.Marshal(p) }
 
 // Gossip 维护节点描述符库（LSDB）并生成/校验 Gossip 消息。
 // 对齐 MobiHop gossip.rs:31-48 + K22 反熵：收到的描述符由各节点重算转发表。
@@ -28,6 +35,17 @@ type Gossip struct {
 	identPub  [32]byte
 	tunnelPub [32]byte
 	virtualIP string
+	// natProfile 是本机 NAT 画像（STUN 结果），随本地描述符签名宣告；
+	// nil = 未探测/不宣告。由生命周期在 STUN 完成时写入（SetNatProfile）。
+	natProfile *NatProfile
+	// protected 是与本机有新鲜链路的邻居（体积裁剪时不可整条删除，
+	// 见 descriptor_budget.go）。由生命周期在刷新邻居声明时同步。
+	protected []NodeID
+	verbose   bool
+	// assembler 是分片重组器（g.mu 保护，懒初始化）。
+	assembler *gossipFragmentAssembler
+	// oversized 是因单帧超限被丢弃的描述符/分片计数（可观测，不静默丢弃）。
+	oversized atomic.Uint64
 }
 
 const (
@@ -62,14 +80,26 @@ func NewGossip(ident *Identity, virtualIP string) (*Gossip, error) {
 }
 
 // rebuildLocal 重建并签名本地描述符（虚拟 IP / 邻居 / seq 变化时调用）。
+//
+// 签名前按体积预算裁剪（trimToBudgetProtected）：裁剪后重签的签名最坏仍
+// 装得进单帧，避免描述符卡在帧上限时「时而收到时而收不到」。受保护邻居
+// （与本机链路新鲜）只丢可选测量字段、不整条删除。
 func (g *Gossip) rebuildLocal() error {
 	d := NodeDescriptor{
-		NodeID:      g.selfID,
-		IdentityPub: g.identPub,
-		TunnelPub:   g.tunnelPub,
-		VirtualIPv4: g.virtualIP,
-		Neighbors:   append([]NeighborEntry{}, g.neighbors...),
-		Seq:         g.seq,
+		NodeID:       g.selfID,
+		IdentityPub:  g.identPub,
+		TunnelPub:    g.tunnelPub,
+		VirtualIPv4:  optIPv4Of(g.virtualIP),
+		SubnetCIDRs:  []string{},
+		Neighbors:    append([]NeighborEntry{}, g.neighbors...),
+		Capabilities: withOSCapabilityBits(0),
+		Seq:          g.seq,
+		LeaseSecs:    DefaultLeaseSecs,
+		NatProfile:   g.natProfile,
+	}
+	if rep := d.trimToBudgetProtected(DescriptorMaxBytes, g.protected); rep.Trimmed && g.verbose {
+		log.Printf("[mesh] 本地描述符体积裁剪：node=%x before=%d after=%d stripped=%d droppedNeighbors=%d droppedEndpoints=%d overBudget=%v",
+			g.selfID[:4], rep.Before, rep.After, rep.StrippedOptional, rep.DroppedNeighbors, rep.DroppedEndpoints, rep.OverBudget)
 	}
 	if err := d.Sign(g.identSeed); err != nil {
 		return err
@@ -78,6 +108,50 @@ func (g *Gossip) rebuildLocal() error {
 	g.lsdb[g.selfID] = d
 	return nil
 }
+
+// SetVerbose 设定是否输出裁剪等诊断日志（生命周期从配置注入）。
+func (g *Gossip) SetVerbose(v bool) {
+	g.mu.Lock()
+	g.verbose = v
+	g.mu.Unlock()
+}
+
+// SetProtectedNeighbors 声明「与本机有新鲜链路」的邻居集合（裁剪时优先保留成员）。
+func (g *Gossip) SetProtectedNeighbors(ids []NodeID) {
+	g.mu.Lock()
+	g.protected = append([]NodeID(nil), ids...)
+	g.mu.Unlock()
+}
+
+// SetNatProfile 更新本机 NAT 画像并重签（STUN 完成时调用）。内容不变时不动 seq。
+// 返回是否真的发生了变化。
+func (g *Gossip) SetNatProfile(p *NatProfile) (bool, error) {
+	enc := func(x *NatProfile) []byte {
+		if x == nil {
+			return nil
+		}
+		b, err := msgpackMarshalProfile(x)
+		if err != nil {
+			return nil
+		}
+		return b
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if bytes.Equal(enc(g.natProfile), enc(p)) {
+		return false, nil
+	}
+	g.natProfile = p
+	g.seq++
+	if err := g.rebuildLocal(); err != nil {
+		return false, err
+	}
+	g.version++
+	return true, nil
+}
+
+// OversizedCount 返回因单帧超限被丢弃的描述符/分片计数（可观测）。
+func (g *Gossip) OversizedCount() uint64 { return g.oversized.Load() }
 
 // LocalDescriptorBytes 返回已签名的本地描述符（用于广播）。
 func (g *Gossip) LocalDescriptorBytes() ([]byte, error) {
@@ -177,10 +251,22 @@ func (g *Gossip) SnapshotFrames(budget int) ([][]byte, error) {
 		if err != nil {
 			return nil, err
 		}
+		if len(raw) > budget {
+			// 单条描述符装不进一帧：走跨帧分片（他方已签名描述符无权裁剪），
+			// 分片帧仍超预算的记账丢弃，不再把超限载荷静默塞给编码层失败。
+			desc := d
+			fragFrames, dropped := fragmentFramesOf(&desc, budget)
+			if dropped {
+				g.oversized.Add(1)
+			}
+			out = append(out, fragFrames...)
+			continue
+		}
 		out = append(out, raw)
 	}
 	return out, nil
 }
+
 // pruneLocked 丢弃超过 DescriptorLease 未刷新的条目（本机条目除外）。
 func (g *Gossip) pruneLocked(now time.Time) {
 	changed := false
@@ -199,16 +285,54 @@ func (g *Gossip) pruneLocked(now time.Time) {
 	}
 }
 
+// acceptFragment 把一片喂入重组器；集齐且解码一致时返回描述符。
+// 重组字节必须与发送方序列化逐字节相同（签名基线不漂移），
+// 解码后 node_id 必须与分片头一致，否则整组丢弃并计数。
+func (g *Gossip) acceptFragment(from NodeID, f *GossipFragment, now time.Time) (NodeDescriptor, bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.assembler == nil {
+		g.assembler = newGossipFragmentAssembler()
+	}
+	raw, complete, valid := g.assembler.accept(from, f, now)
+	if !valid {
+		g.oversized.Add(1)
+		if g.verbose {
+			log.Printf("[mesh] Gossip 分片非法丢弃：from=%x node=%x index=%d total=%d", from[:4], f.NodeID[:4], f.Index, f.Total)
+		}
+		return NodeDescriptor{}, false
+	}
+	if !complete {
+		return NodeDescriptor{}, false
+	}
+	d, err := DecodeDescriptor(raw)
+	if err != nil || d.NodeID != f.NodeID {
+		g.oversized.Add(1)
+		if g.verbose {
+			log.Printf("[mesh] Gossip 分片重组失败：node=%x err=%v", f.NodeID[:4], err)
+		}
+		return NodeDescriptor{}, false
+	}
+	return *d, true
+}
+
 // OnGossip 处理收到的 Gossip 帧：验签每个描述符，valid 则入 LSDB。
+// from 是帧来源节点（分片重组键的一部分）；分片帧集齐重组后按普通描述符摄入。
 // 返回新登记/更新的描述符（调用方据此更新虚拟 IP 表与转发表）。
-func (g *Gossip) OnGossip(frameBytes []byte) ([]NodeDescriptor, error) {
+func (g *Gossip) OnGossip(from NodeID, frameBytes []byte) ([]NodeDescriptor, error) {
 	msg, err := DecodeGossip(frameBytes)
 	if err != nil {
 		return nil, err
 	}
-	var added []NodeDescriptor
 	now := time.Now()
-	for _, d := range msg.Descriptors {
+	descs := msg.Descriptors
+	if msg.Fragment != nil {
+		if reassembled, ok := g.acceptFragment(from, msg.Fragment, now); ok {
+			descs = append(append([]NodeDescriptor{}, descs...), reassembled)
+		}
+	}
+	var added []NodeDescriptor
+	for _, d := range descs {
 		if d.NodeID == g.selfID {
 			continue // 自己的描述符忽略
 		}
@@ -280,10 +404,18 @@ func (g *Gossip) LookupVirtualIP(id NodeID) (string, bool) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	d, ok := g.lsdb[id]
-	if !ok || d.VirtualIPv4 == "" {
+	if !ok || d.VirtualIPv4Str() == "" {
 		return "", false
 	}
-	return d.VirtualIPv4, true
+	return d.VirtualIPv4Str(), true
+}
+
+// Descriptor 查 LSDB 中某节点的描述符（状态如对端 NAT 画像标签用）。
+func (g *Gossip) Descriptor(id NodeID) (NodeDescriptor, bool) {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	d, ok := g.lsdb[id]
+	return d, ok
 }
 
 // AllPeers 返回 LSDB 中所有非本机描述符（用于虚拟 IP 表全量重建）。

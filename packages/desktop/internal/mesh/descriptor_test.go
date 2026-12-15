@@ -15,7 +15,7 @@ func TestDescriptorSignVerify(t *testing.T) {
 		NodeID:      ident.NodeID,
 		IdentityPub: pub,
 		TunnelPub:   [32]byte{1, 2, 3},
-		VirtualIPv4: "10.97.0.1",
+		VirtualIPv4: optIPv4Of("10.97.0.1"),
 		Seq:         1,
 	}
 	if err := d.Sign(ident.IdentitySeed); err != nil {
@@ -27,7 +27,7 @@ func TestDescriptorSignVerify(t *testing.T) {
 
 	// 篡改字段 → 验签失败
 	tampered := d
-	tampered.VirtualIPv4 = "10.97.0.99"
+	tampered.VirtualIPv4 = optIPv4Of("10.97.0.99")
 	if err := tampered.Verify(); err == nil {
 		t.Error("篡改虚拟 IP 后验签应失败")
 	}
@@ -42,7 +42,7 @@ func TestDescriptorEncodeDecode(t *testing.T) {
 	copy(pub[:], ident.IdentityPub)
 	d := NodeDescriptor{
 		NodeID: ident.NodeID, IdentityPub: pub,
-		TunnelPub: [32]byte{9}, VirtualIPv4: "10.98.0.2", Seq: 3,
+		TunnelPub: [32]byte{9}, VirtualIPv4: optIPv4Of("10.98.0.2"), Seq: 3,
 	}
 	_ = d.Sign(ident.IdentitySeed)
 	raw, err := d.Encode()
@@ -53,7 +53,7 @@ func TestDescriptorEncodeDecode(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.NodeID != d.NodeID || got.VirtualIPv4 != d.VirtualIPv4 {
+	if got.NodeID != d.NodeID || got.VirtualIPv4Str() != d.VirtualIPv4Str() {
 		t.Errorf("编解码往返不符: %+v", got)
 	}
 	if err := got.Verify(); err != nil {

@@ -257,6 +257,7 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 		if err != nil {
 			return err
 		}
+		m.gossip.SetVerbose(m.cfg.Verbose)
 	}
 
 	resolveCtx, stopResolving := context.WithTimeout(ctx, 5*time.Second)
@@ -445,6 +446,8 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 			if active == nil {
 				return
 			}
+			// 换链：旧链路质量样本清零并立即重发邻居声明（对齐 replace_link）。
+			m.resetPeerQuality(peer)
 			// ⚠️ 关键：切换链路后必须**重启该 peer 的接收循环**，否则旧循环还绑在
 			// 原来的 UDP link 上，WSS 上收到的握手帧永远没人读（handshakeOK 恒 0）。
 			m.syncRecvLoops(runCtx)
@@ -494,6 +497,10 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 		// 新链路建立后立即发一次本地描述符（不等 5s tick），加速双向发现
 		if isNew && m.gossip != nil {
 			go func() {
+				// 中继腿被直连替换时清旧质量样本（对齐 replace_link）。
+				if m.probes != nil {
+					m.probes.ResetPeer(id)
+				}
 				m.refreshNeighbors()
 				m.sendGossipFrames(runCtx, link, m.wireVersionFor(id))
 			}()
@@ -532,6 +539,7 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 		m.natMu.Lock()
 		m.nat = nat4
 		m.natMu.Unlock()
+		m.refreshNatProfile()
 		// 第二轮 IPv6：只为了拿反射地址（无 NAT 即本机全球地址），
 		// 它是「免端口映射直连」的直接依据。失败不降级也不报错。
 		//
@@ -546,6 +554,7 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 		m.natMu.Lock()
 		m.nat = nat4
 		m.natMu.Unlock()
+		m.refreshNatProfile()
 		if m.cfg.Verbose {
 			log.Printf("[mesh] STUN 探测完成 nat=%s reflexive=%s reflexive6=%s",
 				nat4.Type, nat4.Reflexive, nat4.Reflexive6)
@@ -1229,7 +1238,7 @@ func (m *meshLifecycle) recvFromPeer(loopCtx context.Context, id NodeID, link Pe
 		}
 		if parsed.Type == MsgGossip {
 			if m.gossip != nil {
-				added, gerr := m.gossip.OnGossip(parsed.Payload)
+				added, gerr := m.gossip.OnGossip(parsed.Src, parsed.Payload)
 				if gerr != nil && m.cfg.Verbose {
 					log.Printf("[mesh] Gossip 处理失败: %v", gerr)
 				}
@@ -1237,7 +1246,7 @@ func (m *meshLifecycle) recvFromPeer(loopCtx context.Context, id NodeID, link Pe
 				for _, d := range added {
 					m.registerDiscoveredPeer(d)
 					if m.cfg.Verbose {
-						log.Printf("[mesh] 发现对端 %s → %s", d.NodeID.Hex(), d.VirtualIPv4)
+						log.Printf("[mesh] 发现对端 %s → %s", d.NodeID.Hex(), d.VirtualIPv4Str())
 					}
 				}
 			}
@@ -1370,12 +1379,14 @@ func (m *meshLifecycle) Status() Status {
 	if m.gossip != nil {
 		st.LSDB = m.gossip.DescriptorCount()
 		st.Routes = len(m.routeTable().Routes)
+		st.OversizedDescriptors = m.gossip.OversizedCount()
 	}
 	if m.probes != nil {
 		st.ProbeStale = m.probes.StaleReplies()
 	}
 	if m.fsm != nil {
 		st.HandshakeKeyConfirmed, st.HandshakeKeyMismatch = m.fsm.KeyConfirmCounters()
+		st.HandshakePQOK, st.HandshakePQFallback, st.HandshakePQFailed = m.fsm.PqCounters()
 	}
 	if m.running {
 		st.UptimeSec = int64(time.Since(m.startedAt).Seconds())
@@ -1484,6 +1495,14 @@ func (m *meshLifecycle) Status() Status {
 			p.LossRate = loss
 			p.RTTMs = int64(rtt)
 			p.Health = probeHealth(m.probes.LastPongAge(id), loss, samples)
+		}
+		// 对端 NAT 标签只认对端签名画像（本机类型不冒充对端）
+		if m.gossip != nil {
+			if desc, ok := m.gossip.Descriptor(id); ok {
+				if label, ok := NatLabelFromProfile(desc.NatProfile); ok {
+					p.NatType = label
+				}
+			}
 		}
 		st.Peers = append(st.Peers, *p)
 	}

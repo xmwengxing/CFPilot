@@ -99,6 +99,11 @@ type Status struct {
 	// 有人换入了密钥材料 —— 症状是此后数据帧全部解不开，这里是那之前的信号。
 	HandshakeKeyConfirmed uint64 `json:"handshakeKeyConfirmed,omitempty"`
 	HandshakeKeyMismatch  uint64 `json:"handshakeKeyMismatch,omitempty"`
+	// PQ 混合握手（ADR-0024）：协商成功（双方升级）/ 显式回退纯 X25519（对端未协商）/
+	// 协商后失败（fail-closed 拒绝）。回退不等于失败，但也不提供 PQ 保护。
+	HandshakePQOK       uint64 `json:"handshakePqOk,omitempty"`
+	HandshakePQFallback uint64 `json:"handshakePqFallback,omitempty"`
+	HandshakePQFailed   uint64 `json:"handshakePqFailed,omitempty"`
 
 	// 分账（K24 §6.1）：direct = 物理直连链路；relayed = 经中继（WSS 房间 / 盲中继腿）。
 	// 判「到底有没有走直连」只能看出口侧分账 + Peer.Via，**不要**用帧头 src 推断 ——
@@ -115,6 +120,8 @@ type Status struct {
 	// 两者差得多通常意味着「拓扑还没收敛」（Gossip 每 5s 一次），不是故障。
 	LSDB   int `json:"lsdb"`
 	Routes int `json:"routes"`
+	// OversizedDescriptors 是因单帧超限被丢弃的 Gossip 描述符/分片计数。
+	OversizedDescriptors uint64 `json:"oversizedDescriptors,omitempty"`
 	// Health 是所有对端里最差的一档（green/yellow/red/unknown，W3 见 health.go）。
 	Health string `json:"health,omitempty"`
 	// HubRX 是 hub 入站七类分账（W3）：total 恒等于七类之和，残差应恒为 0。
@@ -152,6 +159,9 @@ type Peer struct {
 	// Health 是链路健康档位（W3）：green / yellow / red / unknown。
 	// unknown 表示「还没有探针样本」—— 不是故障，不要当 red 处理。
 	Health string `json:"health,omitempty"`
+	// NatType 是对端自报 NAT 画像推导的标签（如 NAT4(Symmetric)）；
+	// 对端未宣告画像时为空 —— 不拿本机类型冒充对端。
+	NatType string `json:"natType,omitempty"`
 }
 
 // ErrStub 表示调用到了 Phase 3b 才实现的方法（骨架阶段显式报错，不静默成功）。

@@ -25,17 +25,22 @@ package mesh
 type hsMessageKind string
 
 const (
-	hsKindInit        hsMessageKind = "Init"
-	hsKindReply       hsMessageKind = "Reply"
+	hsKindInit  hsMessageKind = "Init"
+	hsKindReply hsMessageKind = "Reply"
+	// hsKindPqReply 是混合握手的响应方第二条消息（ADR-0024）：Noise 内容与
+	// Reply 相同，但 noise 用 bin 编码（含 1184B ML-KEM 公钥，uint 数组会爆帧）。
+	hsKindPqReply     hsMessageKind = "PqReply"
 	hsKindKeyMaterial hsMessageKind = "KeyMaterial"
 	hsKindReply2      hsMessageKind = "Reply2"
 )
 
-// hsMessage 是一条握手消息。Body 只对 Init/Reply（Noise bytes）与
-// KeyMaterial（传输态密文）有意义；Confirm 只对 Reply2 有意义。
+// hsMessage 是一条握手消息。Body 只对 Init/Reply/PqReply（Noise bytes）与
+// KeyMaterial（传输态密文）有意义；Confirm 只对 Reply2 有意义；
+// PQCT 只对混合握手的 KeyMaterial 有意义（ML-KEM-768 密文）。
 type hsMessage struct {
 	Kind    hsMessageKind
 	Body    []byte
+	PQCT    []byte
 	Confirm [32]byte
 }
 
@@ -60,17 +65,45 @@ const (
 	mpMap32   = 0xdf
 )
 
+// appendMPBin 写 msgpack bin（bin8/bin16/bin32 按长度选标记，对齐 serde_bytes）。
+func appendMPBin(b, data []byte) []byte {
+	switch {
+	case len(data) <= 0xff:
+		b = append(b, mpBin8, byte(len(data)))
+	case len(data) <= 0xffff:
+		b = append(b, mpBin16, byte(len(data)>>8), byte(len(data)))
+	default:
+		b = append(b, mpBin32, byte(len(data)>>24), byte(len(data)>>16), byte(len(data)>>8), byte(len(data)))
+	}
+	return append(b, data...)
+}
+
 // encodeHandshakeMsg 把一条握手消息编码为 MessagePack（rmp-serde 等价形态）。
 func encodeHandshakeMsg(m hsMessage) []byte {
 	b := make([]byte, 0, 128)
 	b = append(b, mpFixMap|1)
 	b = appendMPStr(b, string(m.Kind))
-	b = append(b, mpFixMap|1)
 	if m.Kind == hsKindReply2 {
+		b = append(b, mpFixMap|1)
 		b = appendMPStr(b, "key_confirm")
 		b = appendMPUintArray(b, m.Confirm[:])
 		return b
 	}
+	if m.Kind == hsKindPqReply {
+		b = append(b, mpFixMap|1)
+		b = appendMPStr(b, "noise")
+		return appendMPBin(b, m.Body)
+	}
+	if m.Kind == hsKindKeyMaterial && m.PQCT != nil {
+		// 混合 KeyMaterial：wire（uint 数组，与旧版同形态）+ pq_ciphertext（bin）。
+		// 旧节点解码时忽略 pq_ciphertext 键 ⇒ 向后兼容（ADR-0024 §2.4）。
+		b = append(b, mpFixMap|2)
+		b = appendMPStr(b, "wire")
+		b = appendMPUintArray(b, m.Body)
+		b = appendMPStr(b, "pq_ciphertext")
+		return appendMPBin(b, m.PQCT)
+	}
+	b = append(b, mpFixMap|1)
 	field := "noise"
 	if m.Kind == hsKindKeyMaterial {
 		field = "wire"
@@ -82,6 +115,7 @@ func encodeHandshakeMsg(m hsMessage) []byte {
 
 // decodeHandshakeMsg 解析 MessagePack 形态的握手载荷。
 // 返回 false 表示「这不是一条 msgpack 握手消息」（调用方应尝试裸 Noise 兼容路径）。
+// 内层 map 逐对解析：KeyMaterial 可带可选 pq_ciphertext（bin），未知键忽略。
 func decodeHandshakeMsg(payload []byte) (hsMessage, bool) {
 	r := mpReader{b: payload}
 	n, ok := r.mapLen()
@@ -93,45 +127,61 @@ func decodeHandshakeMsg(payload []byte) (hsMessage, bool) {
 		return hsMessage{}, false
 	}
 	m := hsMessage{Kind: hsMessageKind(kind)}
-	n, ok = r.mapLen()
-	if !ok || n != 1 {
-		return hsMessage{}, false
-	}
-	field, ok := r.mpStr()
-	if !ok {
-		return hsMessage{}, false
-	}
 	switch m.Kind {
-	case hsKindInit, hsKindReply:
-		if field != "noise" {
-			return hsMessage{}, false
-		}
-	case hsKindKeyMaterial:
-		if field != "wire" {
-			return hsMessage{}, false
-		}
-	case hsKindReply2:
-		if field != "key_confirm" {
-			return hsMessage{}, false
-		}
+	case hsKindInit, hsKindReply, hsKindPqReply, hsKindKeyMaterial, hsKindReply2:
 	default:
 		return hsMessage{}, false
 	}
-	buf, ok := r.mpBytes()
-	if !ok || len(buf) == 0 {
+	n, ok = r.mapLen()
+	if !ok || n < 1 || n > 4 {
 		return hsMessage{}, false
+	}
+	gotBody, gotConfirm := false, false
+	for i := 0; i < n; i++ {
+		field, ok := r.mpStr()
+		if !ok {
+			return hsMessage{}, false
+		}
+		start, end, ok := r.valueRange()
+		if !ok {
+			return hsMessage{}, false
+		}
+		sub := mpReader{b: r.b[start:end]}
+		buf, ok := sub.mpBytes()
+		if !ok {
+			return hsMessage{}, false
+		}
+		switch {
+		case m.Kind == hsKindReply2 && field == "key_confirm":
+			if len(buf) != 32 {
+				return hsMessage{}, false
+			}
+			copy(m.Confirm[:], buf)
+			gotConfirm = true
+		case m.Kind == hsKindKeyMaterial && field == "pq_ciphertext":
+			m.PQCT = buf
+		case (m.Kind == hsKindInit || m.Kind == hsKindReply || m.Kind == hsKindPqReply) && field == "noise":
+			m.Body = buf
+			gotBody = true
+		case m.Kind == hsKindKeyMaterial && field == "wire":
+			m.Body = buf
+			gotBody = true
+		default:
+			// 未知键：忽略（向后兼容，如旧节点读新 KeyMaterial）。
+		}
 	}
 	if r.i != len(r.b) {
 		return hsMessage{}, false // 尾部多余字节：不是我们认识的封装
 	}
 	if m.Kind == hsKindReply2 {
-		if len(buf) != 32 {
+		if !gotConfirm {
 			return hsMessage{}, false
 		}
-		copy(m.Confirm[:], buf)
 		return m, true
 	}
-	m.Body = buf
+	if !gotBody || len(m.Body) == 0 {
+		return hsMessage{}, false
+	}
 	return m, true
 }
 
@@ -176,6 +226,17 @@ func appendMPUintArray(b []byte, data []byte) []byte {
 type mpReader struct {
 	b []byte
 	i int
+}
+
+// valueRange 返回下一个完整 MessagePack 值的 [start,end) 并推进读头。
+func (r *mpReader) valueRange() (int, int, bool) {
+	end, err := skipMsgpackValue(r.b, r.i)
+	if err != nil || end < r.i || end > len(r.b) {
+		return 0, 0, false
+	}
+	start := r.i
+	r.i = end
+	return start, end, true
 }
 
 func (r *mpReader) byteAt() (byte, bool) {

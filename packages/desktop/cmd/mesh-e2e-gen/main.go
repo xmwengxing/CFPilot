@@ -2,8 +2,8 @@
 //
 // 用固定种子派生两端身份，输出可直接 POST 给 cfpilot-meshd 的 JSON：
 //
-//	mesh-A.json（节点 A，10.97.0.1，对端地址 <addr-b>:51820）
-//	mesh-B.json（节点 B，10.97.0.2，对端地址 <addr-a>:51820）
+//	mesh-A.json（节点 A，10.97.0.1，对端地址 <addr-b>:52018）
+//	mesh-B.json（节点 B，10.97.0.2，对端地址 <addr-a>:52018）
 //
 // 用法：
 //
@@ -29,6 +29,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/xmwengxing/cfpilot/packages/desktop/internal/mesh"
@@ -37,7 +38,7 @@ import (
 // endpoint 把 -addr-a / -addr-b 归一化成 host:port。
 //
 // ⚠️ 必须用 net.JoinHostPort，不能直接拼 ":" + 端口：IPv6 地址本身带冒号，
-// 裸拼会得到 `240e:...:51820` 这种形式，SplitHostPort 解析失败（too many colons），
+// 裸拼会得到 `240e:...:52018` 这种形式，SplitHostPort 解析失败（too many colons），
 // 于是 IPv6 直连的配置根本生成不出来。
 //
 // 入参允许两种写法：裸地址（补默认端口）或已带端口的 host:port / [v6]:port。
@@ -47,7 +48,7 @@ func endpoint(host string) string {
 		return net.JoinHostPort(strings.Trim(h, "[]"), port)
 	}
 	// 裸 IPv6 可能带方括号，也可能不带；JoinHostPort 会按需补上。
-	return net.JoinHostPort(strings.Trim(host, "[]"), "51820")
+	return net.JoinHostPort(strings.Trim(host, "[]"), strconv.Itoa(mesh.DefaultListenPort))
 }
 
 func fill(v byte) (out [32]byte) {
@@ -99,7 +100,7 @@ func main() {
 			IdentitySeed:  self.IdentitySeed[:],
 			TunnelPrivate: self.TunnelSeed[:],
 			VirtualIP:     vip,
-			Listen:        "0.0.0.0:51820",
+			Listen:        "0.0.0.0:" + strconv.Itoa(mesh.DefaultListenPort),
 			// 强制 udp4：Go 在 Listen=0.0.0.0 时默认绑 [::]，IPv6 直连会绕过打洞。
 			DisableListenDual: *v4Only,
 			MTU:               1400,

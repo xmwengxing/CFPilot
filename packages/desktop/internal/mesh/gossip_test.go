@@ -29,7 +29,7 @@ func TestGossipDiscoverVirtualIP(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	added, err := gB.OnGossip(msg)
+	added, err := gB.OnGossip(identA.NodeID, msg)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -43,7 +43,7 @@ func TestGossipDiscoverVirtualIP(t *testing.T) {
 
 	// B 广播 → A 接收（双向）
 	msgB, _ := gB.GossipMessageBytes()
-	if _, err := gA.OnGossip(msgB); err != nil {
+	if _, err := gA.OnGossip(identB.NodeID, msgB); err != nil {
 		t.Fatal(err)
 	}
 	if ip, ok := gA.LookupVirtualIP(identB.NodeID); !ok || ip != "10.98.0.2" {
@@ -69,5 +69,5 @@ func g2OnGossipTampered(t *testing.T, ident *Identity, raw []byte) ([]NodeDescri
 	if err != nil {
 		t.Fatal(err)
 	}
-	return g2.OnGossip(raw)
+	return g2.OnGossip(ident.NodeID, raw)
 }

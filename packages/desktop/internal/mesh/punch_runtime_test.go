@@ -140,8 +140,8 @@ func TestListenPort(t *testing.T) {
 	}{
 		{"0.0.0.0:51820", 51820},
 		{"127.0.0.1:1234", 1234},
-		{"", 51820},
-		{"bad", 51820},
+		{"", 52018},
+		{"bad", 52018},
 	} {
 		if got := listenPort(c.in); got != c.want {
 			t.Errorf("listenPort(%q)=%d want %d", c.in, got, c.want)

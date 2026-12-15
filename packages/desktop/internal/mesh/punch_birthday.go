@@ -181,6 +181,7 @@ func (l *punchedLink) Close() error {
 	l.once.Do(func() { close(l.closed) })
 	return l.conn.Close()
 }
+
 // peerLooksSymmetric 用本轮可观测证据推断对端是否对称 NAT。
 //
 // 对端 NAT 画像目前不经 Gossip 传递（见 gossip.go 的候选通告），所以只能看它
@@ -294,10 +295,13 @@ func (m *meshLifecycle) adoptPunchedLink(ctx context.Context, peer NodeID, hit P
 	run := m.ensurePunchRunLocked(peer)
 	run.result, run.probeKind = "direct", punchAddrKind(hit.RemoteAddr)
 	m.punchMu.Unlock()
+	// 换链：清中继期残留质量样本（与 upgradeToDirect 同口径）。
+	m.resetPeerQuality(peer)
 	if m.cfg.Verbose {
 		log.Printf("[mesh] 打洞成功：%x 经池内 socket 升级为直连 %s", peer[:4], hit.RemoteAddr)
 	}
 }
+
 // birthdayProbeLoop 向对端目标反复发探测，并在命中或超时后收池。
 func (m *meshLifecycle) birthdayProbeLoop(ctx context.Context, pool *UdpSocketPool, targets []*net.UDPAddr, frame []byte, hits <-chan PunchedSocket) {
 	deadline := time.Now().Add(punchReplyTimeout)

@@ -76,15 +76,15 @@ func randUint64() uint64 {
 	return binary.BigEndian.Uint64(b[:])
 }
 
-// listenPort 从 "0.0.0.0:51820" 里取端口。
+// listenPort 从监听串里取端口，取不出用 DefaultListenPort。
 func listenPort(listen string) int {
 	_, portStr, err := net.SplitHostPort(listen)
 	if err != nil {
-		return 51820
+		return DefaultListenPort
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port <= 0 {
-		return 51820
+		return DefaultListenPort
 	}
 	return port
 }
@@ -1111,6 +1111,15 @@ func hasIPv4Reflexive(cands []Candidate) bool {
 	return false
 }
 
+// resetPeerQuality 换链后清旧链路质量样本并重发邻居声明（对齐 replace_link
+// 的 measurements/quality/loss 清零 + 同步节流复位）。调用时**不得持有 m.mu**。
+func (m *meshLifecycle) resetPeerQuality(peer NodeID) {
+	if m.probes != nil {
+		m.probes.ResetPeer(peer)
+	}
+	m.refreshNeighbors()
+}
+
 // upgradeToDirect 把该对端的链路替换为到候选地址的直连 hubLink。
 //
 // 只有「当前是中继腿」时才替换：直连已经可用时不做无谓切换。
@@ -1120,14 +1129,15 @@ func (m *meshLifecycle) upgradeToDirect(peer NodeID, addr *net.UDPAddr) {
 	}
 	addr = canonicalAddr(addr)
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	cur := m.links[peer]
 	if m.hub == nil || cur == nil || (m.runCtx != nil && m.runCtx.Err() != nil) {
+		m.mu.Unlock()
 		return
 	}
 	if !cur.IsRelayed() {
 		// 直连已经生效（例如 onIncoming 先完成升级）：仍然要锁定档位，
 		// 否则降级控制器会按残留的 WSS 探针窗口把已建立的 P2P 切回中继。
+		m.mu.Unlock()
 		if m.degrade != nil {
 			m.degrade.LockDirect(peer)
 		}
@@ -1141,6 +1151,9 @@ func (m *meshLifecycle) upgradeToDirect(peer NodeID, addr *net.UDPAddr) {
 	run := m.ensurePunchRunLocked(peer)
 	run.result, run.probeKind = "direct", punchAddrKind(addr)
 	m.punchMu.Unlock()
+	m.mu.Unlock()
+	// 换链：清中继期残留质量样本，让新直连边权与邻居宣告立即按新链路基线计算。
+	m.resetPeerQuality(peer)
 	if m.cfg.Verbose {
 		log.Printf("[mesh] 打洞成功：%x 升级为直连 %s", peer[:4], addr)
 	}

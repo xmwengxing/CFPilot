@@ -82,12 +82,17 @@ func KeyConfirmation(dataKey [32]byte) [32]byte {
 	return out
 }
 
-// DeriveDirectionalKey 计算方向密钥（契约 §3.2，session.rs:181-190）：
+// DeriveDirectionalKey 计算方向密钥（aead.rs derive_directional_key）：
 //
-//	i2r = BLAKE3_keyed(data_key, "mobihop/i2r")  // 发起方 → 响应方
-//	r2i = BLAKE3_keyed(data_key, "mobihop/r2i")  // 响应方 → 发起方
+//	i2r = BLAKE3(data_key ‖ "mobihop/i2r")  // 发起方 → 响应方
+//	r2i = BLAKE3(data_key ‖ "mobihop/r2i")  // 响应方 → 发起方
+//
+// ⚠️ 是普通哈希的拼接，不是 keyed 哈希 —— keyed 形态（旧 CFPilot 实现）
+// 与上游算出不同密钥：握手确认标签只覆盖 data_key 本身、仍能对上，
+// 但数据帧互相解不开（真机跨实现互通时暴露）。
 func DeriveDirectionalKey(dataKey [32]byte, label string) [32]byte {
-	h, _ := blake3.NewKeyed(dataKey[:]) // key 32B 恒合法，err 不可能
+	h := blake3.New()
+	_, _ = h.Write(dataKey[:])
 	_, _ = h.Write([]byte(label))
 	var out [32]byte
 	copy(out[:], h.Sum(nil))

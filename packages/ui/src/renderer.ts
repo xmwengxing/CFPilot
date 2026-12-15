@@ -5885,7 +5885,7 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
         network: defaults.networkName,
         psk: defaults.psk,
         // 运行中的 meshd 会用 status.Listen 覆盖这里；保留字段只为兼容旧入口。
-        addr: String(active.listen || '').trim() || '0.0.0.0:51820',
+        addr: String(active.listen || '').trim() || '0.0.0.0:52018',
         node_id: nodeId,
         tunnel_pub: tunnelPub,
         virtual_ip: defaults.virtualIp,

@@ -1,7 +1,9 @@
 package mesh
 
 import (
+	"bytes"
 	"crypto/cipher"
+	"crypto/mlkem"
 	"crypto/rand"
 	"fmt"
 	"time"
@@ -91,6 +93,59 @@ func InitiatorKeyMaterial(noiseSend *noise.CipherState) (wire []byte, sess *Sess
 	}
 	sess, err = NewSessionFromDataKey(dataKey, epoch, RoleInitiator)
 	return wire, sess, err
+}
+
+// InitiatorHybridKeyMaterial 生成混合握手的 KeyMaterial（ADR-0024 §2.1）：
+// 向 ek 封装得 (ct, ss)，随机 rand 与 data_key 的确认标签拼成 material，
+// 用 Noise 传输态加密为 wire；data_key 由 deriveHybridDataKey 派生。
+// 返回的 ct 须放进 hsMessage.PQCT，sess 即本端会话。
+func InitiatorHybridKeyMaterial(noiseSend *noise.CipherState, ek []byte, networkID []byte, initiator, responder NodeID) (wire, ct []byte, sess *Session, err error) {
+	ct, sharedSecret, err := pqEncapsulate(ek)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	var rand32 [32]byte
+	if _, err := rand.Read(rand32[:]); err != nil {
+		return nil, nil, nil, fmt.Errorf("mesh session: 生成混合 rand 失败: %w", err)
+	}
+	dataKey := deriveHybridDataKey(rand32, sharedSecret, ct, networkID, initiator, responder)
+	epoch := DeriveEpochID(dataKey)
+	confirm := KeyConfirmation(dataKey)
+	material := make([]byte, 0, 64)
+	material = append(material, rand32[:]...)
+	material = append(material, confirm[:]...)
+	wire, err = noiseSend.Encrypt(nil, nil, material)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("mesh session: 加密混合 KeyMaterial 失败: %w", err)
+	}
+	sess, err = NewSessionFromDataKey(dataKey, epoch, RoleInitiator)
+	return wire, ct, sess, err
+}
+
+// ResponderFromHybridKeyMaterial 从混合 KeyMaterial 恢复会话（ADR-0024）：
+// 解密 wire 得 rand‖confirm，解封装 ct 得 ss，派生 data_key 并校验 confirm，
+// 任一不符都拒绝安装会话（fail-closed）。
+func ResponderFromHybridKeyMaterial(noiseRecv *noise.CipherState, wire, ct []byte, dk *mlkem.DecapsulationKey768, networkID []byte, initiator, responder NodeID) (*Session, error) {
+	material, err := noiseRecv.Decrypt(nil, nil, wire)
+	if err != nil {
+		return nil, fmt.Errorf("mesh session: 解密混合 KeyMaterial 失败: %w", err)
+	}
+	if len(material) != 64 {
+		return nil, fmt.Errorf("mesh session: 混合 KeyMaterial 长度 %d != 64", len(material))
+	}
+	var rand32 [32]byte
+	copy(rand32[:], material[:32])
+	sharedSecret, err := pqDecapsulate(dk, ct)
+	if err != nil {
+		return nil, err
+	}
+	dataKey := deriveHybridDataKey(rand32, sharedSecret, ct, networkID, initiator, responder)
+	confirm := KeyConfirmation(dataKey)
+	if !bytes.Equal(confirm[:], material[32:64]) {
+		return nil, fmt.Errorf("mesh session: 混合密钥确认不匹配")
+	}
+	epoch := DeriveEpochID(dataKey)
+	return NewSessionFromDataKey(dataKey, epoch, RoleResponder)
 }
 
 // ResponderFromKeyMaterial 从 KeyMaterial wire 恢复会话（session.rs:256-267）。

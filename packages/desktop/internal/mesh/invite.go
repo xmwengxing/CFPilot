@@ -62,7 +62,7 @@ type InvitePayload struct {
 
 // ReachableListenAddr 把「监听地址」换成对端**可直连**的地址。
 //
-// 邀请链接里的 addr 如果照抄面板默认的 `0.0.0.0:51820`，对端根本连不上
+// 邀请链接里的 addr 如果照抄面板默认的 `0.0.0.0:52018`，对端根本连不上
 // 0.0.0.0（UDP 发往通配地址会被丢弃），表现为「握手一直不成功」。
 // 这里在生链接时换成本机真实网卡地址：优先全球 IPv6（免 NAT），再选物理
 // 网卡的私网 IPv4；EasyTier / TUN / 虚拟网卡必须排除，否则会把虚拟 IP
@@ -72,7 +72,7 @@ type InvitePayload struct {
 func ReachableListenAddr(listen string) string {
 	trimmed := strings.TrimSpace(listen)
 	if trimmed == "" {
-		trimmed = "0.0.0.0:51820"
+		trimmed = "0.0.0.0:52018"
 	}
 	host, port, err := net.SplitHostPort(trimmed)
 	if err != nil {
@@ -82,7 +82,7 @@ func ReachableListenAddr(listen string) string {
 		return trimmed // 已是具体地址，尊重用户填写
 	}
 	if port == "" {
-		port = "51820"
+		port = "52018"
 	}
 	return inviteListenAddr(trimmed, port, reachableInterfaceAddrs())
 }

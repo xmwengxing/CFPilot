@@ -58,6 +58,22 @@ func TestDeriveEpochIDFromDataKey(t *testing.T) {
 	}
 }
 
+// 方向密钥必须是普通 BLAKE3(data_key ‖ label)（aead.rs），不是 keyed 哈希 ——
+// keyed 形态与上游算出不同密钥，跨实现数据帧必解不开（真机互通暴露）。
+func TestDeriveDirectionalKeyMatchesUpstreamConcatHash(t *testing.T) {
+	dataKey := [32]byte{1, 2, 3}
+	for _, label := range []string{DirKeyI2R, DirKeyR2I} {
+		h := blake3.New()
+		_, _ = h.Write(dataKey[:])
+		_, _ = h.Write([]byte(label))
+		var want [32]byte
+		copy(want[:], h.Sum(nil))
+		if got := DeriveDirectionalKey(dataKey, label); got != want {
+			t.Fatalf("方向密钥与上游拼接哈希不一致 label=%s", label)
+		}
+	}
+}
+
 func TestDeriveDirectionalKeys(t *testing.T) {
 	var dataKey [32]byte
 	copy(dataKey[:], []byte("0123456789abcdef0123456789abcdef"))

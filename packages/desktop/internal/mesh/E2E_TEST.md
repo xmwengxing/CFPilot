@@ -8,15 +8,15 @@
 ```
 A（Windows / Linux 任选）         B（另一台机器）
   TUN cfpilot0  10.97.0.1           TUN cfpilot0  10.97.0.2
-  UDP 51820                         UDP 51820
+  UDP 52018                         UDP 52018
         └──────── 直连 UDP ──────────┘
 ```
 
 - 两台机器的虚拟 IP 必须**同一 /24、末位不同**（TUN 固定按 /24 配置且不加对端主机路由）。
 - 两端通过某个共同可达地址互连（同一局域网 / 覆盖网 / 公网 UDP 均可）。
-- 两台都需放行 UDP 51820：
-  - Windows：`New-NetFirewallRule -DisplayName "CFPilot Mesh UDP" -Direction Inbound -Protocol UDP -LocalPort 51820 -Action Allow`
-  - Linux：`sudo ufw allow 51820/udp`（或直接关掉测试环境防火墙）
+- 两台都需放行 UDP 52018：
+  - Windows：`New-NetFirewallRule -DisplayName "CFPilot Mesh UDP" -Direction Inbound -Protocol UDP -LocalPort 52018 -Action Allow`
+  - Linux：`sudo ufw allow 52018/udp`（或直接关掉测试环境防火墙）
 
 ## 1. 生成两端配置
 
@@ -107,7 +107,7 @@ sudo ip link add v1 type veth peer name v2
 sudo ip link set v1 netns n1; sudo ip link set v2 netns n2
 sudo ip netns exec n1 ip addr add 192.168.50.1/24 dev v1; sudo ip netns exec n1 ip link set v1 up
 sudo ip netns exec n2 ip addr add 192.168.50.2/24 dev v2; sudo ip netns exec n2 ip link set v2 up
-# 每个 netns 内启动 meshd 并 POST 对应配置（对端地址填 192.168.50.x:51820）
+# 每个 netns 内启动 meshd 并 POST 对应配置（对端地址填 192.168.50.x:52018）
 sudo ip netns exec n1 /tmp/cfpilot-meshd
 ```
 
@@ -279,7 +279,7 @@ IPv6 240e:...（公网可入）      IPv6 240e:...（公网可入）
 
 1. 中继健康：`curl -s https://<中继域名>/` 返回 `{"ok":true,...}`；房间名用 8–64 位小写 hex，
    两端 `networkName`/`psk` 一致（房间哈希由 PSK 派生，PSK 不同就是两个房间）。
-2. 两端都放行 UDP 51820 入站。Windows 默认拦截，且 `cfpilot0` 这类新适配器会落在
+2. 两端都放行 UDP 52018 入站。Windows 默认拦截，且 `cfpilot0` 这类新适配器会落在
    Public 配置文件上，必须显式加规则（见「拓扑」一节），不能只看 ICMP 是否通。
 3. 两端都要有**公网可入的 IPv6**（RA 前缀 + `SuffixOrigin=Random`）。若用的是临时地址，
    STUN 反射地址与监听地址会不一致，候选池直接失配。
@@ -296,7 +296,7 @@ go run ./cmd/mesh-e2e-gen -dir ../../e2e \
   -relay-domain <中继域名> -relay-room <房间> -relay-only
 ```
 
-`-relay-only` 把 `peers[].addr` 写成 RFC 5737 文档段 `192.0.2.1:51820`（不可达），
+`-relay-only` 把 `peers[].addr` 写成 RFC 5737 文档段 `192.0.2.1:52018`（不可达），
 强制「先进中继房间握手、再由 Punch 升级」这条路径；否则两端公网 IPv6 本来就可达，
 直连会先建立，打洞根本不会触发。
 
@@ -313,7 +313,7 @@ go run ./cmd/mesh-e2e-gen -dir ../../e2e \
 | 层 | 检查 | 通过标准 |
 |---|---|---|
 | 控制面 | `GET /api/mesh/status`（两端） | `peers[].online=true`、`handshakeOk≥1`、`via=udp6`、`punchState=direct`、`punchKind=ipv6`、`rttMs` 有真实数值 |
-| 日志 | meshd 日志 | 「经中继向 <peer> 发起打洞（第 1 轮，候选 N 个，对称NAT=<bool>）」→「打洞成功：<peer> 升级为直连 [v6]:51820」 |
+| 日志 | meshd 日志 | 「经中继向 <peer> 发起打洞（第 1 轮，候选 N 个，对称NAT=<bool>）」→「打洞成功：<peer> 升级为直连 [v6]:52018」 |
 | 数据面 | 双向 `ping -n 20 <对端虚拟 IP>`（Linux 用 `-c 20`） | 0% 丢包；升级后 `txDirect` 增长而 `txRelayed` 不增长（`rxRelayed` 保留握手期的少量帧属正常） |
 
 #### 2026-12-04 实测
@@ -335,7 +335,7 @@ go run ./cmd/mesh-e2e-gen -dir ../../e2e \
    之后不再经过中继。
 2. 两端 `候选 N 个` 之差（6 vs 5）来自 B 侧 `nat=NAT4` 且 v4 反射地址为空（少一路 STUN 候选）；
    对称 NAT 一侧在喷洒阶段走 `directProbeTargets`（不打 host 一类），仍能升级。
-升级后的直连地址是 IPv6（日志 `升级为直连 [240e:...]:51820`），与候选表里有 IPv6 路一致。
+升级后的直连地址是 IPv6（日志 `升级为直连 [240e:...]:52018`），与候选表里有 IPv6 路一致。
 3. 同一 `PunchRequest` 会同时从「房间链路」与「UDP 观察通道」到达，真机只触发一次升级，
    没有重复的「打洞成功」日志。
 

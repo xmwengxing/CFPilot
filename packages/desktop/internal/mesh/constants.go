@@ -22,11 +22,11 @@ const (
 	WireVersionV2      byte = 0x02 // VERSION，lib.rs:31
 	WireVersionDefault byte = WireVersionV2
 
-	HeaderLen  = 32   // lib.rs:33
-	MaxPayload = 1400 // lib.rs:35，单帧载荷上限 = 隧道 MTU
-	MaxFrame   = 1432 // HeaderLen + MaxPayload，ws.rs:55
-	DefaultTTL byte = 16 // lib.rs:37
-	MaxTTL     byte = 64 // lib.rs:39
+	HeaderLen       = 32   // lib.rs:33
+	MaxPayload      = 1400 // lib.rs:35，单帧载荷上限 = 隧道 MTU
+	MaxFrame        = 1432 // HeaderLen + MaxPayload，ws.rs:55
+	DefaultTTL byte = 16   // lib.rs:37
+	MaxTTL     byte = 64   // lib.rs:39
 )
 
 // 消息类型（契约 §1.2，header.rs:50-65）
@@ -122,13 +122,18 @@ const (
 	// H3-2 质量加权边权（route.rs:22/24/26）。
 	// 专项都已是「毫秒当量」，**不归一化**（归一化在实现中被否决）。
 	// 缺质量样本时退化为 rtt + loss*500 + 15，与 H3 之前逐字节等价。
-	WRttMin    = 1.0 // W_RTT_MIN
-	WRttVar    = 1.5 // W_RTT_VAR：相对 rtt_min 的方差惩罚
-	WJitter    = 2.0 // W_JITTER
-	HysteresisMS     = 10.0  // path.rs:122，新路径需优出至少此值
-	SwitchCooldownMS = 1000  // path.rs:123
-	ProbeTimeoutMS   = 2000  // path.rs:124
+	WRttMin          = 1.0  // W_RTT_MIN
+	WRttVar          = 1.5  // W_RTT_VAR：相对 rtt_min 的方差惩罚
+	WJitter          = 2.0  // W_JITTER
+	HysteresisMS     = 10.0 // path.rs:122，新路径需优出至少此值
+	SwitchCooldownMS = 1000 // path.rs:123
+	ProbeTimeoutMS   = 2000 // path.rs:124
 )
+
+// DefaultListenPort 是组网 UDP 默认监听端口（对齐上游 403956c：统一为
+// 专用 52018。51820 是 WireGuard 的众所周知端口，且常落在 Windows 动态
+// 端口排除段内导致绑定失败后顺延、与对端配置不一致）。
+const DefaultListenPort = 52018
 
 // ---- WSS（契约 §6）----
 

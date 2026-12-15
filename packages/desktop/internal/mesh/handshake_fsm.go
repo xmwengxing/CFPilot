@@ -1,6 +1,7 @@
 package mesh
 
 import (
+	"crypto/mlkem"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -58,6 +59,11 @@ type pending struct {
 	sentAt time.Time
 	// downgraded 表示已经因「从未收到该对端帧」把版本降到 v1（只降一次）。
 	downgraded bool
+	// pqOffered 记录发起方是否在 msg1 认证载荷里提供了 PQ 套件（ADR-0024）。
+	pqOffered bool
+	// pqDecap 是响应方在同意混合握手时生成的一次性 ML-KEM 解封装密钥；
+	// 必须保存到收到 KeyMaterial 为止，不进日志。
+	pqDecap *mlkem.DecapsulationKey768
 }
 
 // peerSession 是已建立的会话（对齐 PeerSession：current + draining，session.rs:551-554）。
@@ -93,6 +99,10 @@ type HandshakeFSM struct {
 	// 密钥确认结果（对外暴露给 Status / metrics；不参与握手流程控制）。
 	keyConfirmed atomic.Uint64
 	keyMismatch  atomic.Uint64
+	// PQ 混合握手计数（ADR-0024 可观测）：成功协商 / 显式回退纯 X25519 / 协商后失败。
+	pqOK       atomic.Uint64
+	pqFallback atomic.Uint64
+	pqFailed   atomic.Uint64
 }
 
 // hsFraming 是对端握手载荷的封装形态。
@@ -173,6 +183,14 @@ func (f *HandshakeFSM) StartOutboundForce(peer NodeID, peerStatic []byte) error 
 }
 
 func (f *HandshakeFSM) startOutbound(peer NodeID, peerStatic []byte, force bool) error {
+	// PQ 提供：msgpack 对端在首条认证载荷里放套件字节（ADR-0024）——
+	// 旧响应方忽略载荷回空载荷，本端届时回退纯 X25519 并计数；
+	// 已知裸帧形态的对端不提供（其载荷口径是整帧裸 Noise，套件字节无处安放）。
+	// framingFor 自行加锁，必须在持 f.mu 之前算。
+	var offer []byte
+	if f.framingFor(peer) != hsFramingRaw {
+		offer = []byte{PQSuiteMLKEM768}
+	}
 	f.mu.Lock()
 	if _, ok := f.sessions[peer]; ok {
 		f.mu.Unlock()
@@ -191,10 +209,10 @@ func (f *HandshakeFSM) startOutbound(peer NodeID, peerStatic []byte, force bool)
 		f.mu.Unlock()
 		return fmt.Errorf("handshake fsm: 构造发起方失败: %w", err)
 	}
-	f.pending[peer] = &pending{state: HSWaitMsg2, hs: hs, started: time.Now(), attempts: 1}
+	f.pending[peer] = &pending{state: HSWaitMsg2, hs: hs, started: time.Now(), attempts: 1, pqOffered: offer != nil}
 	f.mu.Unlock()
 
-	msg1, err := hs.WriteMessage(nil)
+	msg1, err := hs.WriteMessage(offer)
 	if err != nil {
 		return fmt.Errorf("handshake fsm: 生成 msg1 失败: %w", err)
 	}
@@ -292,7 +310,7 @@ func (f *HandshakeFSM) onHandshakeMsg(src NodeID, msg hsMessage) error {
 	switch msg.Kind {
 	case hsKindInit:
 		return f.onInit(src, msg.Body)
-	case hsKindReply:
+	case hsKindReply, hsKindPqReply:
 		p := f.pendingFor(src)
 		if p == nil || p.state != HSWaitMsg2 {
 			return nil // 迟到 / 重放的 msg2：本端没有对应的发起，忽略
@@ -302,13 +320,13 @@ func (f *HandshakeFSM) onHandshakeMsg(src NodeID, msg hsMessage) error {
 			f.dropPending(src)
 			return nil
 		}
-		return f.onMsg2(src, p, msg.Body)
+		return f.onMsg2(src, p, msg.Body, msg.Kind == hsKindPqReply)
 	case hsKindKeyMaterial:
 		p := f.pendingFor(src)
 		if p == nil || p.state != HSWaitKeyMaterial {
 			return nil // 没有对应的响应方握手：旧会话 / 重放，忽略
 		}
-		return f.onKeyMaterial(src, p, msg.Body)
+		return f.onKeyMaterial(src, p, msg.Body, msg.PQCT)
 	case hsKindReply2:
 		f.onReply2(src, msg.Confirm)
 		return nil
@@ -334,9 +352,9 @@ func (f *HandshakeFSM) onRawHandshake(parsed *Frame) error {
 			f.dropPending(parsed.Src)
 			return f.onInit(parsed.Src, parsed.Payload)
 		}
-		return f.onMsg2(parsed.Src, p, parsed.Payload)
+		return f.onMsg2(parsed.Src, p, parsed.Payload, false)
 	case HSWaitKeyMaterial:
-		return f.onKeyMaterial(parsed.Src, p, parsed.Payload)
+		return f.onKeyMaterial(parsed.Src, p, parsed.Payload, nil)
 	default:
 		return fmt.Errorf("handshake fsm: 来自 %x 的握手帧状态异常 %s", parsed.Src[:4], p.state)
 	}
@@ -367,35 +385,83 @@ func (f *HandshakeFSM) onInit(src NodeID, noiseMsg []byte) error {
 	if err != nil {
 		return fmt.Errorf("handshake fsm: 构造响应方失败: %w", err)
 	}
-	if _, err := hs.ReadMessage(noiseMsg); err != nil {
+	payload, err := hs.ReadMessage(noiseMsg)
+	if err != nil {
 		return fmt.Errorf("handshake fsm: 读 msg1 失败: %w", err)
 	}
+	// PQ 协商（ADR-0024）：msgpack 对端且载荷是套件字节 ⇒ 生成一次性密钥对，
+	// 公钥放进第二条认证载荷并用 PqReply 变体发送；裸帧对端与空载荷走纯 X25519。
+	// 套件字节在 Noise 认证载荷内，篡改即认证失败，不会静默降级。
+	var decap *mlkem.DecapsulationKey768
+	var replyPayload []byte
+	replyKind := hsKindReply
+	if f.framingFor(src) != hsFramingRaw {
+		switch {
+		case len(payload) == 0:
+			// 对端未提供 PQ：纯 X25519。
+		case len(payload) == 1 && payload[0] == PQSuiteMLKEM768:
+			decap, err = mlkem.GenerateKey768()
+			if err != nil {
+				return fmt.Errorf("handshake fsm: 生成 ML-KEM 密钥失败: %w", err)
+			}
+			replyPayload = append([]byte{PQSuiteMLKEM768}, decap.EncapsulationKey().Bytes()...)
+			replyKind = hsKindPqReply
+		default:
+			return fmt.Errorf("handshake fsm: 未知 PQ 协商载荷（len=%d）", len(payload))
+		}
+	}
 	f.mu.Lock()
-	f.pending[src] = &pending{state: HSWaitKeyMaterial, hs: hs, started: time.Now()}
+	f.pending[src] = &pending{state: HSWaitKeyMaterial, hs: hs, started: time.Now(), pqDecap: decap}
 	f.mu.Unlock()
-	msg2, err := hs.WriteMessage(nil)
+	msg2, err := hs.WriteMessage(replyPayload)
 	if err != nil {
 		return fmt.Errorf("handshake fsm: 生成 msg2 失败: %w", err)
 	}
-	return f.sendFrame(src, hsMessage{Kind: hsKindReply, Body: msg2})
+	return f.sendFrame(src, hsMessage{Kind: replyKind, Body: msg2})
 }
 
 // onMsg2 发起方收 msg2 → 完成握手 → 生成 KeyMaterial 并发送（session.rs:970-1002）。
-func (f *HandshakeFSM) onMsg2(src NodeID, p *pending, msg2 []byte) error {
+// fromPqReply 时响应方已接受混合握手：载荷必须是套件字节 + 1184B 公钥，
+// 畸形即 fail-closed（不安装会话、不发 KeyMaterial）；普通 Reply 时若本端
+// 提供过 PQ 而对端回空载荷 ⇒ 显式回退纯 X25519（计数 pqFallback）。
+func (f *HandshakeFSM) onMsg2(src NodeID, p *pending, msg2 []byte, fromPqReply bool) error {
 	payload, err := p.hs.Complete(msg2)
 	if err != nil {
 		return fmt.Errorf("handshake fsm: 读 msg2 失败: %w", err)
 	}
-	_ = payload // 响应方 payload 通常为空
-	// 生成 data_key + 本端 session + KeyMaterial wire
-	wire, sess, err := InitiatorKeyMaterial(p.hs.SendState())
-	if err != nil {
-		return fmt.Errorf("handshake fsm: 生成 KeyMaterial 失败: %w", err)
+	var wire, ct []byte
+	var sess *Session
+	if fromPqReply {
+		ek, perr := parsePQPayload(payload)
+		if perr != nil || ek == nil {
+			f.pqFailed.Add(1)
+			if perr != nil {
+				return fmt.Errorf("handshake fsm: PqReply 载荷非法: %w", perr)
+			}
+			return fmt.Errorf("handshake fsm: PqReply 载荷为空")
+		}
+		wire, ct, sess, err = InitiatorHybridKeyMaterial(p.hs.SendState(), ek, f.network[:], f.selfID, src)
+		if err != nil {
+			f.pqFailed.Add(1)
+			return fmt.Errorf("handshake fsm: 生成混合 KeyMaterial 失败: %w", err)
+		}
+	} else {
+		// 生成 data_key + 本端 session + KeyMaterial wire
+		wire, sess, err = InitiatorKeyMaterial(p.hs.SendState())
+		if err != nil {
+			return fmt.Errorf("handshake fsm: 生成 KeyMaterial 失败: %w", err)
+		}
+		if p.pqOffered {
+			f.pqFallback.Add(1) // 提供过 PQ、对端未接受：回退是显式状态，不冒充混合成功
+		}
 	}
 	f.mu.Lock()
 	f.installSessionLocked(src, sess)
 	f.mu.Unlock()
-	if err := f.sendFrame(src, hsMessage{Kind: hsKindKeyMaterial, Body: wire}); err != nil {
+	if fromPqReply {
+		f.pqOK.Add(1)
+	}
+	if err := f.sendFrame(src, hsMessage{Kind: hsKindKeyMaterial, Body: wire, PQCT: ct}); err != nil {
 		return err
 	}
 	// H2-2（ADR-0016）：KeyMaterial 之后紧跟一条密钥确认。旧版（raw 封装）
@@ -408,17 +474,45 @@ func (f *HandshakeFSM) onMsg2(src NodeID, p *pending, msg2 []byte) error {
 }
 
 // onKeyMaterial 响应方收 KeyMaterial → 建立 session（session.rs:1005-1041）。
-func (f *HandshakeFSM) onKeyMaterial(src NodeID, p *pending, wire []byte) error {
-	sess, err := ResponderFromKeyMaterial(p.hs.RecvState(), wire)
-	if err != nil {
-		return fmt.Errorf("handshake fsm: 恢复 KeyMaterial 失败: %w", err)
+// 已生成一次性解封装密钥（协商了 PQ）却缺 pq_ciphertext ⇒ 拒绝（fail-closed）；
+// 未协商却收到 pq_ciphertext ⇒ 拒绝；混合路径校验内嵌确认标签后才安装。
+func (f *HandshakeFSM) onKeyMaterial(src NodeID, p *pending, wire, pqCT []byte) error {
+	var sess *Session
+	var err error
+	if p.pqDecap != nil {
+		if len(pqCT) == 0 {
+			f.pqFailed.Add(1)
+			return fmt.Errorf("handshake fsm: 已协商 PQ 但 KeyMaterial 缺 pq_ciphertext，拒绝纯 X25519 会话")
+		}
+		sess, err = ResponderFromHybridKeyMaterial(p.hs.RecvState(), wire, pqCT, p.pqDecap, f.network[:], src, f.selfID)
+		if err != nil {
+			f.pqFailed.Add(1)
+			return fmt.Errorf("handshake fsm: 恢复混合 KeyMaterial 失败: %w", err)
+		}
+	} else {
+		if len(pqCT) > 0 {
+			f.pqFailed.Add(1)
+			return fmt.Errorf("handshake fsm: 未协商 PQ 却收到 pq_ciphertext，拒绝安装")
+		}
+		sess, err = ResponderFromKeyMaterial(p.hs.RecvState(), wire)
+		if err != nil {
+			return fmt.Errorf("handshake fsm: 恢复 KeyMaterial 失败: %w", err)
+		}
 	}
 	f.mu.Lock()
 	f.installSessionLocked(src, sess)
 	// 记下本端算出的期望标签，等对端的 Reply2 到来时比对（H2-2）。
 	f.confirm[src] = sess.KeyConfirmation()
 	f.mu.Unlock()
+	if p.pqDecap != nil {
+		f.pqOK.Add(1)
+	}
 	return nil
+}
+
+// PqCounters 返回 (混合成功, 显式回退, 协商失败) 累计次数（ADR-0024 可观测）。
+func (f *HandshakeFSM) PqCounters() (ok, fallback, failed uint64) {
+	return f.pqOK.Load(), f.pqFallback.Load(), f.pqFailed.Load()
 }
 
 // onReply2 校验对端的密钥确认标签（session.rs:1449-1462）。

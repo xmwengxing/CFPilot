@@ -27,7 +27,7 @@ func TestGossipSnapshotCarriesKnownPeers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := gA.OnGossip(msgB); err != nil {
+	if _, err := gA.OnGossip(identB.NodeID, msgB); err != nil {
 		t.Fatal(err)
 	}
 

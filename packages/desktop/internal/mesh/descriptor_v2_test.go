@@ -156,7 +156,7 @@ func TestDescriptorV1StillVerifies(t *testing.T) {
 		NodeID:      ident.NodeID,
 		IdentityPub: toPubKey(ident.IdentityPub),
 		TunnelPub:   toPubKey(ident.TunnelPub),
-		VirtualIPv4: "10.0.0.9",
+		VirtualIPv4: optIPv4Of("10.0.0.9"),
 		Neighbors:   []NeighborEntry{},
 		Seq:         3,
 		// SigVersion 省略 = v1 基线
@@ -177,7 +177,7 @@ func TestGossipDecodeKeepsRawForV2(t *testing.T) {
 		NodeID:      ident.NodeID,
 		IdentityPub: toPubKey(ident.IdentityPub),
 		TunnelPub:   toPubKey(ident.TunnelPub),
-		VirtualIPv4: "10.0.0.7",
+		VirtualIPv4: optIPv4Of("10.0.0.7"),
 		Neighbors:   []NeighborEntry{},
 		Seq:         1,
 	}

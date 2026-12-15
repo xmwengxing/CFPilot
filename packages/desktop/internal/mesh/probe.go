@@ -116,6 +116,24 @@ func (t *ProbeTracker) versionFor(id NodeID) byte {
 	return WireVersionDefault
 }
 
+// ResetPeer 清掉该对端的探针质量样本（换链时调用：旧链路的 RTT/丢包样本
+// 不代表新链路，残留会把中继期的高延迟拖进直连边的边权、误导选路 ——
+// 对齐 MobiHop router replace_link 的 measurements/quality/loss 清零）。
+// 累计收发计数与单调 nonce 保留（诊断与防撞号需要）。
+func (t *ProbeTracker) ResetPeer(id NodeID) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	p := t.peers[id]
+	if p == nil {
+		return
+	}
+	p.lastRTTMS = 0
+	p.probeNonces = nil
+	p.probeResults = nil
+	p.lastPongAddr = nil
+	p.lastPongAt = time.Time{}
+}
+
 // SetPeer 设置对端 UDP 地址（降级后仍需知道对端地址才能发探针）。
 func (t *ProbeTracker) SetPeer(id NodeID, addr *net.UDPAddr) {
 	t.mu.Lock()

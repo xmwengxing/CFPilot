@@ -32,7 +32,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -73,7 +72,7 @@ func (s *Server) handleQualityCheck(w http.ResponseWriter, r *http.Request) {
 
 	sessionID := strings.TrimSpace(req.SessionID)
 	ip := strings.TrimSpace(req.IP)
-	if sessionID == "" || len(sessionID) > 256 || net.ParseIP(ip) == nil || req.Port < 1 || req.Port > 65535 {
+	if sessionID == "" || len(sessionID) > 256 || !validQualityTarget(ip) || req.Port < 1 || req.Port > 65535 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "需要合法的 sessionId、IP 与端口"})
 		return
 	}

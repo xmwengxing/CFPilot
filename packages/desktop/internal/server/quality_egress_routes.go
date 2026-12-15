@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -39,7 +38,7 @@ func (s *Server) handleQualityEgress(w http.ResponseWriter, r *http.Request) {
 	}
 	id := strings.TrimSpace(req.SessionID)
 	ip := strings.TrimSpace(req.IP)
-	if id == "" || net.ParseIP(ip) == nil || req.Port < 1 || req.Port > 65535 {
+	if id == "" || !validQualityTarget(ip) || req.Port < 1 || req.Port > 65535 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "需要合法的 sessionId、IP 与端口"})
 		return
 	}

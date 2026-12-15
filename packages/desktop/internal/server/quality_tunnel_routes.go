@@ -72,7 +72,7 @@ func (s *Server) handleQualityCompat(w http.ResponseWriter, r *http.Request) {
 	ip := strings.TrimSpace(req.IP)
 	host := strings.TrimSpace(req.Host)
 	host = strings.TrimSuffix(strings.TrimPrefix(strings.TrimPrefix(host, "https://"), "http://"), "/")
-	if id == "" || net.ParseIP(ip) == nil || req.Port < 1 || req.Port > 65535 || host == "" {
+	if id == "" || !validQualityTarget(ip) || req.Port < 1 || req.Port > 65535 || host == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "需要合法的 sessionId、IP、端口与数据面域名"})
 		return
 	}

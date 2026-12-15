@@ -1,7 +1,6 @@
 package server
 
 import (
-	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -17,7 +16,7 @@ func (s *Server) handleIPQualityReport(w http.ResponseWriter, r *http.Request) {
 	id := strings.TrimSpace(r.URL.Query().Get("sessionId"))
 	ip := strings.TrimSpace(r.URL.Query().Get("ip"))
 	port, err := strconv.Atoi(r.URL.Query().Get("port"))
-	if id == "" || len(id) > 256 || net.ParseIP(ip) == nil || err != nil || port < 1 || port > 65535 {
+	if id == "" || len(id) > 256 || !validQualityTarget(ip) || err != nil || port < 1 || port > 65535 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"ok": false, "error": "需要合法的 sessionId、IP 与端口"})
 		return
 	}

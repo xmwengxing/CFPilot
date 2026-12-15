@@ -124,6 +124,17 @@ jobs:
       - name: 交叉编译三平台产物
         run: node scripts/build-desktop.mjs
 
+      - name: 构建 OpenWrt 安装包（4 架构 × ipk / apk）
+        # 与桌面二进制共用同一个 tag 与同一个 Release：8 个包只是 8 个 asset，
+        # 不增版本号通道。纯静态 Go 编译（CGO_ENABLED=0），无需 OpenWrt SDK；
+        # ipk 给 24.10 及更早（opkg），apk 给 25.12+（apk）。
+        # 必须在 build-desktop 之后：go:embed 的内核 / 界面资产由它生成。
+        run: |
+          set -euo pipefail
+          node scripts/build-openwrt.mjs
+          node scripts/verify-openwrt.mjs
+          ls -lh packages/desktop/dist/openwrt/
+
       - name: 校验 windows 产物已内嵌图标（硬校验，防静默回归）
         # 只做一件事：**证明要发布的 exe 里真的有图标资源**。
         #
@@ -294,6 +305,15 @@ jobs:
           for f in cfpilot-*; do
             [ "$f" = "cfpilot-desktop-SHA256SUMS" ] && continue
             sha256sum "$f" >> cfpilot-desktop-SHA256SUMS
+          done
+          # OpenWrt 包在子目录：8 个（4 架构 × ipk/apk）也纳入摘要清单，
+          # 否则桌面更新器校验 OpenWrt 包时会因「清单里没有」而拒绝。
+          # ⚠️ 清单必须写**文件名**（不带 openwrt/ 前缀）：更新器按 Release 资产名
+          # （URL 最后一段）查表，带子目录前缀会永远匹配不上。
+          for f in openwrt/cfpilot-*; do
+            [ -f "$f" ] || continue
+            HASH=$(sha256sum "$f" | cut -d' ' -f1)
+            echo "$HASH  $(basename "$f")" >> cfpilot-desktop-SHA256SUMS
           done
           sort -k2 cfpilot-desktop-SHA256SUMS -o cfpilot-desktop-SHA256SUMS
           cat cfpilot-desktop-SHA256SUMS
@@ -592,6 +612,7 @@ jobs:
           name: CFPilot v${{ steps.ver.outputs.version }}
           files: |
             packages/desktop/dist/*
+            packages/desktop/dist/openwrt/*
             packages/desktop/kernel-assets/*
             CFPilot-control.zip
             CFPilot-dataplane.zip
@@ -1075,4 +1096,3 @@ jobs:
         with:
           tag_name: v${{ env.version }}
           files: packages/android-mesh/app/build/outputs/apk/release/*.apk
-

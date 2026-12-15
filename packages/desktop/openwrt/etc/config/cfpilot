@@ -1,0 +1,7 @@
+config 'cfpilot' 'main'
+	# 面板监听端口（默认 3080）
+	option 'port' '3080'
+	# 是否允许局域网访问（0 = 只监听 127.0.0.1，1 = 监听 0.0.0.0）
+	option 'allow_lan' '0'
+	# 透传给 cfpilot 的额外启动参数（一般留空）
+	option 'extra' ''

@@ -1,0 +1,50 @@
+#!/bin/sh /etc/rc.common
+
+# CFPilot OpenWrt 服务脚本（procd）。
+#
+# 运行形态：纯 HTTP 服务，不开托盘、不开浏览器（路由器没有桌面会话）：
+#   cfpilot --no-tray --no-browser
+# 面板默认只监听 127.0.0.1；如需从 LAN 访问，在 /etc/config/cfpilot 里把
+# allow_lan 设为 1（通过 CFPILOT_ALLOW_LAN 环境变量，会监听 0.0.0.0，仅限可信 LAN 使用）。
+#
+# 配置与状态落在 /etc/cfpilot（固件升级不丢，除非「恢复出厂」）：
+#   CFPILOT_DATA_DIR=/etc/cfpilot
+
+START=95
+STOP=10
+USE_PROCD=1
+
+# UCI 配置：/etc/config/cfpilot（config 'cfpilot' 'main'）
+#   option port  <端口>       默认 3080
+#   option allow_lan 0|1      默认 0（只监听本机）
+#   option extra <额外参数>   透传给 cfpilot（如 --console）
+get_opt() {
+    local key="$1" default="$2" val
+    val="$(uci -q get cfpilot.main.$key 2>/dev/null)"
+    [ -n "$val" ] && echo "$val" || echo "$default"
+}
+
+start_service() {
+    local port allow_lan extra
+    port="$(get_opt port 3080)"
+    allow_lan="$(get_opt allow_lan 0)"
+    extra="$(get_opt extra '')"
+
+    mkdir -p /etc/cfpilot
+
+    procd_open_instance
+    procd_set_param command /usr/bin/cfpilot --no-tray --no-browser
+    procd_append_param command --port "$port"
+    [ -n "$extra" ] && procd_append_param command $extra
+
+    procd_set_param env CFPILOT_DATA_DIR /etc/cfpilot
+    [ "$allow_lan" = "1" ] && procd_set_param env CFPILOT_ALLOW_LAN 1
+    procd_set_param stdout 1
+    procd_set_param stderr 1
+    procd_set_param respawn ${respawn_threshold:-3600} ${respawn_timeout:-5} ${respawn_retry:-5}
+    procd_close_instance
+}
+
+service_triggers() {
+    procd_add_reload_trigger "cfpilot"
+}

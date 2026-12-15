@@ -35,7 +35,7 @@
 // 在 25.12 上可装，反之（25.12 的包）不一定能装到 24.10。
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
@@ -70,6 +70,13 @@ for (const f of embedded) {
 }
 
 mkdirSync(outDir, { recursive: true })
+// 清理旧版本残留包：避免多次构建后不同版本混在一起（校验脚本只认当前版本，
+// 但上传 Release 时会用 dist/openwrt/* 通配，旧包会被误传）。
+for (const f of readdirSync(outDir)) {
+  if (/^cfpilot-\d+\.\d+\.\d+.*\.(ipk|apk)$/.test(f)) {
+    rmSync(join(outDir, f), { force: true })
+  }
+}
 
 // ---- 通用：tar (ustar) 打包 ----
 //

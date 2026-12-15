@@ -8,6 +8,9 @@ import { gunzipSync } from 'node:zlib'
 const here = dirname(fileURLToPath(import.meta.url))
 const repoRoot = resolve(here, '..')
 const outDir = join(repoRoot, 'packages', 'desktop', 'dist', 'openwrt')
+// 版本从单一版本源读取，**绝不硬编码**：硬编码会让发新版时校验全挂
+// （2026-12-15 v0.87.0 发版就踩过：脚本写死 0.86.0，CI 8 项 FAIL）。
+const version = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')).version
 
 function parseAr(buf) {
   if (buf.subarray(0, 8).toString('ascii') !== '!<arch>\n') throw new Error('不是 ar 归档')
@@ -45,7 +48,8 @@ const check = (name, ok, detail) => {
   if (!ok) bad++
 }
 
-const files = readdirSync(outDir).filter((f) => f.endsWith('.ipk')).sort()
+// 只校验**当前版本**的包：旧版本残留（本地多次构建）不该让校验失败。
+const files = readdirSync(outDir).filter((f) => f.endsWith('.ipk') && f.startsWith(`cfpilot-${version}-`)).sort()
 check('四个架构 ipk 齐全', files.length === 4, files.join(', '))
 for (const f of files) {
   const buf = readFileSync(join(outDir, f))
@@ -55,7 +59,7 @@ for (const f of files) {
   check(`${f}: debian-binary`, deb?.content.toString('ascii').trim() === '2.0')
   const control = parseTar(gunzipSync(members.find((m) => m.name === 'control.tar.gz').content))
   const ctrlText = control.find((x) => x.name.endsWith('control'))?.content.toString('utf8') ?? ''
-  check(`${f}: control 含包名/版本/架构`, /Package: cfpilot/.test(ctrlText) && /Version: 0\.86\.0/.test(ctrlText) && /Architecture:/.test(ctrlText), ctrlText.split('\n').slice(0, 3).join(' '))
+  check(`${f}: control 含包名/版本/架构`, /Package: cfpilot/.test(ctrlText) && ctrlText.includes(`Version: ${version}`) && /Architecture:/.test(ctrlText), ctrlText.split('\n').slice(0, 3).join(' '))
   const data = parseTar(gunzipSync(members.find((m) => m.name === 'data.tar.gz').content))
   const names = data.map((x) => x.name)
   check(`${f}: data 含二进制/init/UCI`, names.some((n) => n.endsWith('/usr/bin/cfpilot')) && names.some((n) => n.endsWith('/etc/init.d/cfpilot')) && names.some((n) => n.endsWith('/etc/config/cfpilot')), names.join(', '))
@@ -66,7 +70,7 @@ for (const f of files) {
 }
 
 // ---- apk 包校验（25.12+）----
-const apkFiles = readdirSync(outDir).filter((f) => f.endsWith('.apk')).sort()
+const apkFiles = readdirSync(outDir).filter((f) => f.endsWith('.apk') && f.startsWith(`cfpilot-${version}-`)).sort()
 check('四个架构 apk 齐全', apkFiles.length === 4, apkFiles.join(', '))
 for (const f of apkFiles) {
   const buf = readFileSync(join(outDir, f))
@@ -83,7 +87,7 @@ for (const f of apkFiles) {
     continue
   }
   const pkginfo = control.find((x) => x.name.includes('.PKGINFO'))?.content.toString('utf8') ?? ''
-  check(`${f}: PKGINFO 含包名/版本/架构`, /pkgname = cfpilot/.test(pkginfo) && /pkgver = 0\.86\.0/.test(pkginfo) && /arch = /.test(pkginfo), pkginfo.split('\n').slice(1, 4).join(' '))
+  check(`${f}: PKGINFO 含包名/版本/架构`, /pkgname = cfpilot/.test(pkginfo) && pkginfo.includes(`pkgver = ${version}-r1`) && /arch = /.test(pkginfo), pkginfo.split('\n').slice(1, 4).join(' '))
   // 第二段：跳过第一个 gzip 流后解第二段
   // gunzipSync 只解第一个流；用 inflate 找第二个流起点较复杂，这里用 apk 的流特性：
   // 第一个 gzip 流结束后紧跟第二个 1f 8b。用 zlib.gunzipSync 逐段解需要知道边界，

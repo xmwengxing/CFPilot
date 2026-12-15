@@ -25,7 +25,7 @@ import { dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { desensitizeControlPlane, desensitizeDataPlane } from './obfuscate.mjs'
 import { TXT_LIST_SENTINEL as SENTINEL } from './sentinel.mjs'
-import { sourceHash } from './build-version.mjs'
+import { kernelFingerprint } from './build-version.mjs'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const pkgRoot = resolve(here, '..')
@@ -147,7 +147,9 @@ async function buildVersion() {
   // 实现见 build-version.mjs（校验脚本复用它，避免两处算法漂移）。
   let hash = 'nohash'
   try {
-    hash = sourceHash(resolve(pkgRoot, 'src'))
+    // 指纹覆盖源码 + 构建脚本（obfuscate.mjs 这类脚本改了也必须让 build 变化，
+    // 否则工具端检测不到线上内核陈旧 —— 见 build-version.mjs 的 2026-12-15 事故注释）
+    hash = kernelFingerprint(resolve(pkgRoot, '../..'), resolve(pkgRoot, 'src'))
   } catch {
     hash = 'nohash'
   }

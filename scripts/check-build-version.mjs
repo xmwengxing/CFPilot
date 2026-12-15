@@ -21,10 +21,11 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { listSourceFiles, sourceHash } from '../packages/worker-core/scripts/build-version.mjs'
+import { listSourceFiles, sourceHash, kernelFingerprint, BUILD_SCRIPT_FILES } from '../packages/worker-core/scripts/build-version.mjs'
 import { CURRENT_FORMAT, extractBuild } from './kernel-build-id.mjs'
 
 const SRC = resolve('packages/worker-core/src')
+const REPO_ROOT = resolve('.')
 
 /** 复算源码哈希；算法与 build.mjs 共用 build-version.mjs，避免两处漂移。 */
 function computeHash(includeGenerated) {
@@ -80,6 +81,21 @@ try {
 } finally {
   rmSync(probe, { recursive: true, force: true })
 }
+
+// 5b) 构建脚本必须进指纹：改了 obfuscate.mjs 这类脚本，build 必须跟着变。
+//
+// 2026-12-15 事故：脱敏脚本改了（修 mode 行丢失），产物变了，但 build 没变，
+// 工具端比 build 认为线上已是最新，已部署实例永远不被提示更新。
+const fpWithScripts = kernelFingerprint(REPO_ROOT, SRC)
+check(
+  '构建脚本纳入指纹',
+  BUILD_SCRIPT_FILES.length > 0 && BUILD_SCRIPT_FILES.every((rel) => existsSync(join(REPO_ROOT, ...rel.split('/')))),
+  `纳入 ${BUILD_SCRIPT_FILES.length} 个构建脚本`
+)
+// 指纹必须与「只哈希源码」不同 —— 证明构建脚本确实参与了哈希
+check('构建脚本改变指纹', fpWithScripts !== sourceHash(SRC), `含脚本=${fpWithScripts} 仅源码=${sourceHash(SRC)}`)
+// 指纹与换行无关（构建脚本同样按 LF 归一）：重复计算一致
+check('指纹重复计算一致', fpWithScripts === kernelFingerprint(REPO_ROOT, SRC))
 
 // 6) 关键源文件必须在哈希范围内
 const mustInclude = ['api.ts', 'config.ts', 'ui/panel.html', 'routes/control.ts']

@@ -210,7 +210,15 @@ async function desensitize(src, options) {
     const parts = [JSON.stringify(node.head.text)]
     let anySensitive = isSensitive(node.head.text)
     for (const span of node.templateSpans) {
-      parts.push(code.slice(span.expression.getStart(sf), span.expression.getEnd()))
+      // ⚠️ 插值必须加括号：`+` 的优先级高于 `===` / `?:` / `,`。
+      // 曾踩坑：`      mode: ${a === 'x' ? 'x' : 'y'}` 被拆成
+      //   "      mode: " + a === 'x' ? 'x' : 'y' + ""
+      // 实际语义变成 ("      mode: "+a === 'x') ? ... : ('y'+"")，
+      // 条件恒假 → 只输出 "y"，**「mode: 」前缀整个丢失**，
+      // 生成的 Clash YAML 就少了 xhttp-opts.mode 那一行。
+      // 用括号包住表达式可保持模板字面量的原始优先级，零行为变化。
+      const expr = code.slice(span.expression.getStart(sf), span.expression.getEnd())
+      parts.push(`(${expr})`)
       if (isSensitive(span.literal.text)) anySensitive = true
       parts.push(JSON.stringify(span.literal.text))
     }

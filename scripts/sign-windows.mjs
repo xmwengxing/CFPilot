@@ -28,17 +28,12 @@
  *
  * ## 顺序纪律（很重要）
  *
- * 签名改的是 exe 字节，因此必须满足两条：
- *
- *  1. 签名发生在**生成摘要清单之前** —— 否则 `cfpilot-desktop-SHA256SUMS`
- *     记的是签名前的哈希，应用内更新会一律校验失败；
- *  2. 便携包 zip 必须在签名**之后**重打 —— 否则 zip 里装的是未签名的 exe，
- *     用户解压出来的还是「未知发布者」。
- *
- * 这两条都在本脚本里完成，调用方只要保证它排在摘要清单之前即可。
+ * 签名改的是 exe 字节，因此签名必须发生在**生成摘要清单之前** —— 否则
+ * `cfpilot-desktop-SHA256SUMS` 记的是签名前的哈希，应用内更新会一律校验失败。
+ * 调用方只要保证本脚本排在摘要清单之前即可。
  */
 import { execFileSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -163,33 +158,6 @@ function signWithOsslsigncode(tool, pfx, password, file) {
   throw new Error(`签名失败：${file}`)
 }
 
-/** 签名后重打便携包：zip 里的 exe 必须是已签名的版本。 */
-function rebuildLoaderZip(exePath) {
-  const dir = join(dist, '.sign-zip-stage')
-  rmSync(dir, { recursive: true, force: true })
-  mkdirSync(dir, { recursive: true })
-  const exeName = exePath.split(/[\\/]/).pop()
-  copyFileSync(exePath, join(dir, exeName))
-  const dll = join(dist, 'cfpilot-webview2loader-windows-amd64.dll')
-  if (!existsSync(dll)) {
-    rmSync(dir, { recursive: true, force: true })
-    return
-  }
-  copyFileSync(dll, join(dir, 'WebView2Loader.dll'))
-  const zip = join(dist, exeName.replace(/\.exe$/, '') + '+loader.zip')
-  rmSync(zip, { force: true })
-  if (process.platform === 'win32') {
-    execFileSync('powershell', [
-      '-NoProfile', '-Command',
-      `Compress-Archive -Path '${join(dir, '*')}' -DestinationPath '${zip}' -Force`,
-    ], { stdio: 'pipe' })
-  } else {
-    execFileSync('zip', ['-j', '-q', zip, join(dir, exeName), join(dir, 'WebView2Loader.dll')], { stdio: 'pipe' })
-  }
-  rmSync(dir, { recursive: true, force: true })
-  log(`  便携包已按签名后的 exe 重打：${zip.split(/[\\/]/).pop()} (${(statSync(zip).size / 1024).toFixed(0)} KB)`)
-}
-
 function main() {
   if (!existsSync(dist)) {
     log('没有 dist 目录，跳过')
@@ -234,9 +202,6 @@ function main() {
           ? signWithSigntool(signer.cmd, cert.pfx, cert.password, file)
           : signWithOsslsigncode(signer.cmd, cert.pfx, cert.password, file)
       log(`✅ ${name}（时间戳 ${ts}）`)
-      if (/-windows-amd64\.exe$/.test(name) && !name.includes('+mesh')) {
-        rebuildLoaderZip(file)
-      }
     }
   } finally {
     cert.cleanup()

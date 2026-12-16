@@ -604,7 +604,7 @@ for (const t of picked) {
   }
 }
 
-// ---- Windows：官方 WebView2Loader.dll + 便携包 ----
+// ---- Windows：官方 WebView2Loader.dll ----
 //
 // ## 为什么要单独发这个 DLL
 //
@@ -613,13 +613,14 @@ for (const t of picked) {
 // （会产生 MEM_PRIVATE 的 PAGE_EXECUTE_READ 页），会被安全软件标记。
 //
 // 该库的实现是「先 LoadLibrary("WebView2Loader")，失败才内存加载」，
-// 所以只要把官方 DLL 放到 exe 同目录，就不会走内存加载。
+// 所以只要让它在磁盘上能被 LoadLibrary 命中，就不会走内存加载。
 //
-// 因此这里做三件事：
-//   1. 把官方 DLL 作为独立 Release 资产（`cfpilot-webview2loader-windows-<arch>.dll`），
-//      名字带 cfpilot- 前缀才能进官方 SHA256SUMS —— 更新流程靠它校验；
-//   2. 打一个便携包 zip（exe + WebView2Loader.dll），新用户下载即用；
-//   3. 安装器（NSIS）单独复制这个 DLL 到安装目录（见 build-installers.mjs）。
+// 普通版 exe 与安装器版在打开面板窗口前会把内嵌 DLL 落到
+// ~/.cfpilot-gui/bin/ 并加入搜索路径（见 internal/shell/webview2loader_windows.go），
+// 不需要随包附带 DLL。独立 DLL 资产只服务两处：
+//   1. 应用内更新随更新取同 Release 的 DLL 放到 exe 同目录；
+//   2. NSIS 安装器把 DLL 落到安装目录（见 build-installers.mjs）。
+// 名字带 cfpilot- 前缀才能进官方 SHA256SUMS —— 更新流程靠它校验。
 //
 // ⚠️ DLL 必须与本仓库编译用的模块版本一致：直接从 module cache 取，
 //    不做网络下载、不 pin 另一份副本。
@@ -657,27 +658,7 @@ function stageWindowsLoader(windowsTargets) {
     }
     copyFileSync(src, assetDst)
 
-    // 便携包：解压即用，exe 旁边就有 DLL
-    const stage = join(buildDir, '.win-loader-stage')
-    rmSync(stage, { recursive: true, force: true })
-    mkdirSync(stage, { recursive: true })
-    copyFileSync(join(buildDir, t.out), join(stage, t.out))
-    copyFileSync(src, join(stage, 'WebView2Loader.dll'))
-    const zipName = t.out.replace(/\.exe$/, '') + '+loader.zip'
-    const zipPath = join(buildDir, zipName)
-    rmSync(zipPath, { force: true })
-    if (process.platform === 'win32') {
-      execFileSync(
-        'powershell',
-        ['-NoProfile', '-Command', `Compress-Archive -Path '${join(stage, '*')}' -DestinationPath '${zipPath}' -Force`],
-        { stdio: 'pipe' }
-      )
-    } else {
-      execFileSync('zip', ['-j', '-q', zipPath, join(stage, t.out), join(stage, 'WebView2Loader.dll')], { stdio: 'pipe' })
-    }
-    rmSync(stage, { recursive: true, force: true })
-    const kb = (statSync(zipPath).size / 1024).toFixed(0)
-    console.log(`[desktop] ✅ ${assetName} + ${zipName} (${kb} KB)`)
+    console.log(`[desktop] ✅ ${assetName}`)
   }
 }
 

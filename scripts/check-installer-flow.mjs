@@ -58,23 +58,22 @@ check(
   !/node scripts\/build-installers\.mjs/.test(workflow),
   'build-desktop 已自动构建，工作流里再跑一次会拿到已被吸收的裸 exe'
 )
-// ---- Windows 安全软件误报的两道防线 ----
+// ---- Windows 安全软件误报的防线 ----
 //
 // 面板窗口用的第三方库把 WebView2Loader.dll 内嵌进 exe 并从内存加载，
 // 行为特征与「DLL 反射加载」一致（会产生 MEM_PRIVATE 的可执行页）。
-// 修法只有一条：让 DLL 在 exe 同目录，库就会先 LoadLibrary 磁盘文件。
-// 因此必须同时保证「安装器带上它」与「构建产出便携包」。
+// exe 自身会在打开面板窗口前把内嵌 DLL 落到用户目录再加载，不依赖随包文件；
+// 安装器仍随包带一份，作为同一 DLL 的稳健来源。
 check(
   'NSIS 安装器把 WebView2Loader.dll 落到安装目录',
   /File "WEBVIEW2LOADER_SOURCE_PLACEHOLDER"/.test(nsi) &&
     /Delete "\$INSTDIR\\WebView2Loader\.dll"/.test(nsi),
-  '安装目录没有这个 DLL，面板窗口就会退回内存加载（安全软件报反射加载）'
+  '安装目录带一份作为兜底，落盘失败时也不退回内存加载（安全软件报反射加载）'
 )
 check(
-  '构建脚本产出便携包与官方 Loader 资产',
-  /cfpilot-webview2loader-windows-\$\{t\.goarch\}\.dll/.test(desktop) &&
-    /\+loader\.zip/.test(desktop),
-  '新用户下载便携包（exe + WebView2Loader.dll）即可避开内存加载'
+  '构建脚本产出官方 Loader 资产',
+  /cfpilot-webview2loader-windows-\$\{t\.goarch\}\.dll/.test(desktop),
+  '应用内更新需要随更新取同 Release 的 DLL 放到 exe 同目录'
 )
 check(
   '安装器构建会随包复制 WebView2Loader.dll',
@@ -92,7 +91,7 @@ check(
   '代码签名排在生成摘要清单之前',
   workflow.indexOf('Windows 产物代码签名') > 0 &&
     workflow.indexOf('Windows 产物代码签名') < workflow.indexOf('生成桌面版摘要清单'),
-  '签名必须在清单之前；便携包 zip 由签名脚本重打，顺序错了 zip 里就是未签名 exe'
+  '签名必须在清单之前，否则清单记的是签名前哈希，应用内更新会校验失败'
 )
 check(
   '签名证书只经 secrets 传入',

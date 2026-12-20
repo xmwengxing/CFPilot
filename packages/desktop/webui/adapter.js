@@ -62,14 +62,100 @@
    * 会话建立必须**先完成**，否则后续 window.cfpilot 的任何调用都会 401。
    * 所以这里把 Promise 存起来，`call()` 里 await 它。
    */
-  const sessionReady = (function establishSession() {
+  // 保存原生 fetch：适配层内部请求永远绕过下面的 401 自动恢复包装，
+  // 避免 /__session 自身被再次拦截造成递归。
+  var nativeFetch =
+    typeof window !== 'undefined' && typeof window.fetch === 'function'
+      ? window.fetch.bind(window)
+      : fetch
+
+  function rawFetch(input, init) {
+    return nativeFetch(input, init)
+  }
+
+  var bootTokenFromUrl = ''
+  try {
+    bootTokenFromUrl = new URLSearchParams(location.search).get('t') || ''
+  } catch (e) {
+    bootTokenFromUrl = ''
+  }
+
+  var sessionEstablished = false
+  var reauthPromise = null
+
+  /**
+   * 用长期 BootCookie（或启动令牌）换取会话 Cookie。
+   *
+   * 挂机超过 12 小时后旧会话会 401；首页下发的 BootCookie 有效期覆盖
+   * 整个程序生命周期，因此这里可以在不重启程序的情况下静默续期。
+   */
+  function refreshSession() {
+    if (reauthPromise) return reauthPromise
+    reauthPromise = rawFetch('/__session', {
+      method: 'GET',
+      credentials: 'same-origin',
+      cache: 'no-store',
+    })
+      .then(function (res) {
+        if (res.ok) {
+          sessionEstablished = true
+          sessionReady = Promise.resolve(true)
+          return true
+        }
+        // 兼容旧服务 / 首次访问时只保留了 URL 令牌：再带 t= 试一次。
+        if (bootTokenFromUrl) {
+          return rawFetch('/__session?t=' + encodeURIComponent(bootTokenFromUrl), {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store',
+          }).then(function (retry) {
+            if (retry.ok) {
+              sessionEstablished = true
+              sessionReady = Promise.resolve(true)
+              return true
+            }
+            return false
+          })
+        }
+        return false
+      })
+      .catch(function () {
+        return false
+      })
+      .then(function (ok) {
+        reauthPromise = null
+        return ok
+      })
+    return reauthPromise
+  }
+
+  /**
+   * 初次建立会话。
+   *
+   * ## 为什么必须有这一步（2026-10-26 真实故障）
+   *
+   * 后端的安全模型是：
+   *   1. 启动时生成启动令牌，拼在欢迎 URL 里：`/?t=abc123`
+   *   2. 前端用这个令牌请求 `/__session?t=abc123`，后端返回
+   *      `Set-Cookie: cfpilot_session=...; HttpOnly; SameSite=Lax`
+   *   3. 之后所有 `/api/*` 请求靠这个 Cookie 鉴权
+   *
+   * **但最初的实现里，前端从来没有调用过 `/__session`** ——
+   * 结果所有 API 都是 401，界面上「添加并保存」直接报
+   * 「未授权：请从托盘菜单打开界面」。
+   *
+   * 更隐蔽的是：我用 curl / Invoke-WebRequest 测试时**手动调了 `/__session`**，
+   * 所以自动化测试全过 —— 典型的「测试用手动步骤掩盖了真实缺陷」。
+   * 只有真实浏览器打开界面才暴露。
+   */
+  function establishSession() {
     // 从 URL 取启动令牌
     var params = new URLSearchParams(location.search)
-    var bootToken = params.get('t') || ''
+    var bootToken = params.get('t') || bootTokenFromUrl || ''
 
     if (!bootToken) {
       // 没有令牌：可能是**刷新后 URL 被清理**（令牌用过即从地址栏抹掉），
-      // 或用户直接访问根路径。
+      // 或用户直接访问根路径；也可能是会话过期后页面自动恢复。
       //
       // ⚠️ **Cookie 可能仍然有效** —— 不能就此判定「会话未建立」。
       //
@@ -78,16 +164,21 @@
       // → 实时日志（优选进度、部署日志）全部收不到。
       // 表现：点「开始优选」后运行日志窗口一片空白。
       //
-      // 先用首页下发的短期 BootCookie 换取当前浏览器自己的会话；
+      // 先用首页下发的 BootCookie 换取当前浏览器自己的会话；
       // 如果已有 session Cookie，则服务端会返回新的独立会话，多个浏览器互不覆盖。
-      return fetch('/__session', {
+      return rawFetch('/__session', {
         method: 'GET',
         credentials: 'same-origin',
+        cache: 'no-store',
       })
         .then(function (res) {
-          if (res.ok) return true
+          if (res.ok) {
+            sessionEstablished = true
+            return true
+          }
           // 兼容旧服务：没有 BootCookie 时再探测已有 session Cookie。
-          return fetch('/api/service/status', { credentials: 'same-origin' }).then(function (probe) {
+          return rawFetch('/api/service/status', { credentials: 'same-origin' }).then(function (probe) {
+            if (probe.ok) sessionEstablished = true
             return probe.ok
           })
         })
@@ -96,16 +187,29 @@
         })
     }
 
-    return fetch('/__session?t=' + encodeURIComponent(bootToken), {
+    return rawFetch('/__session?t=' + encodeURIComponent(bootToken), {
       method: 'GET',
       credentials: 'same-origin',
+      cache: 'no-store',
     })
       .then(function (res) {
-        if (!res.ok) {
-          console.error('[cfpilot] 会话建立失败（HTTP ' + res.status + '），可能是启动令牌已失效')
-          return false
+        if (res.ok) {
+          sessionEstablished = true
+          return true
         }
-        return true
+        // 令牌失效时回退 BootCookie（例如应用重启前留下的页面）。
+        if (res.status === 401 || res.status === 403) {
+          return rawFetch('/__session', {
+            method: 'GET',
+            credentials: 'same-origin',
+            cache: 'no-store',
+          }).then(function (retry) {
+            if (retry.ok) sessionEstablished = true
+            return retry.ok
+          })
+        }
+        console.error('[cfpilot] 会话建立失败（HTTP ' + res.status + '），可能是启动令牌已失效')
+        return false
       })
       .catch(function (err) {
         console.error('[cfpilot] 会话建立失败', err)
@@ -125,6 +229,33 @@
         }
         return ok
       })
+  }
+
+  var sessionReady = establishSession()
+
+  // 页面内所有同源 /api/* fetch（含 renderer 直接写的 fetch('/api/mesh/status')）
+  // 遇到 401 时统一自动续期并重试一次。这里只包裹 window.fetch，适配层内部的
+  // rawFetch 仍走原生实现，避免 /__session 递归。
+  ;(function installFetchRecovery() {
+    if (typeof window === 'undefined' || typeof window.fetch !== 'function') return
+    if (window.__cfpilotFetchRecovery) return
+    var origFetch = window.fetch.bind(window)
+    window.fetch = function (input, init) {
+      var url = typeof input === 'string' ? input : input && input.url ? String(input.url) : ''
+      var isApi = url.indexOf('/api/') === 0 || url.indexOf(location.origin + '/api/') === 0
+      var body = init && init.body
+      var retryableBody = body === undefined || body === null || typeof body === 'string'
+      var pending = origFetch(input, init)
+      if (!isApi || !retryableBody) return pending
+      return pending.then(function (res) {
+        if (!res || res.status !== 401) return res
+        return refreshSession().then(function (ok) {
+          if (!ok) return res
+          return origFetch(input, init)
+        })
+      })
+    }
+    window.__cfpilotFetchRecovery = true
   })()
 
   /* ------------------------------------------------------------------ */
@@ -160,9 +291,14 @@
     // `fetch` 抛出的 TypeError 消息固定是 "Failed to fetch" ——
     // 用户看到「读取日志失败：Failed to fetch」完全不知道发生了什么。
     // 最常见的原因就是**本地服务已经退出**（崩溃 / 被托盘菜单关掉）。
+    // 会话过期时先用 BootCookie 静默续期，再重试一次原请求。
     let res
     try {
-      res = await fetch(path, opts)
+      res = await rawFetch(path, opts)
+      if (res.status === 401) {
+        const renewed = await refreshSession()
+        if (renewed) res = await rawFetch(path, opts)
+      }
     } catch (err) {
       throw new Error(
         '无法连接本地服务（可能已退出，请从托盘菜单重新打开 CFPilot）：' +
@@ -293,8 +429,22 @@
       //   readyState 是 CONNECTING 而不是 CLOSED，不该重建。）
       if (es && es.readyState === 2 /* CLOSED */) {
         es = null
+        // 401 造成的永久关闭：先静默续期再重建一次，避免挂机后实时日志永久失效。
+        scheduleStreamRecovery()
       }
     })
+  }
+
+  let streamRecoveryTimer = null
+  function scheduleStreamRecovery() {
+    if (streamRecoveryTimer) return
+    streamRecoveryTimer = setTimeout(function () {
+      streamRecoveryTimer = null
+      refreshSession().then(function (ok) {
+        if (!ok || es) return
+        openStream()
+      })
+    }, 1500)
   }
 
   /**

@@ -53,9 +53,26 @@ var embeddedFS embed.FS
 // SessionCookie 是 API 鉴权用的 HttpOnly Cookie 名。
 const SessionCookie = "cfpilot_session"
 
-// BootCookie 是直接打开本地首页时下发的短期引导 Cookie 名。
+// BootCookie 是直接打开本地首页时下发的引导 Cookie 名。
+//
+// 它只在回环地址上通过 HttpOnly Cookie 传递，进程重启后 bootToken 会轮换，
+// 旧 Cookie 随即失效。有效期必须长于一次会话（sessionTTL），否则界面挂机
+// 超过会话有效期后无法用 BootCookie 静默续期，只能重启程序（真机反馈）。
 const BootCookie = "cfpilot_boot"
-const bootCookieTTL = 10 * time.Minute
+
+const (
+	// sessionTTL 是服务端会话的空闲有效期；每次通过鉴权的请求会消耗活动，
+	// 剩余不足一半时自动续期，避免长时间挂机的界面被统一 401 打掉。
+	sessionTTL = 12 * time.Hour
+	// sessionCookieMaxAge 是浏览器侧 Cookie 的保存时长：服务端仍按 sessionTTL
+	// 校验空闲会话，Cookie 保留更久只是为了让 401 后的自动续期拿得到会话 id。
+	sessionCookieMaxAge = 30 * 24 * 60 * 60
+	// bootCookieTTL 必须不小于 sessionCookieMaxAge，保证挂机跨过多个 12h 会话周期
+	// 后仍能用 BootCookie 换取新会话。
+	bootCookieTTL = 30 * 24 * time.Hour
+	// authFailureLogInterval 限制同一接口 401 日志的最小间隔，避免过期页面轮询刷屏。
+	authFailureLogInterval = 30 * time.Second
+)
 
 // allowScheduledTasks 本平台是否提供「定时优选任务」。
 //
@@ -105,8 +122,11 @@ type Server struct {
 	// 与「立即同步」按钮共用同一把进程内互斥，避免叠加跑。
 	sourceSched *sourceScheduler
 	// sched 是定时优选任务调度器。Start 启动、Stop 停止；
-	// 与手动优选共用 s.scan 那把互斥锁，同一时刻只跑一个扫描。
+	// 与手动扫描共用 s.scan 那把互斥锁，同一时刻只跑一个扫描。
 	sched *scheduleScheduler
+	// authLogMu 保护 lastAuthFailLog：同一路径 401 的日志节流表。
+	authLogMu       sync.Mutex
+	lastAuthFailLog map[string]time.Time
 }
 
 // New 创建一个服务实例（不启动监听）。
@@ -127,14 +147,15 @@ func New(settings config.DesktopSettings) (*Server, error) {
 	scan.SetPanelProxy(settings.PanelProxy)
 
 	return &Server{
-		settings:    settings,
-		bootToken:   boot,
-		sessions:    make(map[string]time.Time),
-		startedAt:   time.Now(),
-		store:       store.New(""),
-		events:      newEventBus(),
-		sourceSched: &sourceScheduler{},
-		sched:       &scheduleScheduler{},
+		settings:        settings,
+		bootToken:       boot,
+		sessions:        make(map[string]time.Time),
+		startedAt:       time.Now(),
+		store:           store.New(""),
+		events:          newEventBus(),
+		sourceSched:     &sourceScheduler{},
+		sched:           &scheduleScheduler{},
+		lastAuthFailLog: make(map[string]time.Time),
 	}, nil
 }
 
@@ -505,6 +526,22 @@ func (s *Server) logApiFailures(next http.Handler) http.Handler {
 		if rec.status < 400 {
 			return
 		}
+		// 过期页面可能持续轮询同一接口（如 /api/mesh/status），同一路径的 401
+		// 只按固定间隔记一次，避免日志被重复错误刷满；首次仍然完整记录。
+		if rec.status == http.StatusUnauthorized {
+			key := r.Method + " " + r.URL.Path
+			now := time.Now()
+			s.authLogMu.Lock()
+			if s.lastAuthFailLog == nil {
+				s.lastAuthFailLog = make(map[string]time.Time)
+			}
+			if last, ok := s.lastAuthFailLog[key]; ok && now.Sub(last) < authFailureLogInterval {
+				s.authLogMu.Unlock()
+				return
+			}
+			s.lastAuthFailLog[key] = now
+			s.authLogMu.Unlock()
+		}
 		reason := ""
 		if obj := parseErrorField(rec.body.Bytes()); obj != "" {
 			reason = "：" + obj
@@ -719,15 +756,29 @@ func limitRequestBody(h http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// hasValidSession 校验会话 Cookie 并在临近过期时续期（滑动空闲有效期）。
 func (s *Server) hasValidSession(r *http.Request) bool {
 	c, err := r.Cookie(SessionCookie)
-	if err != nil {
+	if err != nil || c.Value == "" {
 		return false
 	}
-	s.mu.RLock()
+	now := time.Now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	expiresAt, ok := s.sessions[c.Value]
-	s.mu.RUnlock()
-	return ok && c.Value != "" && time.Now().Before(expiresAt)
+	if !ok {
+		return false
+	}
+	if !now.Before(expiresAt) {
+		delete(s.sessions, c.Value)
+		return false
+	}
+	// 活跃界面每 2 秒轮询一次状态；剩余不足一半时续满，避免挂机 12 小时后
+	// 所有 API 同时变成 401。
+	if expiresAt.Sub(now) < sessionTTL/2 {
+		s.sessions[c.Value] = now.Add(sessionTTL)
+	}
+	return true
 }
 
 func (s *Server) originAllowed(origin, host string) bool {
@@ -775,7 +826,7 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "会话数量已达上限，请稍后重试", http.StatusTooManyRequests)
 		return
 	}
-	s.sessions[token] = now.Add(12 * time.Hour)
+	s.sessions[token] = now.Add(sessionTTL)
 	s.mu.Unlock()
 
 	http.SetCookie(w, &http.Cookie{
@@ -793,12 +844,14 @@ func (s *Server) handleSession(w http.ResponseWriter, r *http.Request) {
 		// Lax 仍然阻止跨站 POST（本服务所有写操作都是 POST），
 		// 安全性等价，兼容性更好。
 		SameSite: http.SameSiteLaxMode,
-		// 本地 http 服务，不能设 Secure（否则浏览器不会回传）
-		MaxAge: 12 * 60 * 60,
+		// 本地 http 服务，不能设 Secure（否则浏览器不会回传）。
+		// Cookie 保留 30 天，服务端仍按 12h 空闲会话校验，过期后适配层会
+		// 用 BootCookie 重新换取会话。
+		MaxAge: sessionCookieMaxAge,
 	})
 	// 明确告诉浏览器/代理不要缓存这次会话建立
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "expiresIn": 12 * 60 * 60})
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "expiresIn": int(sessionTTL.Seconds())})
 }
 
 func (s *Server) handleServiceStatus(w http.ResponseWriter, r *http.Request) {

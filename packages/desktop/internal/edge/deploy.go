@@ -67,7 +67,9 @@ type Options struct {
 	MaxBytesPerWindow string
 	MaxPackets        string
 	MaxPeers          string
-	Progress          func(string)
+	// SignalingOnly 为纯信令模式（SIGNALING_ONLY=1）：仅转发信令帧，保留监测台与 D1。
+	SignalingOnly bool
+	Progress      func(string)
 }
 
 // Result 是部署结果（与 CLI EdgeDeployResult 对齐）。
@@ -94,10 +96,10 @@ func (o *Options) defaults() {
 		o.WindowMs = "1000"
 	}
 	if o.MaxBytesPerWindow == "" {
-		o.MaxBytesPerWindow = "1048576"
+		o.MaxBytesPerWindow = "4194304"
 	}
 	if o.MaxPackets == "" {
-		o.MaxPackets = "2000"
+		o.MaxPackets = "8000"
 	}
 	if o.MaxPeers == "" {
 		o.MaxPeers = "512"
@@ -441,6 +443,10 @@ func Deploy(ctx context.Context, client *cfapi.Client, raw Options) (*Result, er
 
 	// 2. Worker（DO migration + D1 绑定 + vars）
 	opt.Progress("步骤 2/5：部署盲中继 Worker（含 Durable Objects 房间）")
+	signalingOnly := "0"
+	if opt.SignalingOnly {
+		signalingOnly = "1"
+	}
 	bindings := []cfapi.WorkerBinding{
 		{"type": "d1", "name": "DB", "id": db.UUID},
 		{"type": "durable_object_namespace", "name": "MESH_ROOM", "class_name": doClassName},
@@ -450,6 +456,7 @@ func Deploy(ctx context.Context, client *cfapi.Client, raw Options) (*Result, er
 		{"type": "plain_text", "name": "MAX_BYTES_PER_WINDOW", "text": opt.MaxBytesPerWindow},
 		{"type": "plain_text", "name": "MAX_PACKETS_PER_WINDOW", "text": opt.MaxPackets},
 		{"type": "plain_text", "name": "MAX_PEERS_PER_ROOM", "text": opt.MaxPeers},
+		{"type": "plain_text", "name": "SIGNALING_ONLY", "text": signalingOnly},
 	}
 	// 新版平台用声明式 exports 声明 DO（真机 2026-11-17 验证），不是旧 migrations 数组
 	extra := map[string]any{

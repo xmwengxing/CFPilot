@@ -98,3 +98,9 @@ interface D1ExecResult {
   count: number;
   duration: number;
 }
+
+/** Workers KV 最小类型声明（官方优选清单托管用）。 */
+interface KVNamespace {
+  get(key: string, type?: "text" | "json" | "arrayBuffer" | "stream"): Promise<unknown>;
+  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+}

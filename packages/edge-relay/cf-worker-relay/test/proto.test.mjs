@@ -99,7 +99,7 @@ test("parseFrame 拒绝畸形帧", () => {
   const cases = [
     ["bad_magic", buildFrame({ magic: 0x4e })],
     ["bad_version", buildFrame({ version: 0x03 })],
-    ["unknown_type", buildFrame({ msgType: 0x09 })],
+    ["unknown_type", buildFrame({ msgType: 0x0b })],
     // v1 帧的保留字节仍必须为 0（v2 才允许 key_meta）。
     ["reserved_nonzero", buildFrame({ version: LEGACY_VERSION, reserved: 1 })],
     ["ttl_out_of_range", buildFrame({ ttl: 65 })],
@@ -138,6 +138,42 @@ test("ISS-P1-08 ②：0x08 UdpProbe 可解析（与 Rust try_from 一致）但�
     kind: "drop",
     reason: "udp_probe_not_relayed",
   });
+});
+
+test("ADR-0022：0x09 DeviceCredential / 0x0A Revocation 可解析，并可经普通模式转发", () => {
+  for (const msgType of [0x09, 0x0a]) {
+    const parsed = parseOk(buildFrame({ msgType, dstHex: dst }));
+    assert.equal(parsed.msgType, msgType);
+    assert.deepEqual(decideForward(parsed, src, [src, dst]), { kind: "unicast", target: dst });
+  }
+});
+
+test("官方纯信令模式：仅放行信令白名单，Data/AgentRpcStream/RelayMgmt 丢弃", () => {
+  const signaling = [0x01, 0x02, 0x03, 0x05, 0x09, 0x0a];
+  for (const msgType of signaling) {
+    const parsed = parseOk(buildFrame({ msgType, dstHex: dst }));
+    assert.deepEqual(
+      decideForward(parsed, src, [src, dst], { signalingOnly: true }),
+      { kind: "unicast", target: dst },
+      `信令类型 0x${msgType.toString(16)} 必须放行`,
+    );
+  }
+  // RelayMgmt(0x06) 与普通模式一样：不在官方白名单。
+  for (const msgType of [0x04, 0x06, 0x07]) {
+    const parsed = parseOk(buildFrame({ msgType, dstHex: dst }));
+    assert.deepEqual(
+      decideForward(parsed, src, [src, dst], { signalingOnly: true }),
+      { kind: "drop", reason: "signaling_only" },
+      `非信令类型 0x${msgType.toString(16)} 必须在官方模式丢弃`,
+    );
+    const broadcastFrame = parseOk(buildFrame({ msgType, dstHex: broadcast }));
+    assert.deepEqual(
+      decideForward(broadcastFrame, src, [src, dst], { signalingOnly: true }),
+      { kind: "drop", reason: "signaling_only" },
+    );
+    // 普通模式（用户自建模板）仍照常转发。
+    assert.deepEqual(decideForward(parsed, src, [src, dst]), { kind: "unicast", target: dst });
+  }
 });
 
 test("ISS-P1-08 ①：Src 必须等于发送方 peer_id，否则丢弃（单播/广播都覆盖）", () => {

@@ -84,7 +84,9 @@ type Status struct {
 	// Reflexive6 是 IPv6 反射地址（无 NAT 时即本机全球地址，免映射直连依据）。
 	Reflexive6 string `json:"reflexive6,omitempty"`
 	// Listen 是 UDP 监听地址；排查「对端连不到我」时第一眼看它。
-	Listen    string `json:"listen,omitempty"`
+	Listen string `json:"listen,omitempty"`
+	// TCPListen 是实际生效的 TCP 直连监听地址（端口顺延后与配置值可能不同）。
+	TCPListen string `json:"tcpListen,omitempty"`
 	Peers     []Peer `json:"peers,omitempty"`
 	UptimeSec int64  `json:"uptimeSec,omitempty"`
 

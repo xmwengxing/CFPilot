@@ -48,14 +48,56 @@ func (m *meshLifecycle) neighborEntries() []NeighborEntry {
 	return out
 }
 
+// profileEndpoints 按 Host → 固定公网映射 → 反射候选生成签名描述符端点。
+//
+// 端点预算固定为 MaxProfileEndpoints；排序对齐 MobiHop 的 profile_endpoints：
+// Host（同局域网直连优先）必须排在前面：STUN 观测变体很容易占满 6 个名额，
+// 若反射候选先入表，同网段对端拿不到本机 Host，只能打出半开直连。
+// 纯函数便于单测：localCandidates 里反射候选排在 Host 前（打洞信令预算按
+// 反射优先裁剪），画像端点必须按本顺序重排。
+func profileEndpoints(all []Candidate, public *Candidate, max int) []Candidate {
+	if max <= 0 {
+		return nil
+	}
+	out := make([]Candidate, 0, max)
+	seen := make(map[string]bool, max)
+	add := func(c Candidate) {
+		if len(out) >= max {
+			return
+		}
+		key := candidateKey(c)
+		if key == "" || seen[key] {
+			return
+		}
+		seen[key] = true
+		out = append(out, c)
+	}
+	for _, c := range all {
+		if c.Kind != CandidateHost {
+			continue
+		}
+		if a := candidateUDP(c); a == nil || a.IP.IsLoopback() || a.IP.IsUnspecified() {
+			continue
+		}
+		add(c)
+	}
+	if public != nil {
+		add(*public)
+	}
+	for _, c := range all {
+		if c.Kind == CandidateServerReflexive {
+			add(c)
+		}
+	}
+	return out
+}
+
 // refreshNatProfile 由当前 STUN 结果生成本机 NAT 画像并写入本地描述符
 // （对齐 punch_runtime current_nat_profile）：
 //   - NAT4：易预测图案 → APDM，否则 ADM；过滤行为未单独探测 → not-probed；
 //   - NAT3（锥形保守判定）：EIM / not-probed（口径与 Go 的保守 NAT3 一致）；
 //   - 探测未完成但已有候选/步长：insufficient 画像（仍宣告端点，对端可据此打洞）；
 //   - Public / 无候选：不宣告（nil）。
-//
-// 端点取本机候选表前 MaxProfileEndpoints 个（协议上限）。
 func (m *meshLifecycle) refreshNatProfile() {
 	if m.gossip == nil {
 		return
@@ -64,10 +106,7 @@ func (m *meshLifecycle) refreshNatProfile() {
 	nat := m.nat
 	m.natMu.Unlock()
 	var p *NatProfile
-	endpoints := m.localCandidates()
-	if len(endpoints) > MaxProfileEndpoints {
-		endpoints = endpoints[:MaxProfileEndpoints]
-	}
+	endpoints := profileEndpoints(m.localCandidates(), m.publicAddrCandidate(), MaxProfileEndpoints)
 	var mappedPort, portStep *uint16
 	if nat.Reflexive != "" {
 		if _, portStr, err := net.SplitHostPort(nat.Reflexive); err == nil {

@@ -47,6 +47,7 @@ type edgeDeployRequest struct {
 	MaxBytes         string `json:"maxBytes"`
 	MaxPackets       string `json:"maxPackets"`
 	MaxPeers         string `json:"maxPeers"`
+	SignalingOnly    bool   `json:"signalingOnly"`
 }
 
 // edgeActiveToken 从当前 profile 取 token + account（与 deploy 一致）。
@@ -189,6 +190,7 @@ func (s *Server) handleEdgeDeploy(w http.ResponseWriter, r *http.Request) {
 			MaxBytesPerWindow: req.MaxBytes,
 			MaxPackets:        req.MaxPackets,
 			MaxPeers:          req.MaxPeers,
+			SignalingOnly:     req.SignalingOnly,
 			Progress:          report,
 		})
 		if err != nil {

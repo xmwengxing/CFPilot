@@ -5,6 +5,7 @@ import (
 	"net"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/flynn/noise"
 )
@@ -36,14 +37,18 @@ type Config struct {
 	// 跳过双栈监听就交给 "udp"：Go 对通配地址一律给 AF_INET6 双栈 socket，
 	// 那样开关等于没写（真机实测 `Listen=0.0.0.0:51820` 仍绑 `[::]:51820`）。
 	DisableListenDual bool `json:"disableListenDual"`
-	// TCPListen 是可选的 TCP 直连监听地址（如 "0.0.0.0:51820"），留空 = 关闭。
+	// TCPListen 是 TCP 直连监听地址（如 "0.0.0.0:51820"）。
 	//
 	// 用途：UDP 被运营商限速 / 阻断，或对端只能出 TCP 时，仍能建立点对点直连。
 	// 与「经中继转发」不同，这里是直连：端到端身份与加密仍由 Noise IKpsk2
 	// 与本机设备准入闸门保障，TCP 只更换传输层。
 	//
+	// 对齐 MobiHop：默认开启，留空时复用 Listen 的主机与（实际绑定的）端口；
+	// 需要关闭时必须显式设 TCPListenEnabled=false（清空地址不再等于关闭）。
 	// 与 Listen（UDP）互不影响：可以只开其一，也可以两个都开（同端口号不冲突）。
 	TCPListen string `json:"tcpListen,omitempty"`
+	// TCPListenEnabled 是 TCP 直连回退的总开关（nil = 缺省 true，兼容旧配置默认开启）。
+	TCPListenEnabled *bool `json:"tcpListenEnabled,omitempty"`
 	// PublicAddr 是手工声明的外网地址（`ip:port`），用于路由器端口映射 / DMZ /
 	// 公网 IPv6 这类「STUN 看不准但确实可达」的场景。填了就按**固定端口**
 	// 注入候选并排在候选表最前（不按偏移展开、不参与端口校准）。
@@ -113,6 +118,130 @@ type Config struct {
 	// PortMapGateway 手工指定网关（NAT-PMP / PCP 用），如 "192.168.1.1"。
 	// 留空 = 由 NAT-PMP 探测各本机网段的 .1 / .254 自动发现。
 	PortMapGateway string `json:"portMapGateway,omitempty"`
+
+	// ---- WSS 心跳与链路活性（对齐 MobiHop PLAT-3）----
+	//
+	// WSAuthTimeoutMS 是 TCP 拨号 + TLS + WS Upgrade 总超时（默认 5000，
+	// 范围 2000..60000）。
+	WSAuthTimeoutMS *int64 `json:"wsAuthTimeoutMs,omitempty"`
+	// WSPingIntervalMS 是 WS Ping 间隔（默认 15000，0 关闭心跳，范围 1000..300000）。
+	WSPingIntervalMS *int64 `json:"wsPingIntervalMs,omitempty"`
+	// WSPingTimeoutMS 是等待 Pong/入站帧超时（默认 max(3*间隔, 30000)，
+	// 范围 2000..600000；显式配置时必须不小于 2 倍间隔）。
+	WSPingTimeoutMS *int64 `json:"wsPingTimeoutMs,omitempty"`
+	// LivenessTimeoutMS 是直连链路无入站帧的摘除时限（默认 15000，
+	// 范围 3000..120000）；存在中继兜底时取 max(30000, 本值)。
+	LivenessTimeoutMS *int64 `json:"livenessTimeoutMs,omitempty"`
+}
+
+const (
+	defaultWSAuthTimeoutMS   = 5000
+	minWSAuthTimeoutMS       = 2000
+	maxWSAuthTimeoutMS       = 60000
+	defaultWSPingIntervalMS  = 15000
+	minWSPingIntervalMS      = 1000
+	maxWSPingIntervalMS      = 300000
+	defaultWSPingTimeoutMS   = 30000
+	minWSPingTimeoutMS       = 2000
+	maxWSPingTimeoutMS       = 600000
+	defaultLivenessTimeoutMS = 15000
+	minLivenessTimeoutMS     = 3000
+	maxLivenessTimeoutMS     = 120000
+	fallbackLivenessTimeout  = 30 * time.Second
+)
+
+func int64Ptr(v int64) *int64 { return &v }
+
+// WsConnOptions 返回该配置对应的 WSS 建链与心跳参数。
+func (c *Config) WsConnOptions() WsConnOptions {
+	auth := defaultWSAuthTimeoutMS
+	if c.WSAuthTimeoutMS != nil {
+		auth = int(*c.WSAuthTimeoutMS)
+	}
+	interval := defaultWSPingIntervalMS
+	if c.WSPingIntervalMS != nil {
+		interval = int(*c.WSPingIntervalMS)
+	}
+	timeout := 0
+	if c.WSPingTimeoutMS != nil {
+		timeout = int(*c.WSPingTimeoutMS)
+	}
+	opts := WsConnOptions{
+		AuthTimeout: time.Duration(auth) * time.Millisecond,
+	}
+	if interval <= 0 {
+		opts.DisablePing = true
+		opts.PingInterval = 0
+		if timeout > 0 {
+			opts.PingTimeout = time.Duration(timeout) * time.Millisecond
+		}
+		return opts
+	}
+	opts.PingInterval = time.Duration(interval) * time.Millisecond
+	if timeout <= 0 {
+		timeout = 3 * interval
+		if timeout < defaultWSPingTimeoutMS {
+			timeout = defaultWSPingTimeoutMS
+		}
+	}
+	opts.PingTimeout = time.Duration(timeout) * time.Millisecond
+	return opts
+}
+
+// LivenessTimeout 返回直连链路活性摘除时限（未配置或越界时回落默认值）。
+func (c *Config) LivenessTimeout() time.Duration {
+	ms := int64(defaultLivenessTimeoutMS)
+	if c.LivenessTimeoutMS != nil {
+		ms = *c.LivenessTimeoutMS
+	}
+	if ms < minLivenessTimeoutMS {
+		ms = minLivenessTimeoutMS
+	}
+	if ms > maxLivenessTimeoutMS {
+		ms = maxLivenessTimeoutMS
+	}
+	return time.Duration(ms) * time.Millisecond
+}
+
+// normalizeWSTimeouts 校验并补齐新增的毫秒参数。
+func (c *Config) normalizeWSTimeouts() error {
+	if c.WSAuthTimeoutMS == nil {
+		c.WSAuthTimeoutMS = int64Ptr(defaultWSAuthTimeoutMS)
+	} else if v := *c.WSAuthTimeoutMS; v < minWSAuthTimeoutMS || v > maxWSAuthTimeoutMS {
+		return fmt.Errorf("mesh config: ws_auth_timeout_ms 需在 %d..%d 之间，实际 %d", minWSAuthTimeoutMS, maxWSAuthTimeoutMS, v)
+	}
+	intervalExplicit := c.WSPingIntervalMS != nil
+	if !intervalExplicit {
+		c.WSPingIntervalMS = int64Ptr(defaultWSPingIntervalMS)
+	}
+	interval := *c.WSPingIntervalMS
+	if interval != 0 && (interval < minWSPingIntervalMS || interval > maxWSPingIntervalMS) {
+		return fmt.Errorf("mesh config: ws_ping_interval_ms 需为 0 或 %d..%d，实际 %d", minWSPingIntervalMS, maxWSPingIntervalMS, interval)
+	}
+	if c.WSPingTimeoutMS == nil {
+		timeout := int64(defaultWSPingTimeoutMS)
+		if interval > 0 && 3*interval > timeout {
+			timeout = 3 * interval
+		}
+		if timeout > maxWSPingTimeoutMS {
+			timeout = maxWSPingTimeoutMS
+		}
+		c.WSPingTimeoutMS = &timeout
+	} else {
+		timeout := *c.WSPingTimeoutMS
+		if timeout < minWSPingTimeoutMS || timeout > maxWSPingTimeoutMS {
+			return fmt.Errorf("mesh config: ws_ping_timeout_ms 需在 %d..%d 之间，实际 %d", minWSPingTimeoutMS, maxWSPingTimeoutMS, timeout)
+		}
+		if interval > 0 && timeout < 2*interval {
+			return fmt.Errorf("mesh config: ws_ping_timeout_ms 不能小于 2 倍 ws_ping_interval_ms（%d）", 2*interval)
+		}
+	}
+	if c.LivenessTimeoutMS == nil {
+		c.LivenessTimeoutMS = int64Ptr(defaultLivenessTimeoutMS)
+	} else if v := *c.LivenessTimeoutMS; v < minLivenessTimeoutMS || v > maxLivenessTimeoutMS {
+		return fmt.Errorf("mesh config: liveness_timeout_ms 需在 %d..%d 之间，实际 %d", minLivenessTimeoutMS, maxLivenessTimeoutMS, v)
+	}
+	return nil
 }
 
 // RelayServerConfig 是一台专用中继服务器的接入参数（对齐 MobiHop [[relays]]）。
@@ -176,6 +305,34 @@ func ParsePublicAddr(raw string) (*net.UDPAddr, error) {
 	return &net.UDPAddr{IP: ip, Port: port}, nil
 }
 
+// TCPListenActive 报告是否启用 TCP 直连监听；未显式配置时默认开启（对齐 MobiHop）。
+func (c *Config) TCPListenActive() bool {
+	return c.TCPListenEnabled == nil || *c.TCPListenEnabled
+}
+
+// EffectiveTCPListen 返回生效的 TCP 监听地址（对齐 MobiHop Config::effective_tcp_listen）。
+//
+// udpListen 是实际生效的 UDP 监听地址（端口顺延后可能与配置值不同）；为空时回退 Listen。
+func (c *Config) EffectiveTCPListen(udpListen string) string {
+	if !c.TCPListenActive() {
+		return ""
+	}
+	if s := strings.TrimSpace(c.TCPListen); s != "" {
+		return s
+	}
+	if strings.TrimSpace(udpListen) == "" {
+		udpListen = c.Listen
+	}
+	host, port, err := net.SplitHostPort(strings.TrimSpace(udpListen))
+	if err != nil {
+		return ""
+	}
+	if host == "" {
+		host = "0.0.0.0"
+	}
+	return net.JoinHostPort(host, port)
+}
+
 // Validate 校验配置（fail-closed）。
 func (c *Config) Validate() error {
 	if c.NetworkName == "" {
@@ -190,9 +347,9 @@ func (c *Config) Validate() error {
 	if _, _, err := net.SplitHostPort(c.Listen); err != nil {
 		return fmt.Errorf("mesh config: UDP 监听需填写地址和端口")
 	}
-	// TCP 直连监听：可选，填了就必须是合法 host:port。
+	// TCP 直连监听：默认开启；显式关闭时忽略地址。填了就必须是合法 host:port。
 	// 端口 0 不拦（由内核分配），但要在启动日志里打出实际端口，否则对端无从配置。
-	if s := strings.TrimSpace(c.TCPListen); s != "" {
+	if s := strings.TrimSpace(c.TCPListen); s != "" && c.TCPListenActive() {
 		if _, _, err := net.SplitHostPort(s); err != nil {
 			return fmt.Errorf("mesh config: TCP 监听需填写地址和端口")
 		}
@@ -243,6 +400,9 @@ func (c *Config) Validate() error {
 	}
 	if c.StunProbeTimeoutMS > MaxStunProbeMS {
 		c.StunProbeTimeoutMS = MaxStunProbeMS
+	}
+	if err := c.normalizeWSTimeouts(); err != nil {
+		return err
 	}
 
 	// 云监测台上报间隔归一化（对齐 MobiHop：默认 30s、最低 5s）

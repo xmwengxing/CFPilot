@@ -35,11 +35,11 @@ function writeHex(frame, offset, hex) {
 }
 
 /** 构造一个 Data 帧（32B 头 + 载荷）。 */
-function dataFrame({ src, dst, payload = new Uint8Array([0x53, 0x45, 0x43]), ttl = 8 }) {
+function dataFrame({ src, dst, payload = new Uint8Array([0x53, 0x45, 0x43]), ttl = 8, msgType = 0x04 }) {
   const frame = new Uint8Array(HEADER_LEN + payload.length);
   frame[0] = MAGIC;
   frame[1] = VERSION;
-  frame[2] = 0x04; // Data
+  frame[2] = msgType;
   frame[3] = 0x01; // Encrypted
   frame[4] = ttl;
   frame[6] = 0;
@@ -105,6 +105,10 @@ function makeRoom(state, env = {}) {
     MAX_PEERS_PER_ROOM: "16",
     ...env,
   });
+}
+
+function makeOfficialRoom(state) {
+  return new MeshRoom(state, { OFFICIAL_RELAY_ONLY: "1" });
 }
 
 function asArrayBuffer(bytes) {
@@ -701,6 +705,15 @@ test("DO 重复 peer 替换后，旧连接迟到的 close 不得删除新连接"
   room.webSocketClose(old, 1000, "late close", true);
   assert.ok(room.peers.has("aaaaaaaaaaaaaaaa"), "旧 close 不得移除新 peer");
   assert.equal(room.sockets.get("aaaaaaaaaaaaaaaa"), fresh);
+
+  // 旧连接迟到的业务帧也不得再代表该 peer 转发（否则被替换的旧连接还能继续发言）。
+  const bWs = state.getWebSockets("bbbbbbbbbbbbbbbb")[0];
+  const before = bWs.sent.length;
+  room.webSocketMessage(
+    old,
+    asArrayBuffer(dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: "bbbbbbbbbbbbbbbb", payload: new Uint8Array([1, 2, 3]) })),
+  );
+  assert.equal(bWs.sent.length, before, "旧连接的迟到消息不得被转发给房间成员");
 });
 
 test("DO 单房间连接上限由 env 控制（fetch 路径）", async () => {
@@ -765,6 +778,27 @@ test("保留策略：过期会话 / 历史样本 / 离线设备 / 登录计数�
   assert.equal(executed.length, 4, "四条保留语句都执行了");
 });
 
+test("保留策略：过期会话只留 1 天冗余（清理阈值 = now - 1 天）", async () => {
+  const now = 1_800_000_000_000;
+  let boundCutoff = null;
+  const db = {
+    prepare(sql) {
+      const stmt = {
+        bind: (value) => {
+          if (sql.startsWith("DELETE FROM sessions")) boundCutoff = value;
+          return stmt;
+        },
+        first: async () => null,
+        all: async () => ({ results: [], success: true, meta: {} }),
+        run: async () => ({ success: true, results: [], meta: { changes: 0 } }),
+      };
+      return stmt;
+    },
+  };
+  await runRetention({ DB: db }, now);
+  assert.equal(boundCutoff, now - 24 * 60 * 60 * 1000, "过期 1 天以上才删除，不是过期后 8 天");
+});
+
 test("保留策略：旧表缺失时不抛错，逐条降级", async () => {
   // 所有 DELETE 都失败（模拟未迁移的旧库），仍然要返回计数而不是抛异常。
   const db = {
@@ -782,6 +816,307 @@ test("保留策略：旧表缺失时不抛错，逐条降级", async () => {
   };
   const deleted = await runRetention({ DB: db }, Date.now());
   assert.deepEqual(deleted, { sessions: 0, samples: 0, devices: 0, authAttempts: 0 });
+});
+
+// ---------- 官方盲中继安全硬化 ----------
+
+test("官方盲中继：仅开放 /health 与 /mesh/*，监测路由全 404 且不依赖 D1", async () => {
+  const calls = [];
+  const env = {
+    OFFICIAL_RELAY_ONLY: "1",
+    MESH_ROOM: {
+      idFromName: (name) => {
+        calls.push(name);
+        return `id:${name}`;
+      },
+      get: () => ({ fetch: async () => new Response("upgraded", { status: 200 }) }),
+    },
+  };
+  const hash = "0123456789abcdef0123456789abcdef";
+
+  const health = await worker.fetch(fakeRequest("https://e/health", { method: "GET" }), env);
+  assert.equal(health.status, 200);
+  const body = await jsonBody(health);
+  assert.equal(body.ok, true);
+  assert.equal(body.service, "mobihop-edge-relay");
+  assert.equal(body.mode, "official");
+  assert.equal(body.features.dashboard, false);
+  assert.equal(body.features.signalingOnly, true);
+  assert.equal(body.limits.maxPeers, 64);
+  assert.equal(body.limits.maxBytes, 524288);
+  assert.equal(body.limits.maxPackets, 1000);
+  assert.equal(body.limits.roomMaxBytes, 1048576);
+  assert.equal(body.limits.roomMaxPackets, 2000);
+  assert.equal(body.limits.broadcastMaxPackets, 20);
+
+  for (const [path, method] of [
+    ["/", "GET"],
+    ["/auth/status", "GET"],
+    ["/auth/login", "POST"],
+    ["/heartbeat", "POST"],
+    ["/devices", "GET"],
+    ["/api/v1/overview", "GET"],
+    ["/api/v1/devices", "GET"],
+    ["/api/v1/devices/0123456789abcdef", "GET"],
+  ]) {
+    const resp = await worker.fetch(fakeRequest(`https://e${path}`, { method }), env);
+    assert.equal(resp.status, 404, `${method} ${path} 在官方模式必须 404`);
+  }
+  // 非 upgrade 的 /mesh 请求在官方模式也返回 404。
+  const plainMesh = await worker.fetch(
+    fakeRequest(`https://e/mesh/${hash}?peer_id=0011223344556677`, { method: "GET" }),
+    env,
+  );
+  assert.equal(plainMesh.status, 404);
+
+  // 合法 WS 升级仍按 network_hash 路由到 DO，且无需 D1。
+  const upgrade = await worker.fetch(
+    {
+      method: "GET",
+      url: `https://e/mesh/${hash}?peer_id=0011223344556677`,
+      headers: { get: (name) => (name.toLowerCase() === "upgrade" ? "websocket" : null) },
+    },
+    env,
+  );
+  assert.equal(upgrade.status, 200);
+  assert.deepEqual(calls, [hash]);
+
+  // scheduled 在官方模式直接返回，不碰 DB。
+  const waited = [];
+  await worker.scheduled(
+    { cron: "17 3 * * *", scheduledTime: Date.now(), noRetry: () => {} },
+    env,
+    { waitUntil: (p) => waited.push(p) },
+  );
+  assert.equal(waited.length, 0, "官方模式不得执行保留策略或访问 D1");
+});
+
+test("官方盲中继 DO：纯信令白名单，丢弃 Data/AgentRpcStream/RelayMgmt 但保留信令", () => {
+  const state = new FakeState();
+  const room = makeOfficialRoom(state);
+  assert.equal(room.signalingOnly, true);
+  assert.equal(room.maxPeers, 64);
+  assert.equal(room.limits.maxBytes, 524288);
+  assert.equal(room.limits.maxPackets, 1000);
+  assert.equal(room.broadcastWindow.limits.maxPackets, 20);
+  const a = addPeer(state, "aaaaaaaaaaaaaaaa");
+  const b = addPeer(state, "bbbbbbbbbbbbbbbb");
+
+  // 非信令：Data(0x04) / RelayMgmt(0x06) / AgentRpcStream(0x07) 全部丢弃。
+  for (const msgType of [0x04, 0x06, 0x07]) {
+    room.webSocketMessage(
+      a,
+      asArrayBuffer(dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: "bbbbbbbbbbbbbbbb", msgType })),
+    );
+  }
+  assert.equal(b.sent.length, 0, "官方模式不得转发业务数据/管理帧");
+  assert.equal(room.dropped, 3);
+
+  // 信令白名单：Handshake/Gossip/Ping/HolePunch/DeviceCredential/Revocation 正常转发。
+  for (const msgType of [0x01, 0x02, 0x03, 0x05, 0x09, 0x0a]) {
+    room.webSocketMessage(
+      a,
+      asArrayBuffer(dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: "bbbbbbbbbbbbbbbb", msgType })),
+    );
+  }
+  assert.equal(b.sent.length, 6, "信令白名单必须全部放行");
+  assert.equal(room.dropped, 3);
+});
+
+test("用户自建模板（无 OFFICIAL_RELAY_ONLY）仍然允许 Data 转发", () => {
+  const state = new FakeState();
+  const room = makeRoom(state);
+  const a = addPeer(state, "aaaaaaaaaaaaaaaa");
+  const b = addPeer(state, "bbbbbbbbbbbbbbbb");
+  room.webSocketMessage(
+    a,
+    asArrayBuffer(dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: "bbbbbbbbbbbbbbbb" })),
+  );
+  assert.equal(b.sent.length, 1);
+});
+
+test("纯信令 WSS + 云监测台（SIGNALING_ONLY=1）：DO 只转信令、监测路由仍开放", async () => {
+  // /health 必须同时报告官方纯信令与常规监测台能力：模式是「纯信令 + 监测台」。
+  const env = {
+    SIGNALING_ONLY: "1",
+    MESH_ROOM: { idFromName: (name) => `id:${name}`, get: () => ({ fetch: async () => new Response("ok") }) },
+  };
+  const health = await worker.fetch(fakeRequest("https://e/health", { method: "GET" }), env);
+  assert.equal(health.status, 200);
+  const body = await jsonBody(health);
+  assert.equal(body.ok, true);
+  assert.equal(body.mode, undefined, "纯信令 + 监测台不是官方无监测模式");
+  assert.equal(body.features.dashboard, true, "监测台仍开放");
+  assert.equal(body.features.signalingOnly, true, "纯信令标志必须为真");
+  assert.equal(body.features.deviceSamples, true);
+  assert.equal(body.limits.maxPeers, 64, "纯信令使用更小的默认容量");
+  assert.equal(body.limits.maxBytes, 524288);
+
+  // 监测路由仍可访问（不因纯信令被裁掉）；非 /mesh 请求也不会 404。
+  const root = await worker.fetch(fakeRequest("https://e/", { method: "GET" }), env);
+  assert.equal(root.status, 200, "面板根路径仍开放");
+
+  // DO：Data / RelayMgmt / AgentRpcStream 丢弃，信令白名单放行。
+  const state = new FakeState();
+  const room = new MeshRoom(state, { SIGNALING_ONLY: "1" });
+  assert.equal(room.signalingOnly, true);
+  const a = addPeer(state, "aaaaaaaaaaaaaaaa");
+  const b = addPeer(state, "bbbbbbbbbbbbbbbb");
+  for (const msgType of [0x04, 0x06, 0x07]) {
+    room.webSocketMessage(
+      a,
+      asArrayBuffer(dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: "bbbbbbbbbbbbbbbb", msgType })),
+    );
+  }
+  assert.equal(b.sent.length, 0, "纯信令模式不得转发业务数据/管理帧");
+  assert.equal(room.dropped, 3);
+  for (const msgType of [0x01, 0x02, 0x03, 0x05, 0x09, 0x0a]) {
+    room.webSocketMessage(
+      a,
+      asArrayBuffer(dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: "bbbbbbbbbbbbbbbb", msgType })),
+    );
+  }
+  assert.equal(b.sent.length, 6, "信令白名单必须全部放行");
+});
+
+test("官方优选清单端点：KV 有内容时返回签名清单，未绑定 / 未发布返回 404", async () => {
+  const manifest = JSON.stringify({ schemaVersion: 1, seq: 1, entries: [] });
+  const kv = {
+    get: async (key) => (key === "official-edge-ips.json" ? manifest : null),
+  };
+  const env = { OFFICIAL_MANIFEST: kv };
+  const resp = await worker.fetch(
+    fakeRequest("https://e/official-edge-ips.json", { method: "GET" }),
+    env,
+  );
+  assert.equal(resp.status, 200);
+  assert.equal(await resp.text(), manifest);
+  assert.equal(resp.headers.get("Cache-Control"), "public, max-age=300");
+
+  // 未绑定 KV：404（客户端回退其他镜像 / 缓存）。
+  const missing = await worker.fetch(
+    fakeRequest("https://e/official-edge-ips.json", { method: "GET" }),
+    {},
+  );
+  assert.equal(missing.status, 404);
+
+  // 已绑定但未发布：404。
+  const empty = await worker.fetch(
+    fakeRequest("https://e/official-edge-ips.json", { method: "GET" }),
+    { OFFICIAL_MANIFEST: { get: async () => null } },
+  );
+  assert.equal(empty.status, 404);
+});
+
+test("DO 房间级聚合限速：跨发送方共享字节 / 包数窗口", () => {
+  const state = new FakeState();
+  const room = makeRoom(state, {
+    MAX_BYTES_PER_WINDOW: "1000000",
+    MAX_PACKETS_PER_WINDOW: "1000",
+    ROOM_MAX_PACKETS_PER_WINDOW: "2",
+  });
+  const a = addPeer(state, "aaaaaaaaaaaaaaaa");
+  const c = addPeer(state, "cccccccccccccccc");
+  const b = addPeer(state, "bbbbbbbbbbbbbbbb");
+
+  room.webSocketMessage(
+    a,
+    asArrayBuffer(dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: "bbbbbbbbbbbbbbbb" })),
+  );
+  room.webSocketMessage(
+    a,
+    asArrayBuffer(dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: "bbbbbbbbbbbbbbbb" })),
+  );
+  // 房间已用满 2 包：其他发送方也被拒。
+  room.webSocketMessage(
+    c,
+    asArrayBuffer(dataFrame({ src: "cccccccccccccccc", dst: "bbbbbbbbbbbbbbbb" })),
+  );
+  assert.equal(b.sent.length, 2, "第三帧必须被房间聚合限速拒绝");
+  assert.equal(room.roomRateLimited, 1);
+
+  // 字节维：窗口上限 100B，92B 帧只允许 1 帧。
+  const state2 = new FakeState();
+  const byteRoom = makeRoom(state2, {
+    MAX_BYTES_PER_WINDOW: "1000000",
+    MAX_PACKETS_PER_WINDOW: "1000",
+    ROOM_MAX_BYTES_PER_WINDOW: "100",
+    ROOM_MAX_PACKETS_PER_WINDOW: "1000",
+  });
+  const p = addPeer(state2, "aaaaaaaaaaaaaaaa");
+  const q = addPeer(state2, "bbbbbbbbbbbbbbbb");
+  const payload = new Uint8Array(60);
+  byteRoom.webSocketMessage(
+    p,
+    asArrayBuffer(dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: "bbbbbbbbbbbbbbbb", payload })),
+  );
+  byteRoom.webSocketMessage(
+    p,
+    asArrayBuffer(dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: "bbbbbbbbbbbbbbbb", payload })),
+  );
+  assert.equal(q.sent.length, 1, "第二帧超过房间字节窗口必须被拒");
+  assert.equal(byteRoom.roomRateLimited, 1);
+});
+
+test("DO 广播独立限速：超过 BROADCAST_MAX_PACKETS_PER_WINDOW 丢弃广播但保留单播", () => {
+  const state = new FakeState();
+  const room = makeRoom(state, {
+    BROADCAST_MAX_PACKETS_PER_WINDOW: "1",
+  });
+  const a = addPeer(state, "aaaaaaaaaaaaaaaa");
+  const b = addPeer(state, "bbbbbbbbbbbbbbbb");
+  const c = addPeer(state, "cccccccccccccccc");
+
+  room.webSocketMessage(
+    a,
+    asArrayBuffer(dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: BROADCAST_HEX })),
+  );
+  room.webSocketMessage(
+    a,
+    asArrayBuffer(dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: BROADCAST_HEX })),
+  );
+  assert.equal(b.sent.length, 1, "第二条广播必须被限速丢弃");
+  assert.equal(c.sent.length, 1);
+  assert.equal(room.broadcastRateLimited, 1);
+
+  // 单播不受广播窗口影响。
+  room.webSocketMessage(
+    a,
+    asArrayBuffer(dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: "bbbbbbbbbbbbbbbb" })),
+  );
+  assert.equal(b.sent.length, 2, "单播仍应放行");
+});
+
+test("官方盲中继 DO：关闭高频常规日志（仅允许汇总异常 warn）", () => {
+  const state = new FakeState();
+  const room = makeOfficialRoom(state);
+  const a = addPeer(state, "aaaaaaaaaaaaaaaa");
+  const b = addPeer(state, "bbbbbbbbbbbbbbbb");
+  const logs = [];
+  const warns = [];
+  const origLog = console.log;
+  const origWarn = console.warn;
+  console.log = (...args) => logs.push(args.join(" "));
+  console.warn = (...args) => warns.push(args.join(" "));
+  try {
+    for (let i = 0; i < 5; i += 1) {
+      room.webSocketMessage(
+        a,
+        asArrayBuffer(dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: "bbbbbbbbbbbbbbbb" })),
+      );
+    }
+    room.webSocketMessage(
+      a,
+      asArrayBuffer(dataFrame({ src: "aaaaaaaaaaaaaaaa", dst: "bbbbbbbbbbbbbbbb", msgType: 0x02 })),
+    );
+    room.webSocketClose(a, 1000, "bye", true);
+  } finally {
+    console.log = origLog;
+    console.warn = origWarn;
+  }
+  assert.equal(logs.length, 0, `官方模式不得输出常规 console.log: ${logs.join(" | ")}`);
+  assert.equal(b.sent.length, 1, "信令仍正常转发，业务 Data 被丢弃");
+  assert.ok(warns.length <= 1, "汇总异常日志必须节流");
 });
 
 test("保留策略：Worker scheduled 入口会触发清理并写日志", async () => {
@@ -806,4 +1141,3 @@ test("保留策略：Worker scheduled 入口会触发清理并写日志", async 
   assert.ok(executed.some((sql) => sql.startsWith("DELETE FROM sessions")), "确实执行了清理");
   assert.ok(logs.some((line) => line.includes("[mh-edge] retention")), "记录了保留策略日志");
 });
-

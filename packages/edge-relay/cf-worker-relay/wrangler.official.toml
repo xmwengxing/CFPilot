@@ -1,0 +1,45 @@
+# MobiHop 官方盲中继专用配置（独立 Cloudflare Paid 账号部署）
+#
+# 与用户自建模板 `wrangler.toml` 相互独立：
+# - 不绑定 D1（无监测台 / 心跳 / 设备库，零落盘、零设备信息收集）；
+# - 不配置 Cron（scheduled 入口在官方模式下直接返回，不访问 DB）；
+# - `OFFICIAL_RELAY_ONLY=1`：仅开放 GET /health 与 /mesh/<hash> WS 升级，其余路由一律 404；
+# - 转发只放行纯信令帧（Gossip / Ping / HolePunch / Handshake / DeviceCredential / Revocation），
+#   Data / AgentRpcStream / RelayMgmt / UdpProbe 一律丢弃；
+# - 收紧限速与房间容量。
+#
+# 部署：npx wrangler deploy -c wrangler.official.toml
+# 本地联调：npx wrangler dev -c wrangler.official.toml
+
+name = "mobihop-official-edge-relay"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+workers_dev = false
+
+[durable_objects]
+bindings = [{ name = "MESH_ROOM", class_name = "MeshRoom" }]
+
+[exports.MeshRoom]
+type = "durable-object"
+storage = "sqlite"
+
+# 官方优选 IP 签名清单（`GET /official-edge-ips.json`）；由
+# `.github/workflows/official-edge-ips.yml` 或本地脚本写入。
+[[kv_namespaces]]
+binding = "OFFICIAL_MANIFEST"
+id = "2de3e84f53f644d099395d58a0d02967"
+
+# 官方限速 / 容量（可在 dashboard 或 `wrangler deploy -c wrangler.official.toml --var` 覆盖）。
+# ⚠️ 必须与 src/index.ts 的 OFFICIAL_DEFAULT_* 常量一致。
+[vars]
+OFFICIAL_RELAY_ONLY = "1"
+WINDOW_MS = "1000"
+MAX_BYTES_PER_WINDOW = "524288"        # 每连接 512 KiB/s
+MAX_PACKETS_PER_WINDOW = "1000"        # 每连接 1000 pkt/s
+ROOM_MAX_BYTES_PER_WINDOW = "1048576"  # 单房间聚合 1 MiB/s
+ROOM_MAX_PACKETS_PER_WINDOW = "2000"   # 单房间聚合 2000 pkt/s
+BROADCAST_MAX_PACKETS_PER_WINDOW = "20"
+MAX_PEERS_PER_ROOM = "64"
+
+# 生产请绑定自定义域（WSS URL 使用该域名；证书由 CF 自动签发）。
+# routes = [{ pattern = "edge.example.com", custom_domain = true }]

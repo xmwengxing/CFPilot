@@ -320,8 +320,7 @@ func DecodePunchMessage(b []byte) (*PunchMessage, error) {
 // （对齐 MobiHop punch_runtime.rs `encode_punch_payload`）。
 //
 // 一条 UDP 打洞信令必须装进一个 32B 头的报文（帧体上限 MaxPayload），
-// 对称 NAT 的端口喷洒很容易把候选表撑爆，所以本仓库给候选列表留 512B
-// （`MaxPunchPayload`）。裁剪顺序决定打洞成败：
+// 候选列表膨大时按 `MaxPunchPayload`（对齐上游 1200B）裁剪。裁剪顺序决定打洞成败：
 // - `ServerReflexive` 候选是打洞的**唯一有效目标**，必须最后才丢；
 // - Host 候选直连几乎打不通，被裁掉只是少一条尝试；
 // - 如果从尾部逐个 pop，会先吃掉**真正的反射地址**，只留下永远打不通的局域网地址，

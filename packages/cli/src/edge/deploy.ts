@@ -74,6 +74,8 @@ export interface EdgeDeployOptions {
   skipProbe?: boolean
   /** 只打印计划，不写 Cloudflare（默认 false） */
   dryRun?: boolean
+  /** 纯信令模式（SIGNALING_ONLY=1）：仅转发信令帧，保留监测台与 D1 */
+  signalingOnly?: boolean
   /** 限速/容量 vars（字符串值） */
   limits?: {
     windowMs?: string
@@ -526,6 +528,8 @@ export async function deployEdgeRelay(
     { name: 'MAX_BYTES_PER_WINDOW', type: 'plain_text', text: opts.limits?.maxBytesPerWindow ?? '4194304' },
     { name: 'MAX_PACKETS_PER_WINDOW', type: 'plain_text', text: opts.limits?.maxPacketsPerWindow ?? '8000' },
     { name: 'MAX_PEERS_PER_ROOM', type: 'plain_text', text: opts.limits?.maxPeersPerRoom ?? '512' },
+    // 纯信令模式：每次部署都显式写入 "1"/"0"，避免上次开启后无法关闭。
+    { name: 'SIGNALING_ONLY', type: 'plain_text', text: opts.signalingOnly ? '1' : '0' },
   ]
   const doExports = {
     [DEFAULT_DO_CLASS]: { type: 'durable-object' as const, state: 'created' as const, storage: 'sqlite' as const },

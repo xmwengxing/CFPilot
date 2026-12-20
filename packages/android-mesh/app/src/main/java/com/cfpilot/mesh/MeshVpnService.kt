@@ -78,6 +78,14 @@ class MeshVpnService : VpnService() {
                 .addAddress(vip, 24)
                 .addRoute(subnet, 24)
                 .addDnsServer("1.1.1.1")
+            // 把本应用排除在 VPN 路由之外：Go 侧的 UDP/TCP/STUN 底层socket
+            // 必须走物理网络，否则会被自己的 TUN 捕获形成路由回环
+            // （对齐 MobiHop 的 transport protect 语义）。
+            try {
+                builder.addDisallowedApplication(packageName)
+            } catch (e: Exception) {
+                Log.w(TAG, "排除本应用流量失败", e)
+            }
             val pfd = builder.establish() ?: throw IllegalStateException("VpnService 授权失败")
             tun = pfd
 

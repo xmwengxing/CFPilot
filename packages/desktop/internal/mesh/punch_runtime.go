@@ -664,6 +664,50 @@ func (m *meshLifecycle) encodePunchFrame(dst NodeID, msg *PunchMessage) ([]byte,
 	}).Encode()
 }
 
+// noteLinkNotDirect 在链路已不再是直连时清掉上一轮打洞的「已直连」状态，
+// 让后续经中继的会话还能重新发起打洞（对齐 MobiHop `note_link_not_direct`）。
+// 旧实现里 result 一旦写成 direct 就永不复位，直连失效回退中继后永远不会再打洞。
+func (m *meshLifecycle) noteLinkNotDirect(peer NodeID) {
+	m.punchMu.Lock()
+	if run := m.punch[peer]; run != nil {
+		run.result = ""
+		run.acked = false
+		run.requestNonce = 0
+		run.requestUntil = time.Time{}
+		run.probeNonce = 0
+		run.probeUntil = time.Time{}
+		run.probeKind = ""
+	}
+	m.punchMu.Unlock()
+}
+
+// waitBootStun 在首轮 STUN 探测结束前稍等，避免对称 NAT 在 STUN 学到当前
+// 映射端口之前抢先发出 PunchRequest，把候选锁死在旧映射上。
+// 回环地址或显式关闭 STUN 时立即返回（测试与服务端本机场景不等待）。
+func (m *meshLifecycle) waitBootStun(ctx context.Context) bool {
+	m.mu.Lock()
+	ready := m.stunReady
+	hub := m.hub
+	m.mu.Unlock()
+	if len(m.cfg.StunServers) == 0 || hub == nil || ready == nil {
+		return true
+	}
+	if addr := hub.LocalAddr(); addr == nil || addr.IP.IsLoopback() {
+		return true
+	}
+	timeout := time.Duration(m.cfg.StunProbeTimeoutMS)*time.Millisecond*4 + 2*stunMinResolveBudget + 4*time.Second
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case <-ready:
+		return true
+	case <-timer.C:
+		return false
+	case <-ctx.Done():
+		return false
+	}
+}
+
 // startPunch 经现有链路（通常是中继）启动持续打洞循环。
 func (m *meshLifecycle) startPunch(peer NodeID, via PeerLink) {
 	if m.cfg.DisablePunch || via == nil || !via.IsRelayed() {
@@ -678,6 +722,16 @@ func (m *meshLifecycle) startPunch(peer NodeID, via PeerLink) {
 	}
 	m.punchMu.Lock()
 	run := m.ensurePunchRunLocked(peer)
+	if run.result == "direct" || run.acked {
+		// 当前链路已是中继，旧轮次的直连结论不再成立：清掉后再开始新一轮。
+		run.result = ""
+		run.acked = false
+		run.requestNonce = 0
+		run.requestUntil = time.Time{}
+		run.probeNonce = 0
+		run.probeUntil = time.Time{}
+		run.probeKind = ""
+	}
 	if run.retrying {
 		m.punchMu.Unlock()
 		return
@@ -735,6 +789,9 @@ func (m *meshLifecycle) punchLoop(ctx context.Context, peer NodeID, run *punchRu
 
 // punchOnce 发一轮 PunchRequest，返回是否已送出信令。
 func (m *meshLifecycle) punchOnce(ctx context.Context, peer NodeID, via PeerLink, run *punchRun, round uint32) bool {
+	if !m.waitBootStun(ctx) {
+		return false
+	}
 	cands := m.localCandidates()
 	if ctx.Err() != nil || len(cands) == 0 {
 		return false

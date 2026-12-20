@@ -55,6 +55,7 @@ deploy 选项:
   --max-bytes <n>        窗口字节上限（默认 4194304 = 4 MiB/s）
   --max-packets <n>      窗口包数上限（默认 8000）
   --max-peers <n>        单房间连接上限（默认 512）
+  --signaling-only       纯信令模式：只转发信令帧，不转发数据帧
   --json                 以 JSON 输出（秘密仍只写文件，不进入 JSON）
 
 prune 选项:
@@ -271,6 +272,7 @@ export async function runEdgeCommand(args: ParsedArgs): Promise<void> {
       allowNoBackup: flagBool(args, 'allow-no-backup'),
       skipProbe: flagBool(args, 'skip-probe'),
       dryRun: flagBool(args, 'dry-run'),
+      signalingOnly: flagBool(args, 'signaling-only'),
       zoneId: zoneId || undefined,
       limits: {
         windowMs: flagNumber(args, 'window-ms', 1000).toString(),

@@ -86,6 +86,53 @@ func (w *WsUrl) tcpTarget() string {
 	return net.JoinHostPort(host, strconv.Itoa(w.Port))
 }
 
+// WsConnOptions 是 WSS 建链与心跳参数（对齐 MobiHop PLAT-3）。
+type WsConnOptions struct {
+	// AuthTimeout 是 TCP 拨号 + TLS + WS Upgrade 的总超时，默认 5s。
+	AuthTimeout time.Duration
+	// PingInterval 是发送 WS Ping 的间隔；0 表示关闭心跳（需显式 DisablePing）。
+	PingInterval time.Duration
+	// PingTimeout 是等待 Pong / 任意入站帧的最长时间，超时主动关闭连接让上层重建。
+	PingTimeout time.Duration
+	// DisablePing 显式关闭心跳（与零值 options 区分）。
+	DisablePing bool
+}
+
+// DefaultWsConnOptions 返回默认参数：认证 5s、心跳 15s、超时 45s。
+func DefaultWsConnOptions() WsConnOptions {
+	return WsConnOptions{
+		AuthTimeout:  5 * time.Second,
+		PingInterval: 15 * time.Second,
+		PingTimeout:  45 * time.Second,
+	}
+}
+
+func (o WsConnOptions) normalized() WsConnOptions {
+	if o.AuthTimeout <= 0 {
+		o.AuthTimeout = 5 * time.Second
+	}
+	if o.DisablePing {
+		o.PingInterval = 0
+		if o.PingTimeout <= 0 {
+			o.PingTimeout = 60 * time.Second
+		}
+		return o
+	}
+	if o.PingInterval <= 0 {
+		o.PingInterval = 15 * time.Second
+	}
+	if o.PingTimeout <= 0 {
+		o.PingTimeout = 3 * o.PingInterval
+		if o.PingTimeout < 30*time.Second {
+			o.PingTimeout = 30 * time.Second
+		}
+	}
+	if o.PingTimeout < 2*o.PingInterval {
+		o.PingTimeout = 2 * o.PingInterval
+	}
+	return o
+}
+
 // WsConn 封装到盲中继的 WebSocket 连接。
 type WsConn struct {
 	conn    *websocket.Conn
@@ -97,6 +144,57 @@ type WsConn struct {
 	// 于是第二次读取就把整个 meshd 进程打崩。这里记住永久失败状态，
 	// 之后所有 Recv/Send 都直接返回错误，不再触碰底层连接。
 	failed atomic.Bool
+	// closeOnce 保证心跳超时、收发失败、上层关闭并发时只关一次底层连接。
+	closeOnce sync.Once
+	closeErr  error
+	closeDone chan struct{}
+	lastRx    atomic.Int64 // UnixNano，收到任意数据/控制帧时更新
+	opts      WsConnOptions
+}
+
+func (c *WsConn) fail() {
+	c.failed.Store(true)
+	_ = c.Close()
+}
+
+func (c *WsConn) touchRx() {
+	c.lastRx.Store(time.Now().UnixNano())
+}
+
+// startHeartbeat 发送 WS Ping 并在 Pong/入站帧超时后关闭底层连接，
+// 让 recv 循环失败并触发上层重建（半开连接不会永久挂住）。
+func (c *WsConn) startHeartbeat() {
+	if c.opts.DisablePing || c.opts.PingInterval <= 0 {
+		return
+	}
+	readWindow := c.opts.PingTimeout
+	if readWindow <= 0 {
+		readWindow = 60 * time.Second
+	}
+	_ = c.conn.SetReadDeadline(time.Now().Add(readWindow))
+	go func() {
+		ticker := time.NewTicker(c.opts.PingInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-c.closeDone:
+				return
+			case <-ticker.C:
+				if c.failed.Load() {
+					return
+				}
+				last := time.Unix(0, c.lastRx.Load())
+				if time.Since(last) > c.opts.PingTimeout {
+					c.fail()
+					return
+				}
+				if err := c.conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(3*time.Second)); err != nil {
+					c.fail()
+					return
+				}
+			}
+		}
+	}()
 }
 
 // failedErr 是连接失败后的固定错误（recv 循环会按错误退出/回退，而不是重试死循环）。
@@ -111,10 +209,17 @@ var errWsFailed = fmt.Errorf("mesh ws: 连接已失败，不再读写")
 //   - 证书按原始域名校验（不跳过）
 //
 // pinning 默认关闭（用户决策：TLS 仅伪装、身份靠 Noise）。
-func DialWss(ctx context.Context, u *WsUrl, rootCAs *x509.CertPool) (*WsConn, error) {
+func DialWss(ctx context.Context, u *WsUrl, rootCAs *x509.CertPool, optsList ...WsConnOptions) (*WsConn, error) {
 	if u == nil {
 		return nil, fmt.Errorf("mesh ws: nil WsUrl")
 	}
+	opts := DefaultWsConnOptions()
+	if len(optsList) > 0 {
+		opts = optsList[0].normalized()
+	}
+	authCtx, cancelAuth := context.WithTimeout(ctx, opts.AuthTimeout)
+	defer cancelAuth()
+
 	var stopClosing func() bool
 	dialer := websocket.Dialer{
 		NetDialContext: func(dialCtx context.Context, network, _ string) (net.Conn, error) {
@@ -123,7 +228,7 @@ func DialWss(ctx context.Context, u *WsUrl, rootCAs *x509.CertPool) (*WsConn, er
 			conn, err := d.DialContext(dialCtx, network, u.tcpTarget())
 			if err == nil {
 				// HTTP Upgrade 读取响应时不会轮询 ctx，关连接才能立即取消这一步。
-				stopClosing = context.AfterFunc(ctx, func() { _ = conn.Close() })
+				stopClosing = context.AfterFunc(authCtx, func() { _ = conn.Close() })
 			}
 			return conn, err
 		},
@@ -132,7 +237,7 @@ func DialWss(ctx context.Context, u *WsUrl, rootCAs *x509.CertPool) (*WsConn, er
 			RootCAs:    rootCAs,
 			MinVersion: tls.VersionTLS12,
 		},
-		HandshakeTimeout: 15 * time.Second,
+		HandshakeTimeout: opts.AuthTimeout,
 	}
 	reqHeader := http.Header{}
 	reqHeader.Set("Host", u.Host) // Host 头用原域名（gorilla 通常自动，这里显式保证）
@@ -146,21 +251,50 @@ func DialWss(ctx context.Context, u *WsUrl, rootCAs *x509.CertPool) (*WsConn, er
 	}
 	wsURL := "wss://" + net.JoinHostPort(u.Host, strconv.Itoa(u.Port)) + path
 
-	conn, _, err := dialer.DialContext(ctx, wsURL, reqHeader)
+	conn, _, err := dialer.DialContext(authCtx, wsURL, reqHeader)
 	if stopClosing != nil {
 		stopClosing()
 	}
-	if ctx.Err() != nil {
+	if authCtx.Err() != nil {
 		if conn != nil {
 			_ = conn.Close()
 		}
-		return nil, ctx.Err()
+		return nil, fmt.Errorf("mesh ws: 建链中断: %w", authCtx.Err())
 	}
 	if err != nil {
 		return nil, fmt.Errorf("mesh ws: 拨号失败: %w", err)
 	}
 	conn.SetReadLimit(MaxFrame)
-	return &WsConn{conn: conn, url: u}, nil
+	wc := &WsConn{
+		conn:      conn,
+		url:       u,
+		closeDone: make(chan struct{}),
+		opts:      opts,
+	}
+	wc.touchRx()
+	readWindow := opts.PingTimeout
+	if opts.DisablePing || readWindow <= 0 {
+		readWindow = 60 * time.Second
+	}
+	conn.SetReadDeadline(time.Now().Add(readWindow))
+	// 对端 Ping 自动回 Pong（3s 写超时），同时刷新最近接收时间。
+	conn.SetPingHandler(func(appData string) error {
+		wc.touchRx()
+		_ = conn.SetReadDeadline(time.Now().Add(readWindow))
+		err := conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(3*time.Second))
+		if err == websocket.ErrCloseSent {
+			return nil
+		}
+		return err
+	})
+	// Pong 表示链路仍然存活；刷新读超时，避免仅靠控制帧保活的连接被误杀。
+	conn.SetPongHandler(func(string) error {
+		wc.touchRx()
+		_ = conn.SetReadDeadline(time.Now().Add(readWindow))
+		return nil
+	})
+	wc.startHeartbeat()
+	return wc, nil
 }
 
 // SendFrame 发送一帧（1 WS Binary 消息 = 1 帧，契约 §6.3）。
@@ -185,8 +319,7 @@ func (c *WsConn) SendFrame(ctx context.Context, data []byte) error {
 	}
 	_ = c.conn.SetWriteDeadline(deadline)
 	if err := c.conn.WriteMessage(websocket.BinaryMessage, data); err != nil {
-		c.failed.Store(true)
-		_ = c.conn.Close()
+		c.fail()
 		return fmt.Errorf("mesh ws: 发送失败: %w", err)
 	}
 	return nil
@@ -198,26 +331,45 @@ func (c *WsConn) RecvFrame(ctx context.Context) ([]byte, error) {
 	if c.failed.Load() || c.conn == nil {
 		return nil, errWsFailed
 	}
-	_ = c.conn.SetReadDeadline(time.Now().Add(60 * time.Second))
+	readWindow := time.Duration(0)
+	if c.opts.PingTimeout > 0 {
+		readWindow = c.opts.PingTimeout
+	}
+	if readWindow <= 0 {
+		readWindow = 60 * time.Second
+	}
+	_ = c.conn.SetReadDeadline(time.Now().Add(readWindow))
 	typ, data, err := c.conn.ReadMessage()
 	if err != nil {
 		// 永久失败：gorilla 不允许在失败连接上再次 ReadMessage（会 panic）。
-		c.failed.Store(true)
+		c.fail()
 		return nil, fmt.Errorf("mesh ws: 接收失败: %w", err)
 	}
+	c.touchRx()
 	if typ != websocket.BinaryMessage {
-		c.failed.Store(true)
+		c.fail()
 		return nil, fmt.Errorf("mesh ws: 非 Binary 消息（type=%d）", typ)
 	}
 	if len(data) > MaxFrame {
-		c.failed.Store(true)
+		c.fail()
 		return nil, fmt.Errorf("mesh ws: 帧 %d 字节超过 %d", len(data), MaxFrame)
 	}
 	return data, nil
 }
 
 // Close 关闭连接。
-func (c *WsConn) Close() error { return c.conn.Close() }
+func (c *WsConn) Close() error {
+	c.failed.Store(true)
+	c.closeOnce.Do(func() {
+		if c.closeDone != nil {
+			close(c.closeDone)
+		}
+		if c.conn != nil {
+			c.closeErr = c.conn.Close()
+		}
+	})
+	return c.closeErr
+}
 
 // RelayRoomURL 构造盲中继房间 URL（契约 §1.5 / edge README）。
 // networkHash: 8-64 位小写 hex；peerID: 16 位小写 hex。

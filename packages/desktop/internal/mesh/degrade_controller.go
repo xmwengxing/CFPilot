@@ -38,6 +38,7 @@ type DegradeController struct {
 	// 即「优选入口 IP」能力（WsUrl.ConnectIP）。
 	relayConnectIP     string
 	rootCAs            *x509.CertPool
+	wsOptions          WsConnOptions
 	room               sharedRoomLinkProvider
 	sharedRoomRequired bool
 	verbose            bool
@@ -87,6 +88,11 @@ func NewDegradeController(selfID NodeID, probes *ProbeTracker, relayDomain, rela
 
 func (c *DegradeController) SetSwitchFn(fn func(NodeID, PeerLink, TransportKind)) { c.switchFn = fn }
 func (c *DegradeController) SetCloseWssFn(fn func(NodeID))                        { c.closeWssFn = fn }
+func (c *DegradeController) SetWsConnOptions(opts WsConnOptions) {
+	c.mu.Lock()
+	c.wsOptions = opts
+	c.mu.Unlock()
+}
 
 func (c *DegradeController) SetWssRoom(room sharedRoomLinkProvider) {
 	c.mu.Lock()
@@ -140,6 +146,22 @@ func (c *DegradeController) IsDirectLocked(id NodeID) bool {
 	defer c.mu.Unlock()
 	p := c.peers[id]
 	return p != nil && p.directLocked && p.activeKind == TransportUDP
+}
+
+// ClearDirectLock 解除直连锁定：链路活性摘除或强制降级中继时使用。
+func (c *DegradeController) ClearDirectLock(id NodeID) {
+	c.mu.Lock()
+	if p := c.peers[id]; p != nil {
+		p.directLocked = false
+	}
+	c.mu.Unlock()
+}
+
+// ForceWSS 无条件把某对端切到 WSS 中继（即使此前已锁定直连）。
+// 直连活性超时后由生命周期调用；成功返回后 activeKind 已是 WSS。
+func (c *DegradeController) ForceWSS(ctx context.Context, id NodeID) error {
+	c.ClearDirectLock(id)
+	return c.switchToWSS(ctx, id)
 }
 
 func (c *DegradeController) AddPeerWithoutUDP(id NodeID, kind TransportKind) {
@@ -242,13 +264,16 @@ func (c *DegradeController) tick(ctx context.Context) {
 		if p.activeKind == TransportWSS && p.udpAddr == "" {
 			continue
 		}
-		// 每 1s 发链路探针（对齐 MobiHop：UDP 档位发 0x03 Ping 做 RTT/丢包测量，
-		// WSS 档位发 0x08 UdpProbe 做回切验证）。两者共用 ProbeTracker。
-		// ⚠️ 必须在 UDP 档位也发 —— 否则样本恒为 0，降级判据永远不触发（真机暴露）。
-		_, _ = c.probes.SendProbe(ctx, id)
-		_ = p // p 保留供后续档位特化
 	}
 	c.mu.Unlock()
+
+	// 探针发送可能阻塞，不能持有控制器锁；单次发送限时 3s（对齐上游
+	// LINK_PROBE_SEND_TIMEOUT），避免慢网卡把整个降级循环卡死。
+	for _, id := range ids {
+		probeCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
+		_, _ = c.probes.SendProbe(probeCtx, id)
+		cancel()
+	}
 
 	if grace {
 		return // 启动宽限：只发探针建窗口，不判据
@@ -302,6 +327,11 @@ func (c *DegradeController) switchToWSS(ctx context.Context, id NodeID) error {
 		link := room.PeerLinkFor(id)
 		c.AddPeerWithoutUDP(id, TransportWSS)
 		c.mu.Lock()
+		// 强制降级时之前可能仍标记 directLocked，这里一并清掉，避免
+		// AddPeerWithoutUDP 的锁保护把中继挡回去。
+		if p := c.peers[id]; p != nil {
+			p.directLocked = false
+		}
 		switchFn := c.switchFn
 		c.mu.Unlock()
 		c.policy.BeginCooldown(id)
@@ -331,7 +361,10 @@ func (c *DegradeController) switchToWSS(ctx context.Context, id NodeID) error {
 	if c.relayConnectIP != "" {
 		parsed = parsed.WithConnectIP(c.relayConnectIP)
 	}
-	conn, err := DialWss(ctx, parsed, c.rootCAs)
+	c.mu.Lock()
+	wsOpts := c.wsOptions
+	c.mu.Unlock()
+	conn, err := DialWss(ctx, parsed, c.rootCAs, wsOpts)
 	if err != nil {
 		return err
 	}
@@ -346,6 +379,7 @@ func (c *DegradeController) switchToWSS(ctx context.Context, id NodeID) error {
 	}
 	p.wssLink = wss
 	p.activeKind = TransportWSS
+	p.directLocked = false
 	switchFn := c.switchFn
 	c.mu.Unlock()
 

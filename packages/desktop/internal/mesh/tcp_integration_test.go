@@ -74,10 +74,12 @@ func TestMeshTCPDirectConnectsAndCarriesData(t *testing.T) {
 	assertMeshPacket(t, listenerTun, dialerTun, toDialer)
 }
 
-// TestMeshTCPListenDisabledByDefault 验证不配置 TCPListen 时不监听 TCP。
-func TestMeshTCPListenDisabledByDefault(t *testing.T) {
+// TestMeshTCPListenDisabledExplicitly 验证显式关闭 TCPListenEnabled 时不监听 TCP。
+func TestMeshTCPListenDisabledExplicitly(t *testing.T) {
 	cfg := lifecycleTestConfig(lifecycleTestIdentity(t, 33), "10.99.0.11")
 	cfg.RelayDomain = ""
+	disabled := false
+	cfg.TCPListenEnabled = &disabled
 	lifecycle := &meshLifecycle{cfg: cfg, tunOverride: newLifecycleTestTun()}
 	if err := lifecycle.Start(t.Context()); err != nil {
 		t.Fatalf("启动失败: %v", err)
@@ -87,7 +89,28 @@ func TestMeshTCPListenDisabledByDefault(t *testing.T) {
 	lifecycle.mu.Lock()
 	defer lifecycle.mu.Unlock()
 	if lifecycle.tcpListen != nil {
-		t.Fatal("未配置 TCPListen 时不应启动 TCP 监听")
+		t.Fatal("显式关闭 TCPListenEnabled 时不应启动 TCP 监听")
+	}
+}
+
+// TestMeshTCPListenEnabledByDefault 验证未配置 TCPListen 时默认复用 UDP 监听端口。
+func TestMeshTCPListenEnabledByDefault(t *testing.T) {
+	cfg := lifecycleTestConfig(lifecycleTestIdentity(t, 34), "10.99.0.12")
+	cfg.RelayDomain = ""
+	lifecycle := &meshLifecycle{cfg: cfg, tunOverride: newLifecycleTestTun()}
+	if err := lifecycle.Start(t.Context()); err != nil {
+		t.Fatalf("启动失败: %v", err)
+	}
+	t.Cleanup(func() { _ = lifecycle.Stop() })
+
+	lifecycle.mu.Lock()
+	ln := lifecycle.tcpListen
+	lifecycle.mu.Unlock()
+	if ln == nil {
+		t.Fatal("默认应启动 TCP 直连回退监听")
+	}
+	if got := ln.tcpListenPort(); got <= 0 {
+		t.Fatalf("默认 TCP 监听端口非法: %d", got)
 	}
 }
 

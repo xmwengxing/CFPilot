@@ -32,16 +32,53 @@ export const OFF = {
 } as const;
 
 /**
- * MobiHop 消息类型白名单（0x01..0x08；未知类型按 Rust `MessageType::try_from` 拒绝）。
+ * MobiHop 消息类型白名单（0x01..0x0A；未知类型按 Rust `MessageType::try_from` 拒绝）。
  *
  * ISS-P1-08 ②：`0x08 UdpProbe` 是合法注册类型（mobihop-proto/src/header.rs），
  * 解析必须与 Rust 侧一致接受；但它**不经中继/多跳**（仅对端直连 UDP），
  * 转发决策里一律丢弃（见 `decideForward`）。
+ *
+ * ADR-0022：`0x09 DeviceCredential` / `0x0A Revocation` 也是合法注册类型。
  */
-export const MESSAGE_TYPES = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08] as const;
+export const MESSAGE_TYPES = [0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a] as const;
 
+/** `MessageType::Handshake`（0x01）。 */
+export const MSG_TYPE_HANDSHAKE = 0x01;
+/** `MessageType::Gossip`（0x02）。 */
+export const MSG_TYPE_GOSSIP = 0x02;
+/** `MessageType::Ping`（0x03）。 */
+export const MSG_TYPE_PING = 0x03;
+/** `MessageType::Data`（0x04）。 */
+export const MSG_TYPE_DATA = 0x04;
+/** `MessageType::HolePunch`（0x05）。 */
+export const MSG_TYPE_HOLE_PUNCH = 0x05;
+/** `MessageType::RelayMgmt`（0x06）。 */
+export const MSG_TYPE_RELAY_MGMT = 0x06;
+/** `MessageType::AgentRpcStream`（0x07）。 */
+export const MSG_TYPE_AGENT_RPC_STREAM = 0x07;
 /** `MessageType::UdpProbe`（0x08）：仅对端直连 UDP，中继收到必须丢弃。 */
 export const MSG_TYPE_UDP_PROBE = 0x08;
+/** `MessageType::DeviceCredential`（0x09）。 */
+export const MSG_TYPE_DEVICE_CREDENTIAL = 0x09;
+/** `MessageType::Revocation`（0x0A）。 */
+export const MSG_TYPE_REVOCATION = 0x0a;
+
+/**
+ * 官方盲中继（`OFFICIAL_RELAY_ONLY=1`）纯信令白名单：
+ * 仅允许发现/保活/握手/入网凭据/吊销控制帧经过；业务数据与 Agent RPC 等一律丢弃。
+ */
+export const SIGNALING_MESSAGE_TYPES = [
+  MSG_TYPE_HANDSHAKE,
+  MSG_TYPE_GOSSIP,
+  MSG_TYPE_PING,
+  MSG_TYPE_HOLE_PUNCH,
+  MSG_TYPE_DEVICE_CREDENTIAL,
+  MSG_TYPE_REVOCATION,
+] as const;
+
+export function isSignalingMessageType(msgType: number): boolean {
+  return (SIGNALING_MESSAGE_TYPES as readonly number[]).includes(msgType);
+}
 
 /** FLAG_RELAYED（bit1）：本帧经过中继。 */
 export const FLAG_RELAYED = 0x02;
@@ -145,10 +182,16 @@ export type DropReason =
   | "ttl_exhausted"
   | "src_mismatch"
   | "udp_probe_not_relayed"
+  | "signaling_only"
   | "self_unicast"
   | "unknown_target"
   | "no_members"
   | "invalid_target";
+
+export interface ForwardOptions {
+  /** 官方纯信令模式：仅放行 {@link SIGNALING_MESSAGE_TYPES}，丢弃 Data / AgentRpcStream / RelayMgmt。 */
+  readonly signalingOnly?: boolean;
+}
 
 export type ForwardDecision =
   | { kind: "unicast"; target: string }
@@ -170,6 +213,7 @@ export function decideForward(
   parsed: ParsedFrame,
   senderPeerId: string,
   peerIds: ReadonlySet<string> | readonly string[],
+  options: ForwardOptions = {},
 ): ForwardDecision {
   if (parsed.ttl <= 1) {
     return { kind: "drop", reason: "ttl_exhausted" };
@@ -181,6 +225,10 @@ export function decideForward(
   if (parsed.msgType === MSG_TYPE_UDP_PROBE) {
     // 0x08 UdpProbe 仅对端直连 UDP（mobihop-proto header.rs：中继收到应直接丢弃）。
     return { kind: "drop", reason: "udp_probe_not_relayed" };
+  }
+  if (options.signalingOnly && !isSignalingMessageType(parsed.msgType)) {
+    // 官方默认盲中继只做纯信令：Data / AgentRpcStream / RelayMgmt 等一律丢弃。
+    return { kind: "drop", reason: "signaling_only" };
   }
   const list = Array.isArray(peerIds) ? (peerIds as readonly string[]) : null;
   const set = list ? null : (peerIds as ReadonlySet<string>);

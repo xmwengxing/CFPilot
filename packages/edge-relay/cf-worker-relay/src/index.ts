@@ -30,7 +30,7 @@ import {
 export interface Env {
   /** wrangler.toml 中的 Durable Object 绑定：一个房间一个实例。 */
   MESH_ROOM: DurableObjectNamespace;
-  /** D1 监测数据库绑定。 */
+  /** D1 监测数据库绑定（官方盲中继模式不绑定、路径上不访问）。 */
   DB: D1Database;
   /** 监测上报令牌（secret）；未设置时监测端点返回 503。 */
   MONITOR_TOKEN?: string;
@@ -38,10 +38,21 @@ export interface Env {
   MONITOR_SETUP_TOKEN?: string;
   /** 版本号（plain_text）；缺省用内置常量。 */
   EDGE_VERSION?: string;
-  /** 每连接滑动窗口（字符串形式的整数；缺省见 DEFAULT_LIMITS）。 */
+  /** 官方盲中继专用模式（"1"/"true"）：剥离监测台与 D1，仅开放 /health 与 /mesh/*。 */
+  OFFICIAL_RELAY_ONLY?: string;
+  /** 纯信令模式（"1"/"true"）：仅转发信令帧，保留监测台与 D1。 */
+  SIGNALING_ONLY?: string;
+  /** 官方优选清单 KV（可选）：绑定后 `GET /official-edge-ips.json` 返回签名清单。 */
+  OFFICIAL_MANIFEST?: KVNamespace;
+  /** 每连接滑动窗口（字符串形式的整数；缺省见 DEFAULT_LIMITS / OFFICIAL_DEFAULT_LIMITS）。 */
   WINDOW_MS?: string;
   MAX_BYTES_PER_WINDOW?: string;
   MAX_PACKETS_PER_WINDOW?: string;
+  /** 房间级聚合滑动窗口（跨全部发送方）。 */
+  ROOM_MAX_BYTES_PER_WINDOW?: string;
+  ROOM_MAX_PACKETS_PER_WINDOW?: string;
+  /** 广播帧独立限速（房间级）。 */
+  BROADCAST_MAX_PACKETS_PER_WINDOW?: string;
   /** 单房间 WebSocket 连接上限。 */
   MAX_PEERS_PER_ROOM?: string;
 }
@@ -66,7 +77,28 @@ const DEFAULT_LIMITS: RateLimits = {
   maxBytes: 4 * 1024 * 1024,
   maxPackets: 8000,
 };
+/** 官方盲中继默认每连接限速：512 KiB/s、1000 pkt/s。 */
+const OFFICIAL_DEFAULT_LIMITS: RateLimits = {
+  windowMs: 1000,
+  maxBytes: 512 * 1024,
+  maxPackets: 1000,
+};
+/** 用户自建模板默认房间级聚合限速：8 MiB/s、16000 pkt/s（2× 单连接上限 × 合理并发）。 */
+const DEFAULT_ROOM_LIMITS: RateLimits = {
+  windowMs: 1000,
+  maxBytes: 8 * 1024 * 1024,
+  maxPackets: 16_000,
+};
+/** 官方盲中继房间级聚合限速：1 MiB/s、2000 pkt/s。 */
+const OFFICIAL_DEFAULT_ROOM_LIMITS: RateLimits = {
+  windowMs: 1000,
+  maxBytes: 1024 * 1024,
+  maxPackets: 2000,
+};
+const DEFAULT_BROADCAST_MAX_PACKETS = 40;
+const OFFICIAL_DEFAULT_BROADCAST_MAX_PACKETS = 20;
 const DEFAULT_MAX_PEERS = 512;
+const OFFICIAL_DEFAULT_MAX_PEERS = 64;
 const MAX_PEERS_HARD_CAP = 4096;
 const EDGE_VERSION = "2026.12.3";
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -84,6 +116,8 @@ const SAMPLE_RETENTION_DAYS = 7;
 const OFFLINE_DEVICE_RETENTION_DAYS = 90;
 /** 过期会话清理阈值（毫秒）；会话 TTL 是 7 天，这里留 1 天冗余。 */
 const SESSION_RETENTION_MS = 8 * 24 * 60 * 60 * 1000;
+/** 会话过期后保留的冗余时间（毫秒）：TTL 7 天，过期满 1 天后才清理行。 */
+const SESSION_EXPIRED_GRACE_MS = SESSION_RETENTION_MS - SESSION_TTL_MS;
 
 function envInt(raw: string | undefined, fallback: number, min: number, max: number): number {
   const value = Number(raw);
@@ -93,12 +127,67 @@ function envInt(raw: string | undefined, fallback: number, min: number, max: num
   return Math.min(Math.floor(value), max);
 }
 
+/** 官方盲中继模式（OFFICIAL_RELAY_ONLY=1/true）：解除 D1 / 监测台依赖。 */
+export function isOfficialOnly(env: Env): boolean {
+  const raw = (env.OFFICIAL_RELAY_ONLY ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true";
+}
+
+/** 纯信令模式（SIGNALING_ONLY=1/true）：仅转发信令帧，保留监测台 / D1。 */
+export function isSignalingOnly(env: Env): boolean {
+  const raw = (env.SIGNALING_ONLY ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true";
+}
+
+/** 官方模式与纯信令模式都使用更小的默认限速 / 房间容量。 */
+function usesTightLimits(env: Env): boolean {
+  return isOfficialOnly(env) || isSignalingOnly(env);
+}
+
+/** 是否只转发信令帧：官方模式始终为纯信令；用户自建可用 SIGNALING_ONLY 单独开启。 */
+function signalingOnlyEnabled(env: Env): boolean {
+  return isOfficialOnly(env) || isSignalingOnly(env);
+}
+
 function limitsFromEnv(env: Env): RateLimits {
+  const base = usesTightLimits(env) ? OFFICIAL_DEFAULT_LIMITS : DEFAULT_LIMITS;
   return {
-    windowMs: envInt(env.WINDOW_MS, DEFAULT_LIMITS.windowMs, 1, 60_000),
-    maxBytes: envInt(env.MAX_BYTES_PER_WINDOW, DEFAULT_LIMITS.maxBytes, 32, 1 << 30),
-    maxPackets: envInt(env.MAX_PACKETS_PER_WINDOW, DEFAULT_LIMITS.maxPackets, 1, 1_000_000),
+    windowMs: envInt(env.WINDOW_MS, base.windowMs, 1, 60_000),
+    maxBytes: envInt(env.MAX_BYTES_PER_WINDOW, base.maxBytes, 32, 1 << 30),
+    maxPackets: envInt(env.MAX_PACKETS_PER_WINDOW, base.maxPackets, 1, 1_000_000),
   };
+}
+
+function roomLimitsFromEnv(env: Env): RateLimits {
+  const base = usesTightLimits(env) ? OFFICIAL_DEFAULT_ROOM_LIMITS : DEFAULT_ROOM_LIMITS;
+  return {
+    windowMs: envInt(env.WINDOW_MS, base.windowMs, 1, 60_000),
+    maxBytes: envInt(env.ROOM_MAX_BYTES_PER_WINDOW, base.maxBytes, 32, 1 << 30),
+    maxPackets: envInt(env.ROOM_MAX_PACKETS_PER_WINDOW, base.maxPackets, 1, 1_000_000),
+  };
+}
+
+function broadcastLimitsFromEnv(env: Env): RateLimits {
+  const base = usesTightLimits(env) ? OFFICIAL_DEFAULT_ROOM_LIMITS : DEFAULT_ROOM_LIMITS;
+  const maxPackets = envInt(
+    env.BROADCAST_MAX_PACKETS_PER_WINDOW,
+    usesTightLimits(env)
+      ? OFFICIAL_DEFAULT_BROADCAST_MAX_PACKETS
+      : DEFAULT_BROADCAST_MAX_PACKETS,
+    1,
+    100_000,
+  );
+  return {
+    windowMs: envInt(env.WINDOW_MS, base.windowMs, 1, 60_000),
+    // 广播帧只按包数限速；字节上限设得足够高，仅用于满足 SlidingWindow 的双限结构。
+    maxBytes: 1 << 30,
+    maxPackets,
+  };
+}
+
+function maxPeersFromEnv(env: Env): number {
+  const fallback = usesTightLimits(env) ? OFFICIAL_DEFAULT_MAX_PEERS : DEFAULT_MAX_PEERS;
+  return envInt(env.MAX_PEERS_PER_ROOM, fallback, 1, MAX_PEERS_HARD_CAP);
 }
 
 function isWebSocketUpgrade(request: Request): boolean {
@@ -750,7 +839,7 @@ async function handleHeartbeat(request: Request, env: Env): Promise<Response> {
     nextHeartbeatMs: 30_000,
     staleAfterMs: STALE_MS,
     limits: {
-      maxPeers: envInt(env.MAX_PEERS_PER_ROOM, DEFAULT_MAX_PEERS, 1, MAX_PEERS_HARD_CAP),
+      maxPeers: maxPeersFromEnv(env),
       windowMs: limitsFromEnv(env).windowMs,
     },
   });
@@ -913,7 +1002,7 @@ async function handleOverview(request: Request, env: Env): Promise<Response> {
     paths,
     versions,
     relay: {
-      maxPeers: envInt(env.MAX_PEERS_PER_ROOM, DEFAULT_MAX_PEERS, 1, MAX_PEERS_HARD_CAP),
+      maxPeers: maxPeersFromEnv(env),
       limits: limitsFromEnv(env),
       staleAfterMs: STALE_MS,
     },
@@ -1029,15 +1118,51 @@ async function handleDeviceDetail(request: Request, env: Env, nodeId: string): P
 }
 
 function handleHealth(env: Env): Response {
+  const official = isOfficialOnly(env);
+  if (official) {
+    const perConnection = limitsFromEnv(env);
+    const room = roomLimitsFromEnv(env);
+    const broadcast = broadcastLimitsFromEnv(env);
+    return json({
+      ok: true,
+      service: "mobihop-edge-relay",
+      mode: "official",
+      version: env.EDGE_VERSION || EDGE_VERSION,
+      apiVersion: 1,
+      timeMs: Date.now(),
+      features: {
+        dashboard: false,
+        cookieAuth: false,
+        csrf: false,
+        deviceSamples: false,
+        retention: false,
+        signalingOnly: true,
+      },
+      limits: {
+        maxPeers: maxPeersFromEnv(env),
+        ...perConnection,
+        roomMaxBytes: room.maxBytes,
+        roomMaxPackets: room.maxPackets,
+        broadcastMaxPackets: broadcast.maxPackets,
+      },
+    });
+  }
   return json({
     ok: true,
     service: "mobihop-edge-relay",
     version: env.EDGE_VERSION || EDGE_VERSION,
     apiVersion: 1,
     timeMs: Date.now(),
-    features: { dashboard: true, cookieAuth: true, csrf: true, deviceSamples: true, retention: true },
+    features: {
+      dashboard: true,
+      cookieAuth: true,
+      csrf: true,
+      deviceSamples: true,
+      retention: true,
+      signalingOnly: isSignalingOnly(env),
+    },
     limits: {
-      maxPeers: envInt(env.MAX_PEERS_PER_ROOM, DEFAULT_MAX_PEERS, 1, MAX_PEERS_HARD_CAP),
+      maxPeers: maxPeersFromEnv(env),
       ...limitsFromEnv(env),
       staleAfterMs: STALE_MS,
     },
@@ -1050,9 +1175,39 @@ function handleHealth(env: Env): Response {
 }
 
 /**
+ * 官方优选清单端点：`GET /official-edge-ips.json`。
+ *
+ * 清单由 `scripts/build-official-edge-ips.mjs` 生成并经 Ed25519 签名后写入 KV；
+ * Worker 只做静态转发，不校验内容（客户端自行验签 / 校验 CIDR / seq / 过期）。
+ * 未绑定 KV 或未发布时返回 404，客户端会回退到其他镜像源或本地缓存。
+ */
+async function handleOfficialManifest(env: Env): Promise<Response> {
+  const kv = env.OFFICIAL_MANIFEST;
+  if (!kv) {
+    return json({ code: "not_found", message: "official manifest not configured" }, 404);
+  }
+  try {
+    const text = await kv.get("official-edge-ips.json", "text");
+    if (typeof text !== "string" || text.trim() === "") {
+      return json({ code: "not_found", message: "official manifest not published" }, 404);
+    }
+    return new Response(text, {
+      status: 200,
+      headers: {
+        ...SECURITY_HEADERS,
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "public, max-age=300",
+      },
+    });
+  } catch {
+    return json({ code: "internal", message: "official manifest unavailable" }, 503);
+  }
+}
+
+/**
  * 保留策略清理（Cron 触发）。
  *
- * - 过期会话：超过 SESSION_RETENTION_MS 的行直接删除；
+ * - 过期会话：过期超过 1 天（`SESSION_RETENTION_MS - SESSION_TTL_MS`）的行直接删除；
  * - 历史样本：删除 SAMPLE_RETENTION_DAYS 天前的 5 分钟桶；
  * - 长期离线设备：删除 OFFLINE_DEVICE_RETENTION_DAYS 天未上报的行（0 = 关闭）；
  * - 登录失败计数：删除 1 小时前的窗口。
@@ -1068,7 +1223,9 @@ export async function runRetention(env: Env, now: number = Date.now()): Promise<
 }> {
   const deleted = { sessions: 0, samples: 0, devices: 0, authAttempts: 0 };
 
-  const sessionCutoff = now - SESSION_RETENTION_MS;
+  // 保留 1 天冗余：删除「已过期超过 1 天」的会话行（expires_at_ms < now - grace），
+  // 而不是把过期行再留满 8 天（那等于总计 15 天）。
+  const sessionCutoff = now - SESSION_EXPIRED_GRACE_MS;
   try {
     const res = await env.DB.prepare("DELETE FROM sessions WHERE expires_at_ms < ?1")
       .bind(sessionCutoff)
@@ -1114,13 +1271,53 @@ export async function runRetention(env: Env, now: number = Date.now()): Promise<
   return deleted;
 }
 
+/** 盲中继 WebSocket 入口（/mesh/<hash>?peer_id=...）。 */
+async function handleMeshFetch(request: Request, env: Env): Promise<Response> {
+  const target = validatedTarget(request);
+  if (!target || !validateNetworkHash(target.hash)) {
+    return new Response("MobiHop edge relay: invalid /mesh/<network_hash> or peer_id", { status: 400 });
+  }
+  // 每 IP 每分钟新建连接上限：best-effort 防重连风暴/连接放大；
+  // 正常节点 30s 心跳、指数退避重连，120/min 足够。
+  if (!allowRate(`mesh-connect:${clientIp(request)}`, 120, 60_000)) {
+    return new Response("too many connection attempts", {
+      status: 429,
+      headers: { "Retry-After": "60", "Cache-Control": "no-store" },
+    });
+  }
+  const stub = env.MESH_ROOM.get(env.MESH_ROOM.idFromName(target.hash));
+  return stub.fetch(request);
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method.toUpperCase();
+    const official = isOfficialOnly(env);
 
     try {
+      if (official) {
+        // 官方盲中继：仅开放 GET /health 与 /mesh/<hash> WS 升级；不访问 env.DB。
+        if (path === "/health" && method === "GET") {
+          return handleHealth(env);
+        }
+        if (path === "/official-edge-ips.json" && method === "GET") {
+          return await handleOfficialManifest(env);
+        }
+        if (
+          path.startsWith("/mesh/") &&
+          method === "GET" &&
+          isWebSocketUpgrade(request)
+        ) {
+          return await handleMeshFetch(request, env);
+        }
+        return new Response("Not Found", {
+          status: 404,
+          headers: { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8" },
+        });
+      }
+
       if (method === "OPTIONS") {
         return new Response(null, {
           status: 204,
@@ -1129,6 +1326,9 @@ export default {
       }
       if (path === "/health" && method === "GET") {
         return handleHealth(env);
+      }
+      if (path === "/official-edge-ips.json" && method === "GET") {
+        return await handleOfficialManifest(env);
       }
       if (path === "/" && method === "GET" && !isWebSocketUpgrade(request)) {
         const nonce = randomHex(16);
@@ -1159,20 +1359,7 @@ export default {
       if (!path.startsWith("/mesh/") || method !== "GET" || !isWebSocketUpgrade(request)) {
         return new Response("MobiHop edge relay: WebSocket upgrade required", { status: 426 });
       }
-      const target = validatedTarget(request);
-      if (!target || !validateNetworkHash(target.hash)) {
-        return new Response("MobiHop edge relay: invalid /mesh/<network_hash> or peer_id", { status: 400 });
-      }
-      // 每 IP 每分钟新建连接上限：best-effort 防重连风暴/连接放大；
-      // 正常节点 30s 心跳、指数退避重连，120/min 足够。
-      if (!allowRate(`mesh-connect:${clientIp(request)}`, 120, 60_000)) {
-        return new Response("too many connection attempts", {
-          status: 429,
-          headers: { "Retry-After": "60", "Cache-Control": "no-store" },
-        });
-      }
-      const stub = env.MESH_ROOM.get(env.MESH_ROOM.idFromName(target.hash));
-      return stub.fetch(request);
+      return await handleMeshFetch(request, env);
     } catch (error) {
       // 绝不把内部异常文本（可能含 SQL / 路径）返回给客户端。
       const requestId = randomHex(6);
@@ -1194,6 +1381,7 @@ export default {
     env: Env,
     ctx: ExecutionContext,
   ): Promise<void> {
+    if (isOfficialOnly(env)) return;
     ctx.waitUntil(
       (async () => {
         try {
@@ -1217,6 +1405,14 @@ export class MeshRoom {
   private readonly state: DurableObjectState;
   private readonly limits: RateLimits;
   private readonly maxPeers: number;
+  /** 官方盲中继纯信令模式：丢弃 Data / AgentRpcStream / RelayMgmt。 */
+  private readonly signalingOnly: boolean;
+  /** 官方模式关闭高频常规日志，仅保留汇总异常。 */
+  private readonly quiet: boolean;
+  /** 房间级聚合滑动窗口（所有发送方共享）。 */
+  private readonly roomWindow: SlidingWindow;
+  /** 广播帧独立限速（房间级）。 */
+  private readonly broadcastWindow: SlidingWindow;
   /** peer_id → 滑动窗口（Hibernation 后重置）。 */
   private readonly windows = new Map<string, SlidingWindow>();
   /** 内存索引：peer_id → 唯一活跃 socket（Hibernation 唤醒后按 tags 重建）。 */
@@ -1229,6 +1425,8 @@ export class MeshRoom {
   private forwarded = 0;
   private dropped = 0;
   private rateLimited = 0;
+  private roomRateLimited = 0;
+  private broadcastRateLimited = 0;
   private invalid = 0;
   private oversize = 0;
   private kicked = 0;
@@ -1238,7 +1436,11 @@ export class MeshRoom {
   constructor(state: DurableObjectState, env: Env) {
     this.state = state;
     this.limits = limitsFromEnv(env);
-    this.maxPeers = envInt(env.MAX_PEERS_PER_ROOM, DEFAULT_MAX_PEERS, 1, MAX_PEERS_HARD_CAP);
+    this.maxPeers = maxPeersFromEnv(env);
+    this.signalingOnly = signalingOnlyEnabled(env);
+    this.quiet = this.signalingOnly;
+    this.roomWindow = new SlidingWindow(roomLimitsFromEnv(env));
+    this.broadcastWindow = new SlidingWindow(broadcastLimitsFromEnv(env));
   }
 
   async fetch(request: Request): Promise<Response> {
@@ -1310,7 +1512,13 @@ export class MeshRoom {
       this.invalid += 1;
       return;
     }
-    if (!this.sockets.has(sender)) {
+    const currentSocket = this.sockets.get(sender);
+    if (currentSocket && currentSocket !== ws) {
+      // 该 connection 已被新连接替换：旧连接迟到的消息不得再代表此 peer 发言。
+      this.invalid += 1;
+      return;
+    }
+    if (!currentSocket) {
       this.sockets.set(sender, ws);
       this.socketPeers.set(ws, sender);
       this.peers.add(sender);
@@ -1326,10 +1534,11 @@ export class MeshRoom {
       return;
     }
     const byteLen = bytes.byteLength;
+    const nowMs = Date.now();
 
     const window = this.windows.get(sender) ?? new SlidingWindow(this.limits);
     this.windows.set(sender, window);
-    const rate = window.allow(Date.now(), byteLen);
+    const rate = window.allow(nowMs, byteLen);
     if (!rate.allowed) {
       this.rateLimited += 1;
       this.log(`rate_limited_${rate.reason}`, sender, byteLen);
@@ -1347,13 +1556,22 @@ export class MeshRoom {
       return;
     }
 
-    const decision = decideForward(parsed.frame, sender, this.peers);
+    const decision = decideForward(parsed.frame, sender, this.peers, {
+      signalingOnly: this.signalingOnly,
+    });
     switch (decision.kind) {
       case "drop":
         this.dropped += 1;
         this.log(`drop_${decision.reason}`, sender, byteLen);
         return;
       case "unicast": {
+        // 房间级聚合限速：在逐连接限速与转发决策之后才计入，恶意畸形帧不得挤占房间配额。
+        const roomRate = this.roomWindow.allow(nowMs, byteLen);
+        if (!roomRate.allowed) {
+          this.roomRateLimited += 1;
+          this.log(`rate_limited_room_${roomRate.reason}`, sender, byteLen);
+          return;
+        }
         const out = prepareForwardFrame(parsed.frame);
         if (this.deliver(decision.target, out)) {
           this.forwarded += 1;
@@ -1365,6 +1583,19 @@ export class MeshRoom {
         return;
       }
       case "broadcast": {
+        // 广播帧独立限速（房间级），防止单点广播风暴放大到全房间出站。
+        const broadcastRate = this.broadcastWindow.allow(nowMs, byteLen);
+        if (!broadcastRate.allowed) {
+          this.broadcastRateLimited += 1;
+          this.log(`rate_limited_broadcast_${broadcastRate.reason}`, sender, byteLen);
+          return;
+        }
+        const roomRate = this.roomWindow.allow(nowMs, byteLen);
+        if (!roomRate.allowed) {
+          this.roomRateLimited += 1;
+          this.log(`rate_limited_room_${roomRate.reason}`, sender, byteLen);
+          return;
+        }
         // 只改 32B 头（TTL / Relayed），载荷逐字节原样转发；除发送方外全部成员。
         const out = prepareForwardFrame(parsed.frame);
         let sent = 0;
@@ -1453,6 +1684,7 @@ export class MeshRoom {
 
   /** 日志只允许 room 前 4 字符 + peer_id + 包长（绝不打印载荷 / 完整 hash）。 */
   private log(event: string, peerId: string, byteLen: number): void {
+    if (this.quiet) return;
     const now = Date.now();
     if (event.startsWith("drop_") || event.startsWith("rate_limited")) {
       if (now - this.lastDropLogAt < 1000) {
@@ -1468,6 +1700,25 @@ export class MeshRoom {
   /** 每 500 个转发包输出一次计数（避免逐包日志造成费用与噪音）。 */
   private maybeLogStats(peerId: string, byteLen: number): void {
     const now = Date.now();
+    if (this.quiet) {
+      // 官方模式：关闭常规高频日志，仅保留汇总异常 / 熔断日志（30s 至多一条）。
+      const anomalies =
+        this.dropped +
+        this.rateLimited +
+        this.roomRateLimited +
+        this.broadcastRateLimited +
+        this.invalid +
+        this.oversize;
+      if (anomalies === 0 || now - this.lastLogAt < 30_000) return;
+      this.lastLogAt = now;
+      console.warn(
+        `[mh-edge] summary room=${roomLogPrefix(this.roomHash)} forwarded=${this.forwarded} ` +
+          `dropped=${this.dropped} rate_limited=${this.rateLimited} ` +
+          `room_limited=${this.roomRateLimited} broadcast_limited=${this.broadcastRateLimited} ` +
+          `invalid=${this.invalid} oversize=${this.oversize} kicked=${this.kicked}`,
+      );
+      return;
+    }
     if (this.forwarded % 500 !== 0 || now - this.lastLogAt < 1000) {
       return;
     }

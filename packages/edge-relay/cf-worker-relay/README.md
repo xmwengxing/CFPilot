@@ -11,7 +11,8 @@
 
 ```
 edge/cf-worker-relay/
-├─ wrangler.toml          # Worker / DO 导出 / D1 绑定 / 限速变量
+├─ wrangler.toml          # 用户自建模板：Worker / DO 导出 / D1 绑定 / 限速变量
+├─ wrangler.official.toml # 官方盲中继专用：无 D1 / 无 Cron / 纯信令 / 严格限速
 ├─ migrations/            # D1：监测台账号与设备表（0001 / 0002）
 ├─ src/
 │  ├─ index.ts            # Worker 路由 + MeshRoom Durable Object（Hibernation API）
@@ -32,12 +33,28 @@ edge/cf-worker-relay/
 - 帧：一个 WS 二进制消息 = 一个完整 MobiHop 帧（32B 头 + 载荷，≤ 1432 字节）。
   `magic=0x4D`；接受 v2（`0x02`）与过渡期 v1（`0x01`），新实现写 v2；
   `dst@16..24`（全 `0xFF` = 广播）。
+- 消息类型：与 Rust `MessageType::try_from` 一致接受 `0x01..0x0A`
+  （含 `0x09 DeviceCredential` / `0x0A Revocation`）。
 - 转发：单播按 `dst` 的 peer_id 找目标连接；广播发给房间内**除发送方外**全部连接；
   未知目标 / 自我单播 / TTL 耗尽 / 超长 / 畸形 / `0x08 UdpProbe` 一律丢弃并计数。
+- **官方纯信令模式**（`OFFICIAL_RELAY_ONLY=1`）：仅放行
+  `Handshake(0x01)` / `Gossip(0x02)` / `Ping(0x03)` / `HolePunch(0x05)` /
+  `DeviceCredential(0x09)` / `Revocation(0x0A)`；`Data(0x04)` / `RelayMgmt(0x06)` /
+  `AgentRpcStream(0x07)` / `UdpProbe(0x08)` 一律丢弃（官方默认节点只做纯信令，禁止中转传输；
+  用户自建/自定义边缘房间保持原转发能力）。
+- **用户自建纯信令模式**（`SIGNALING_ONLY=1`，可叠加在标准模板上）：与官方模式同样只放行
+  信令白名单，但**保留** D1 云监测台与面板（`/`、`/auth/*`、`/heartbeat`、`/devices`、
+   `/api/v1/*` 照常开放），并沿用官方收紧的限速 / 房间容量。插件「中继部署」的
+   「纯信令模式」复选框与 CLI `--signaling-only` 注入的就是这个开关；与 `OFFICIAL_RELAY_ONLY`
+   互不影响。
 - **源地址强制**：DO 要求帧头 `src` == 发送连接自身的 peer_id，否则整帧丢弃。
   因此边缘房间只承载**本机直接发出**的帧；多跳转发帧会被节点侧主动拒绝。
 - 限速：**每发送方**滑动窗口（默认 1000ms / **4 MiB** / **8000 pkt**，可用变量覆盖），
   语义与 P2.2 中继一致；被拒帧不计入已准入流量。
+  另有**房间级聚合滑动窗口**（`ROOM_MAX_BYTES_PER_WINDOW` /
+  `ROOM_MAX_PACKETS_PER_WINDOW`）与**广播帧独立限速**
+  （`BROADCAST_MAX_PACKETS_PER_WINDOW`），在逐连接限速与转发决策之后才计入
+  （畸形/未授权帧不得挤占房间配额）。
   取值依据与 Cloudflare 免费额度边界见下方「限速与 Cloudflare 免费额度」。
 - 零知识：日志只有 `room` **前 4 字符** + `peer_id` + 包长；绝不打印载荷；
   DO 不落盘任何载荷（仅内存限速窗口 / 计数，Hibernation 唤醒后重置）。
@@ -67,6 +84,9 @@ routes = [{ pattern = "edge.example.com", custom_domain = true }]
 | `WINDOW_MS` | `1000` | 滑动窗口长度 |
 | `MAX_BYTES_PER_WINDOW` | `4194304` | 每发送方窗口字节上限（4 MiB/s） |
 | `MAX_PACKETS_PER_WINDOW` | `8000` | 每发送方窗口包数上限 |
+| `ROOM_MAX_BYTES_PER_WINDOW` | `8388608` | 房间级聚合字节上限（8 MiB/s） |
+| `ROOM_MAX_PACKETS_PER_WINDOW` | `16000` | 房间级聚合包数上限 |
+| `BROADCAST_MAX_PACKETS_PER_WINDOW` | `40` | 广播帧房间级窗口包数上限 |
 | `MAX_PEERS_PER_ROOM` | `512` | 单房间连接上限（硬上限 4096） |
 
 > ⚠️ **三处必须一致**：`src/index.ts` 的 `DEFAULT_LIMITS`、本目录的 `wrangler.toml`
@@ -85,6 +105,58 @@ curl -i "https://<domain>/mesh/0123456789abcdef0123456789abcdef?peer_id=00112233
 ```
 
 > workers.dev 域名与自定义域行为可能不同；生产请用自定义域，并在节点配置里只填该域名。
+
+## 官方盲中继部署（独立账号）
+
+官方默认盲中继使用 `wrangler.official.toml`，必须部署在**独立的 Cloudflare 账号**（不与用户自建模板、监测台或其它业务共用账号额度）：
+
+```bash
+cd edge/cf-worker-relay
+npx wrangler deploy -c wrangler.official.toml
+```
+
+官方模式行为：
+
+- `OFFICIAL_RELAY_ONLY=1`：仅开放 `GET /health` 与 `GET /mesh/<hash>` WS 升级；
+  `/` 面板、`/auth/*`、`/heartbeat`、`/devices`、`/api/v1/*` 全部 404；
+- `GET /official-edge-ips.json`：返回 KV `OFFICIAL_MANIFEST` 中的签名优选清单（KV 绑定见
+  `wrangler.official.toml`；未绑定或未发布时 404，客户端回退其他镜像源 / 本地缓存）；
+- **不绑定 D1**、不配置 Cron（`scheduled` 在官方模式直接返回），不收集设备/心跳信息；
+- 纯信令转发：只放行控制面帧，`Data` / `AgentRpcStream` / `RelayMgmt` / `UdpProbe` 丢弃；
+- 关闭高频常规 `console.log`，仅保留 30s 至多一条的汇总异常 `console.warn`；
+- 官方默认参数（`wrangler.official.toml` 与 `src/index.ts` 的 `OFFICIAL_DEFAULT_*` 必须一致）：
+
+| 变量 | 官方默认 | 说明 |
+|---|---|---|
+| `OFFICIAL_RELAY_ONLY` | `1` | 开启官方盲中继模式 |
+| `MAX_BYTES_PER_WINDOW` | `524288` | 每连接 512 KiB/s |
+| `MAX_PACKETS_PER_WINDOW` | `1000` | 每连接 1000 pkt/s |
+| `ROOM_MAX_BYTES_PER_WINDOW` | `1048576` | 单房间聚合 1 MiB/s |
+| `ROOM_MAX_PACKETS_PER_WINDOW` | `2000` | 单房间聚合 2000 pkt/s |
+| `BROADCAST_MAX_PACKETS_PER_WINDOW` | `20` | 广播帧房间级限速 |
+| `MAX_PEERS_PER_ROOM` | `64` | 单房间连接上限 |
+
+### Cloudflare WAF Rate Limiting（接入防刷）
+
+在官方域名前配置边缘 WAF Rate Limiting 规则（独立于 Worker 内限速，防连接握手刷量）：
+
+1. 规则条件：`http.host eq "<official-edge-domain>"` 且 `http.request.uri.path matches "^/mesh/"`；
+2. 计数特征：按 `ip.src` 计数，周期 60 秒，阈值建议 **60–120 次/分钟**；
+3. 动作：`Block`（或 `Managed Challenge`），响应状态 429；可在 Cloudflare Dashboard
+   → Security → WAF → Rate limiting rules 创建；
+4. 如使用付费 WAF 规则集，可对 `GET /health` 不设限（供优选探测），对非 `/health`、`/mesh/*`
+   路径直接 404 由 Worker 自身完成，无需额外规则。
+
+> 可选预留：如需时间窗 HMAC 接入票据，可在 WAF / 网关层校验并注入可信头，
+> 当前版本默认不要求票据（客户端尚未携带），只依赖 WAF + 连接/房间限速。
+
+### 预算与额度告警
+
+- Cloudflare Dashboard → Billing → **Notifications**：为 Workers / Durable Objects
+  设置每日请求量、CPU 时长与费用阈值告警（建议 50% / 80% / 100% 三档）；
+- 官方模式建议关闭 `workers.dev` 子域（`wrangler.official.toml` 已设 `workers_dev = false`），
+  仅绑定自定义域；
+- 定期检查 Workers & Pages 的请求/错误监控，关注 `rate_limited_*` 汇总日志与 DO 429/5xx。
 
 ## 限速与 Cloudflare 免费额度
 
@@ -152,15 +224,16 @@ connect_ip = "198.51.100.7"       # 可选：CF 优选 IP；TLS SNI / Host 仍�
 节点行为：
 
 - 同一条 WSS 复用给房间内所有对端，按帧头 `src` 拆成虚拟 PeerLink、按 `dst` 发帧；
-- 立即广播一次 descriptor，随后每 10s 一次；对端靠它互相发现；
+- 建连立即广播一次 descriptor；拓扑/描述符变化 1s 防抖后立即重发；
+  稳定无变化时按 10s → 20s → 60s 阶梯退避（节点空闲消息量降为约 1/6），对端靠它互相发现；
 - 仅本机直发帧可经边缘发送；已存在直连/中继链路的对端不会被边缘链路抢占；
-- WebUI「网络管理 → 高级连接设置 → Cloudflare 边缘房间（专业）」可改地址，
+- WebUI「网络管理 → 网络配置档案 → 编辑档案 → WSS 边缘房间」可改地址（官方默认或手动填写），
   保存后立即重连；状态显示已连接 / 房间内设备数 / 最近错误 / 重连次数。
 
 ## 本地验证
 
 ```bash
-npm test                              # 协议 + Worker/DO 语义（24 项，零依赖）
+npm test                              # 协议 + Worker/DO 语义（零依赖）
 npx tsc --noEmit -p tsconfig.json     # 类型检查
 ```
 

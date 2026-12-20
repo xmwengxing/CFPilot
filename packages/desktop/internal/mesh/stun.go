@@ -154,7 +154,11 @@ const (
 	// 软早退就永远不会触发，等于白等满一轮。
 	stunSoftSettle = 250 * time.Millisecond
 	// stunMinResolveBudget 是解析阶段的最低预算：冷启动首个查询可能数秒才回。
-	stunMinResolveBudget = 6 * time.Second
+	// 对齐 MobiHop STUN_DNS_TIMEOUT=12s；另有 2s 软截止：已拿到至少 3 家时
+	// 提前停止等待慢域名，用已解析的地址先发包（不必等全部域名超时）。
+	stunMinResolveBudget = 12 * time.Second
+	stunDNSSoftWait      = 2 * time.Second
+	stunDNSEarlyEnough   = 3
 )
 
 func (p SymmetricPattern) Label() string { return p.Kind }
@@ -458,12 +462,43 @@ func DiscoverNatFamily(ctx context.Context, hub *UdpHub, servers []string, timeo
 		}(idx, strings.TrimSpace(srv))
 	}
 	go func() { rg.Wait(); close(resolved) }()
-	// 先收齐解析结果，再决定兜底：全部域名都解析失败时启用内置地址，
-	// 否则按原样（解析失败的那几家就不探测）。
-	var resolvedList []resolvedServer
-	for rs := range resolved {
-		resolvedList = append(resolvedList, rs)
+	// 先流式收集解析结果：全部完成立即继续；超过 2s 且已拿到至少 3 家结果时
+	// 提前收尾，用已解析地址先发包；否则最多等满 12s 硬预算。
+	// 未返回的槽位保留 nil 占位，保证下标与 servers 顺序一致。
+	resolvedList := make([]resolvedServer, len(servers))
+	for idx, srv := range servers {
+		resolvedList[idx] = resolvedServer{idx: idx, srv: strings.TrimSpace(srv)}
 	}
+	started := time.Now()
+	received := 0
+	var softC <-chan time.Time
+	softTimer := time.NewTimer(stunDNSSoftWait)
+	defer softTimer.Stop()
+	softC = softTimer.C
+	hardTimer := time.NewTimer(time.Until(started.Add(resolveBudget)))
+	defer hardTimer.Stop()
+collect:
+	for received < len(servers) {
+		select {
+		case rs, ok := <-resolved:
+			if !ok {
+				break collect
+			}
+			resolvedList[rs.idx] = rs
+			received++
+		case <-softC:
+			softC = nil
+			if received >= stunDNSEarlyEnough {
+				break collect
+			}
+		case <-resolveCtx.Done():
+			break collect
+		case <-hardTimer.C:
+			break collect
+		}
+	}
+	// 决定兜底：全部域名都解析失败时启用内置地址，
+	// 否则按原样（解析失败的那几家就不探测）。
 	anyResolved := false
 	for _, rs := range resolvedList {
 		if rs.addr != nil {
@@ -472,16 +507,16 @@ func DiscoverNatFamily(ctx context.Context, hub *UdpHub, servers []string, timeo
 		}
 	}
 	if !anyResolved {
-		resolvedList = resolvedList[:0]
+		fallbackCtx, cancelFallback := context.WithTimeout(ctx, 2*time.Second)
+		defer cancelFallback()
 		for idx, srv := range servers {
 			key := strings.TrimSpace(srv)
 			if raw, ok := defaultStunServerIPs[key]; ok {
-				if addr, aerr := resolveMeshUDPAddr(resolveCtx, family, raw); aerr == nil {
-					resolvedList = append(resolvedList, resolvedServer{idx: idx, srv: key, addr: addr})
+				if addr, aerr := resolveMeshUDPAddr(fallbackCtx, family, raw); aerr == nil {
+					resolvedList[idx] = resolvedServer{idx: idx, srv: key, addr: addr}
 					continue
 				}
 			}
-			resolvedList = append(resolvedList, resolvedServer{idx: idx, srv: key})
 		}
 	}
 	ctx, cancel := context.WithTimeout(ctx, timeout)

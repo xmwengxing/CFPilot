@@ -186,21 +186,8 @@ func (s *ProfileStore) saveLocked() error {
 	if err != nil {
 		return fmt.Errorf("mesh profiles: 编码失败: %w", err)
 	}
-	tmp := s.path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return fmt.Errorf("mesh profiles: 写临时文件失败: %w", err)
-	}
-	if err := os.Rename(tmp, s.path); err != nil {
-		// Windows 上 Rename 不会覆盖已存在文件；先删旧文件再改名。
-		if removeErr := os.Remove(s.path); removeErr == nil {
-			if retryErr := os.Rename(tmp, s.path); retryErr != nil {
-				return fmt.Errorf("mesh profiles: 替换失败: %w", retryErr)
-			}
-		} else if !os.IsNotExist(removeErr) {
-			return fmt.Errorf("mesh profiles: 替换失败: %w", removeErr)
-		} else {
-			return fmt.Errorf("mesh profiles: 替换失败: %w", err)
-		}
+	if err := atomicWriteFile(s.path, raw, 0o600); err != nil {
+		return fmt.Errorf("mesh profiles: 写配置失败: %w", err)
 	}
 	return nil
 }

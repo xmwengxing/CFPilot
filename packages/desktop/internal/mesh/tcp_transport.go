@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -50,15 +52,43 @@ type tcpTransport struct {
 }
 
 // startTCPListener 绑定并开始接受 TCP 直连。addr 为空时返回 (nil, nil) 表示未启用。
+// 端口被占用或落入系统排除段时与 UDP 一样顺延到下一个可用端口。
 func startTCPListener(addr string) (*tcpTransport, error) {
+	addr = strings.TrimSpace(addr)
 	if addr == "" {
 		return nil, nil
 	}
-	ln, err := net.Listen("tcp", addr)
+	host, portStr, err := net.SplitHostPort(addr)
 	if err != nil {
-		return nil, fmt.Errorf("mesh tcp: 监听 %s 失败: %w", addr, err)
+		return nil, fmt.Errorf("mesh tcp: 解析监听地址 %s 失败: %w", addr, err)
 	}
-	return &tcpTransport{ln: ln, addr: ln.Addr()}, nil
+	port, err := strconv.Atoi(portStr)
+	if err != nil {
+		return nil, fmt.Errorf("mesh tcp: 解析监听端口 %s 失败: %w", addr, err)
+	}
+	if host == "" {
+		host = "0.0.0.0"
+	}
+	excluded := windowsExcludedPortRanges("tcp")
+	candidates := listenPortCandidates(port, excluded)
+	var firstErr error
+	for _, p := range candidates {
+		target := net.JoinHostPort(host, strconv.Itoa(p))
+		ln, lerr := net.Listen("tcp", target)
+		if lerr == nil {
+			if port != 0 && p != port {
+				log.Printf("[mesh] TCP 监听端口 %d 不可用（占用/系统排除），已顺延到 %d", port, p)
+			}
+			return &tcpTransport{ln: ln, addr: ln.Addr()}, nil
+		}
+		if firstErr == nil {
+			firstErr = lerr
+		}
+	}
+	if firstErr == nil {
+		firstErr = net.ErrClosed
+	}
+	return nil, fmt.Errorf("mesh tcp: 监听 %s 失败: %w", addr, firstErr)
 }
 
 // Accept 接受一个连接并按首帧识别来源。
@@ -132,6 +162,14 @@ func (t *tcpTransport) tcpListenPort() int {
 		return a.Port
 	}
 	return 0
+}
+
+// tcpListenAddr 返回实际监听地址（端口顺延后可能与配置值不同）。
+func (t *tcpTransport) tcpListenAddr() string {
+	if t == nil || t.addr == nil {
+		return ""
+	}
+	return t.addr.String()
 }
 
 // tcpPeerDialer 负责为配置了 TCP 的对端维护一条长连接（对齐 run_tcp_outbound_loop）。

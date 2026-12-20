@@ -60,6 +60,9 @@ type meshLifecycle struct {
 	// STUN 探测结果（启动后后台异步更新；不阻断组网）。
 	natMu sync.Mutex
 	nat   NatAssessment
+	// stunReady 在首次 STUN 探测结束（或跳过）后关闭；打洞发包前等待它，
+	// 避免对称 NAT 尚未学到当前映射端口就抢先发送 PunchRequest。
+	stunReady chan struct{}
 	// 中继地址、节点和当前心跳状态由独立锁保护。
 	relayMu        sync.Mutex
 	relayEndpoints map[string]*relayEndpoint
@@ -157,12 +160,27 @@ func (m *meshLifecycle) markOKRx(id NodeID) {
 
 // sinceOKRx 返回距上次成功解密的时间；从未成功过返回极大值。
 func (m *meshLifecycle) sinceOKRx(id NodeID) time.Duration {
+	age, ok := m.okRxAge(id)
+	if !ok {
+		return 1 << 62
+	}
+	return age
+}
+
+func (m *meshLifecycle) okRxAge(id NodeID) (time.Duration, bool) {
 	m.rxMu.Lock()
 	defer m.rxMu.Unlock()
-	if t, ok := m.lastOKRx[id]; ok {
-		return time.Since(t)
+	t, ok := m.lastOKRx[id]
+	if !ok {
+		return 0, false
 	}
-	return 1 << 62
+	return time.Since(t), true
+}
+
+func (m *meshLifecycle) clearOKRx(id NodeID) {
+	m.rxMu.Lock()
+	delete(m.lastOKRx, id)
+	m.rxMu.Unlock()
 }
 
 // markTxData 记录一次成功的数据帧发送（会话活性判据的另一半）。
@@ -279,12 +297,34 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 		return err
 	}
 	// 双栈默认开启，监听地址为通配地址时由同一个 socket 接收 IPv4 与 IPv6。
-	m.hub, err = NewUdpHubWithDual(bindAddr.String(), !m.cfg.DisableListenDual, nil)
+	// 端口被占用或落入 Windows 系统排除段时顺延到下一个可用端口，避免启动反复失败。
+	m.hub, err = bindMeshUDPHub(bindAddr.String(), !m.cfg.DisableListenDual)
 	if err != nil {
 		return err
 	}
 
-	// 3. TUN（失败时关 hub）
+	// 2.5 TCP 直连监听（默认开启，对齐 MobiHop：复用 UDP 监听主机与实际端口）。
+	// 必须在创建 TUN 之前绑定：端口被占用/排除时直接暴露，避免反复创建销毁网卡。
+	// 默认派生地址绑定失败只告警并继续 UDP；显式填写 TCPListen 时保持 fail-closed。
+	udpActualListen := listenAddrWithPort(m.cfg.Listen, m.hub.LocalAddr().Port)
+	if tcpAddr := m.cfg.EffectiveTCPListen(udpActualListen); tcpAddr != "" {
+		explicitTCP := strings.TrimSpace(m.cfg.TCPListen) != ""
+		if ln, tcpErr := startTCPListener(tcpAddr); tcpErr != nil {
+			if explicitTCP {
+				_ = m.hub.Close()
+				m.hub = nil
+				return fmt.Errorf("mesh: %w", tcpErr)
+			}
+			log.Printf("[mesh] TCP 直连监听未启用（默认回退，本次仅使用 UDP）: %v", tcpErr)
+		} else {
+			m.tcpListen = ln
+			if m.cfg.Verbose {
+				log.Printf("[mesh] TCP 直连监听已就绪: %s", ln.tcpListenAddr())
+			}
+		}
+	}
+
+	// 3. TUN（失败时关 hub / TCP 监听）
 	// Android VpnService 已在 Java 侧建好 TUN 并传 fd：用注入的 TunDevice，
 	// 不再走平台 CreateTunDevice（它需要 root / 管理员，Android 上由 VpnService 授权）。
 	if m.tunOverride != nil {
@@ -298,6 +338,10 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 		if err != nil {
 			_ = m.hub.Close()
 			m.hub = nil
+			if m.tcpListen != nil {
+				_ = m.tcpListen.Close()
+				m.tcpListen = nil
+			}
 			return err
 		}
 		// Windows 默认丢弃未放行的入站 UDP：没有这条规则，对端的握手/打洞探测
@@ -311,25 +355,16 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 	if err := ctx.Err(); err != nil {
 		_ = m.hub.Close()
 		_ = m.tun.Close()
+		if m.tcpListen != nil {
+			_ = m.tcpListen.Close()
+			m.tcpListen = nil
+		}
 		m.hub, m.tun = nil, nil
 		return err
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	m.cancel = cancel
 	m.runCtx = runCtx
-
-	// 3.5 TCP 直连监听（可选）。失败**不阻断启动**：UDP / 中继照常工作，
-	// 只是少一条回退通路 —— 为了一个可选能力让整个组网起不来是不划算的。
-	if s := strings.TrimSpace(m.cfg.TCPListen); s != "" {
-		if ln, tcpErr := startTCPListener(s); tcpErr != nil {
-			log.Printf("[mesh] TCP 直连监听未启用: %v", tcpErr)
-		} else {
-			m.tcpListen = ln
-			if m.cfg.Verbose {
-				log.Printf("[mesh] TCP 直连监听已就绪: %s", ln.addr.String())
-			}
-		}
-	}
 
 	// 4. FSM（sendFn 经 peer 的 PeerLink 发帧）
 	m.links = make(map[NodeID]PeerLink)
@@ -417,6 +452,7 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 	// 阶段 2：降级控制器（启用自动降级或盲中继房间时）
 	if m.cfg.EnableDegrade || m.cfg.RelayDomain != "" {
 		m.degrade = NewDegradeController(m.cfg.NodeID, m.probes, m.cfg.RelayDomain, m.cfg.RelayRoom, m.cfg.RelayConnectIP, nil, m.cfg.Verbose)
+		m.degrade.SetWsConnOptions(m.cfg.WsConnOptions())
 		for _, p := range m.cfg.Peers {
 			m.degrade.AddPeer(p.NodeID, p.Addr)
 		}
@@ -429,6 +465,9 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 				return
 			}
 			if kind == TransportWSS {
+				if link == nil && m.room != nil {
+					link = m.room.Link(peer)
+				}
 				if shared, ok := link.(*WssRoomPeer); ok && shared.room != m.room {
 					m.mu.Unlock()
 					return
@@ -479,17 +518,46 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 		isNew := false
 		if cur, ok := m.links[id]; !ok {
 			m.links[id] = m.hub.LinkTo(addr)
+			m.clearOKRx(id)
 			isNew = true
 		} else if cur.IsRelayed() {
 			// 收到来自该对端**新地址**的帧，证明直连可达（打洞/NAT 重绑定）：
 			// 把中继腿换成这个 hubLink，recv 循环会随 m.links 自动重建。
 			m.links[id] = m.hub.LinkTo(addr)
+			m.clearOKRx(id)
 			isNew = true
 			if m.degrade != nil {
 				m.degrade.LockDirect(id)
 			}
 			if m.cfg.Verbose {
 				log.Printf("[mesh] 对端 %x 直连地址可达，从中继切换：%s", id[:4], addr)
+			}
+		} else if old, ok := cur.(*hubLink); ok {
+			// 已有直连时收到该对端的新源地址（NAT 重绑定 / 换网络）：
+			// 只更新直连地址并清掉旧 hubLink，否则旧地址会持续占着 links，
+			// 新地址的 hubLink 无人读取，表现为「有包进来但永远超时」。
+			oldAddr := old.PeerAddr()
+			newAddr := canonicalAddr(addr)
+			if oldAddr == nil || oldAddr.String() != newAddr.String() {
+				m.links[id] = m.hub.LinkTo(addr)
+				m.clearOKRx(id)
+				isNew = true
+				if m.degrade != nil {
+					m.degrade.LockDirect(id)
+				}
+				if udp := m.udpLinks[id]; udp == old {
+					m.udpLinks[id] = m.links[id]
+				}
+				if oldAddr != nil {
+					_ = old.Close()
+				}
+				if m.cfg.Verbose {
+					log.Printf("[mesh] 对端 %x 直连地址更新：%s -> %s", id[:4], oldAddr, newAddr)
+				}
+			} else {
+				// 已经指向当前直连地址；但 hub 已把这条新帧挂到新 hubLink 上，
+				// 无需替换，保持现有链路即可。
+				_ = cur
 			}
 		}
 		link := m.links[id]
@@ -524,9 +592,12 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 
 	// 6.0a STUN 探测（后台异步，失败只记状态）：跨 NAT 的第一步。
 	// 必须复用 m.hub 的 socket —— 换 socket 会拿到不同 NAT 映射，打洞端口对不上。
+	readyCh := make(chan struct{})
+	m.stunReady = readyCh
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
+		defer close(readyCh)
 		if len(m.cfg.StunServers) == 0 {
 			m.natMu.Lock()
 			m.nat = NatAssessment{Type: "Unknown"}
@@ -656,6 +727,24 @@ func (m *meshLifecycle) start(ctx context.Context, dialRoom func(context.Context
 			log.Printf("[mesh] 降级控制器已启动 relay=%s room=%s", m.cfg.RelayDomain, m.cfg.RelayRoom)
 		}
 	}
+	// 直连活性摘除（对齐 MobiHop router maintenance）：中继兜底时 30s、
+	// 无兜底时按 livenessTimeoutMs；从未收到过帧的链路不摘除。
+	// 摘除后清直连锁并尝试强制降级回中继 / 恢复原始 UDP 链路，避免直连死掉后
+	// 被 directLocked 永久卡死。
+	m.wg.Add(1)
+	go func() {
+		defer m.wg.Done()
+		ticker := time.NewTicker(time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+				m.evictDeadDirectLinks(runCtx)
+			}
+		}
+	}()
 	// Gossip 广播：每 5s 把本地描述符发给所有已建链路，让对端动态得知本机虚拟 IP
 	if m.gossip != nil {
 		m.wg.Add(1)
@@ -763,7 +852,7 @@ func (m *meshLifecycle) dialWssRoom(ctx context.Context) (*WssRoom, error) {
 	if strings.TrimSpace(m.cfg.RelayConnectIP) != "" {
 		parsed = parsed.WithConnectIP(m.cfg.RelayConnectIP)
 	}
-	conn, err := DialWss(ctx, parsed, nil)
+	conn, err := DialWss(ctx, parsed, nil, m.cfg.WsConnOptions())
 	if err != nil {
 		return nil, err
 	}
@@ -1081,6 +1170,131 @@ func (m *meshLifecycle) roomConfigured() bool {
 	return strings.TrimSpace(m.cfg.RelayDomain) != "" && strings.TrimSpace(m.roomHash) != ""
 }
 
+// hasAcceptedRelayEndpoint 报告是否至少有一台专用中继已完成注册（可用作兜底）。
+func (m *meshLifecycle) hasAcceptedRelayEndpoint() bool {
+	m.relayMu.Lock()
+	defer m.relayMu.Unlock()
+	for _, ep := range m.relayEndpoints {
+		if ep != nil && ep.accepted != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// evictDeadDirectLinks 摘除长时间没有入站帧的直连链路（对齐 MobiHop router maintenance）。
+//
+// 判据：只处理非中继链路，且必须**曾经收到过帧**（lastOKRx 有记录）；
+// 有中继兜底时预算取 max(30s, livenessTimeoutMs)，无兜底时用 livenessTimeoutMs。
+// 摘除后依次尝试：强制切到 WSS 中继 → 恢复专用中继 → 重建到种子地址的新链路。
+func (m *meshLifecycle) evictDeadDirectLinks(ctx context.Context) {
+	if m.hub == nil || m.fsm == nil || ctx.Err() != nil {
+		return
+	}
+	budget := m.cfg.LivenessTimeout()
+	fallback := m.roomConfigured() || m.hasAcceptedRelayEndpoint()
+	if fallback && budget < fallbackLivenessTimeout {
+		budget = fallbackLivenessTimeout
+	}
+	m.mu.Lock()
+	type directCandidate struct {
+		id   NodeID
+		link PeerLink
+	}
+	candidates := make([]directCandidate, 0, len(m.links))
+	for id, link := range m.links {
+		if link == nil || link.IsRelayed() || m.blockedLocked(id) {
+			continue
+		}
+		candidates = append(candidates, directCandidate{id: id, link: link})
+	}
+	m.mu.Unlock()
+
+	for _, cand := range candidates {
+		if ctx.Err() != nil {
+			return
+		}
+		rxAge, seen := m.okRxAge(cand.id)
+		if !seen {
+			continue // 从未收到过帧的链路不摘除
+		}
+		age := rxAge
+		// 探针 Pong 同样是链路活着的证据（空闲直连可能没有业务帧）。
+		if m.probes != nil {
+			if pongAge := m.probes.LastPongAge(cand.id); pongAge < age {
+				age = pongAge
+			}
+		}
+		if age < budget {
+			continue
+		}
+		m.mu.Lock()
+		still := m.links[cand.id] == cand.link && cand.link != nil && !cand.link.IsRelayed() && !m.blockedLocked(cand.id)
+		m.mu.Unlock()
+		if !still {
+			continue
+		}
+		if m.cfg.Verbose {
+			log.Printf("[mesh] 直连链路 %x 已 %s 无入站帧，摘除并尝试回退", cand.id[:4], age.Round(time.Second))
+		}
+		m.noteLinkNotDirect(cand.id)
+		if m.degrade != nil {
+			m.degrade.ClearDirectLock(cand.id)
+		}
+		if m.roomConfigured() && m.degrade != nil {
+			if err := m.degrade.ForceWSS(ctx, cand.id); err == nil {
+				_ = cand.link.Close()
+				continue
+			} else if m.cfg.Verbose {
+				log.Printf("[mesh] 强制降级到 WSS 失败 peer=%x: %v", cand.id[:4], err)
+			}
+		}
+		// 从 links 摘掉旧直连，并取消它对应的接收循环；保留种子地址用于重建。
+		m.mu.Lock()
+		if m.links[cand.id] != cand.link {
+			m.mu.Unlock()
+			continue
+		}
+		delete(m.links, cand.id)
+		if loop := m.recvLoops[cand.id]; loop != nil {
+			loop.cancel()
+			delete(m.recvLoops, cand.id)
+		}
+		var seedAddr *net.UDPAddr
+		if udp := m.udpLinks[cand.id]; udp != nil && udp != cand.link {
+			seedAddr = udp.PeerAddr()
+		}
+		if seedAddr == nil {
+			if pa := cand.link.PeerAddr(); pa != nil {
+				seedAddr = pa
+			}
+		}
+		m.mu.Unlock()
+		m.clearOKRx(cand.id)
+		_ = cand.link.Close()
+
+		if m.hasAcceptedRelayEndpoint() {
+			m.resumeUDPRelay(ctx)
+		}
+		m.mu.Lock()
+		_, exists := m.links[cand.id]
+		m.mu.Unlock()
+		if !exists && seedAddr != nil {
+			fresh := m.hub.LinkTo(seedAddr)
+			m.mu.Lock()
+			if _, ok := m.links[cand.id]; !ok {
+				m.links[cand.id] = fresh
+			}
+			if m.udpLinks[cand.id] == cand.link || m.udpLinks[cand.id] == nil {
+				m.udpLinks[cand.id] = fresh
+			}
+			m.mu.Unlock()
+			m.clearOKRx(cand.id)
+		}
+		m.syncRecvLoops(ctx)
+	}
+}
+
 func (m *meshLifecycle) linkForPeer(id NodeID) PeerLink {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -1351,6 +1565,7 @@ func (m *meshLifecycle) Status() Status {
 		VirtualIP:   m.cfg.VirtualIP,
 		NodeID:      fmt.Sprintf("%x", m.cfg.NodeID[:]),
 		Listen:      listenActual(m.cfg.Listen, m.hub),
+		TCPListen:   m.tcpListen.tcpListenAddr(),
 		TXFrames:    m.txFrames.Load(),
 		RXFrames:    m.rxFrames.Load(),
 		TXDropped:   m.txDropped.Load(),
@@ -1463,13 +1678,14 @@ func (m *meshLifecycle) Status() Status {
 		}
 		// 会话状态：已连接 / 已断开（无响应）/ 握手中 / 未连接（仅配置）
 		if _, ok := m.fsm.Session(id); ok {
+			onlineWindow := m.cfg.LivenessTimeout()
 			// 有会话不等于还活着：对端停止组网后我们仍持有旧会话。
-			// 判据：15s 内既没收到可解密帧、也没收到探针 Pong ⇒ 实际已失联。
+			// 判据：livenessTimeoutMs（默认 15s）内既没收到可解密帧、也没收到探针 Pong。
 			pongAge := time.Duration(1 << 62)
 			if m.probes != nil {
 				pongAge = m.probes.LastPongAge(id)
 			}
-			if m.sinceOKRx(id) < 15*time.Second || pongAge < 15*time.Second {
+			if m.sinceOKRx(id) < onlineWindow || pongAge < onlineWindow {
 				p.Online = true
 				p.State = "已连接"
 			} else {

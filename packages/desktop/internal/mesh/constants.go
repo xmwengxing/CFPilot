@@ -109,8 +109,9 @@ const (
 	// MaxPunchPayload 是打洞信令帧的载荷预算（MobiHop punch_runtime.rs `MAX_PUNCH_PAYLOAD`）。
 	//
 	// 32B 头 + 帧体受 1400B 隧道 MTU 约束，中继还要逐跳封装；候选列表超过这个值后
-	// 只能裁剪，而裁剪位置一旦落在反射候选上，对端就再也打不到本端。
-	MaxPunchPayload = 512
+	// 只能裁剪。1200B 能容纳正常候选集（约 12 条），避免锥形 NAT 的真实映射端口
+	// 被裁掉后退化中继；仍保留上限，防止异常候选制造超大控制帧。
+	MaxPunchPayload = 1200
 )
 
 // ---- 选路（契约 §5）----

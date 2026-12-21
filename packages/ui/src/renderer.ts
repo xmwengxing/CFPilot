@@ -9823,6 +9823,46 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
     // 日志栏折叠：点标题条切换
     const logPanel = $('logPanel')
     const logHead = $('logHead')
+    const appBody = document.getElementById('appBody')!
+    const btnLogDock = document.getElementById('btnLogDock') as HTMLButtonElement | null
+
+    /**
+     * 日志栏停靠位置：底部（默认）/ 右侧。
+     *
+     * 两种位置共用同一个 #logPanel，切位置只给 .body 加/去 log-right，
+     * 由 CSS 把 .body 的主轴从纵向改成横向。位置记在 localStorage，下次打开保持。
+     */
+    type LogDock = 'bottom' | 'right'
+    const logDockKey = 'cfpilot.logPosition'
+    let logDock: LogDock = 'bottom'
+
+    const applyLogDock = (dock: LogDock): void => {
+      logDock = dock
+      appBody.classList.toggle('log-right', dock === 'right')
+      if (btnLogDock) {
+        btnLogDock.textContent = dock === 'right' ? '底部' : '右侧'
+        btnLogDock.title = dock === 'right' ? '把日志栏移到底部' : '把日志栏移到页面右侧'
+      }
+    }
+
+    try {
+      if (localStorage.getItem(logDockKey) === 'right') applyLogDock('right')
+    } catch {
+      /* localStorage 不可用就用默认底部 */
+    }
+
+    if (btnLogDock) {
+      btnLogDock.addEventListener('click', (e) => {
+        e.stopPropagation()
+        const next: LogDock = logDock === 'right' ? 'bottom' : 'right'
+        applyLogDock(next)
+        try {
+          localStorage.setItem(logDockKey, next)
+        } catch {
+          /* 存不了就算了 */
+        }
+      })
+    }
 
     /**
      * 折叠 / 展开日志面板。
@@ -9835,33 +9875,43 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       logHead.title = collapsed ? '点击展开日志' : '点击折叠日志'
     })
 
-    /* 日志区拖拽调高                                                     */
+    /* 日志区拖拽调高 / 调宽                                             */
 
     /**
-     * 拖动日志面板上边缘调整高度。
+     * 拖动日志面板边缘调整尺寸。
      *
      * 第一版用 CSS `resize: vertical`，它把高度写成**内联固定 px**，
      * 因此在 2K / 1080P / 缩放窗口后全部错位：
      *   - 2K 折叠后标题条只露一半
      *   - 1080P 展开后溢出窗口下沿，日志看不见
      *
-     * 现在拖拽时算的是 **占视口的比例**（0.15 ~ 0.75），
-     * 存进 CSS 变量 --log-ratio；.log 的高度是
-     * `calc(var(--log-ratio) * (100vh - 110px))`。
+     * 现在拖拽时算的是 **占视口的比例**：
+     *   - 底部停靠：高度比例 0.15 ~ 0.75，存进 --log-ratio
+     *   - 右侧停靠：宽度比例 0.15 ~ 0.6，存进 --log-w-ratio
+     * 两个方向各存各的比例，切位置不会互相干扰。
      *
      * 好处：
      *   - 换分辨率 / 缩放窗口时比例不变，永远不越界
-     *   - 百分比有上下限钳制，内容区至少留 25%
+     *   - 百分比有上下限钳制，内容区始终保留可读空间
      *   - 不存在内联 px，CSS 是唯一真相
      */
     const logRatioKey = 'cfpilot.logRatio'
+    const logWidthRatioKey = 'cfpilot.logWidthRatio'
     const RATIO_MIN = 0.15
     const RATIO_MAX = 0.75
+    const WIDTH_RATIO_MAX = 0.6
 
-    /** 应用比例到 CSS 变量（并做边界钳制） */
+    const clampRatio = (ratio: number, max: number): number =>
+      Math.min(max, Math.max(RATIO_MIN, ratio))
+
+    /** 应用高度比例到 CSS 变量（并做边界钳制） */
     const applyLogRatio = (ratio: number): void => {
-      const r = Math.min(RATIO_MAX, Math.max(RATIO_MIN, ratio))
-      logPanel.style.setProperty('--log-ratio', String(r))
+      logPanel.style.setProperty('--log-ratio', String(clampRatio(ratio, RATIO_MAX)))
+    }
+
+    /** 应用宽度比例到 CSS 变量（并做边界钳制） */
+    const applyLogWidthRatio = (ratio: number): void => {
+      logPanel.style.setProperty('--log-w-ratio', String(clampRatio(ratio, WIDTH_RATIO_MAX)))
     }
 
     // 恢复上次拖拽的比例
@@ -9869,6 +9919,10 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
       const saved = Number(localStorage.getItem(logRatioKey))
       if (Number.isFinite(saved) && saved > 0) {
         applyLogRatio(saved)
+      }
+      const savedW = Number(localStorage.getItem(logWidthRatioKey))
+      if (Number.isFinite(savedW) && savedW > 0) {
+        applyLogWidthRatio(savedW)
       }
     } catch {
       /* localStorage 不可用就忽略，用默认值 */
@@ -9878,30 +9932,41 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
 
     if (resizer) {
       let dragging = false
+      let startX = 0
       let startY = 0
-      let startHeight = 0
+      let startSize = 0
 
       const onMove = (e: MouseEvent): void => {
         if (!dragging) return
-        // 向上拖（y 变小）→ 日志变高
-        const delta = startY - e.clientY
-        const nextHeight = startHeight + delta
-        // 换算成比例：可用高度 = 视口 - 固定占用
-        const usable = Math.max(200, window.innerHeight - 110)
-        applyLogRatio(nextHeight / usable)
+        if (logDock === 'right') {
+          // 向左拖（x 变小）→ 日志栏变宽
+          const delta = startX - e.clientX
+          const usable = Math.max(240, window.innerWidth - 80)
+          applyLogWidthRatio((startSize + delta) / usable)
+        } else {
+          // 向上拖（y 变小）→ 日志变高
+          const delta = startY - e.clientY
+          const usable = Math.max(200, window.innerHeight - 110)
+          applyLogRatio((startSize + delta) / usable)
+        }
       }
 
       const onUp = (): void => {
         if (!dragging) return
         dragging = false
         logPanel.classList.remove('resizing')
-        document.body.classList.remove('resizing-log')
+        document.body.classList.remove('resizing-log', 'resizing-log-x')
         window.removeEventListener('mousemove', onMove)
         window.removeEventListener('mouseup', onUp)
         // 记住这次的比例
         try {
-          const cur = parseFloat(logPanel.style.getPropertyValue('--log-ratio'))
-          if (Number.isFinite(cur)) localStorage.setItem(logRatioKey, String(cur))
+          if (logDock === 'right') {
+            const curW = parseFloat(logPanel.style.getPropertyValue('--log-w-ratio'))
+            if (Number.isFinite(curW)) localStorage.setItem(logWidthRatioKey, String(curW))
+          } else {
+            const cur = parseFloat(logPanel.style.getPropertyValue('--log-ratio'))
+            if (Number.isFinite(cur)) localStorage.setItem(logRatioKey, String(cur))
+          }
         } catch {
           /* 存不了就算了 */
         }
@@ -9913,25 +9978,40 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
         e.preventDefault()
         e.stopPropagation()
         dragging = true
+        startX = e.clientX
         startY = e.clientY
-        // 起点高度取当前日志容器的真实高度
+        // 起点尺寸取当前日志容器的真实宽 / 高
         const box = document.getElementById('logBox')
-        startHeight = box ? box.getBoundingClientRect().height : 180
+        if (box) {
+          const rect = box.getBoundingClientRect()
+          startSize = logDock === 'right' ? rect.width : rect.height
+        } else {
+          startSize = logDock === 'right' ? 280 : 180
+        }
         logPanel.classList.add('resizing')
-        document.body.classList.add('resizing-log')
+        document.body.classList.add(logDock === 'right' ? 'resizing-log-x' : 'resizing-log')
         window.addEventListener('mousemove', onMove)
         window.addEventListener('mouseup', onUp)
       })
 
-      // 双击手柄 = 恢复默认高度
+      // 双击手柄 = 恢复默认尺寸
       resizer.addEventListener('dblclick', (e) => {
         e.preventDefault()
         e.stopPropagation()
-        applyLogRatio(0.28)
-        try {
-          localStorage.removeItem(logRatioKey)
-        } catch {
-          /* 忽略 */
+        if (logDock === 'right') {
+          applyLogWidthRatio(0.28)
+          try {
+            localStorage.removeItem(logWidthRatioKey)
+          } catch {
+            /* 忽略 */
+          }
+        } else {
+          applyLogRatio(0.28)
+          try {
+            localStorage.removeItem(logRatioKey)
+          } catch {
+            /* 忽略 */
+          }
         }
       })
     }
@@ -9939,9 +10019,11 @@ import { buildRelayDeployScript, parseRelayInitOutput, randomRelayToken } from '
     /**
      * 兜底：极端情况下（窗口被拖得极矮）保证标题条仍可见。
      *
+     * 仅底部停靠需要（右侧时标题条纵向撑满，不存在被挤出视口的问题）。
      * 若标题条底部超出视口，就强制折叠（折叠后高度 auto，必然可见）。
      */
     const ensureLogHeadVisible = (): void => {
+      if (logDock === 'right') return
       const rect = logHead.getBoundingClientRect()
       if (rect.bottom > window.innerHeight + 1) {
         logPanel.classList.add('collapsed')

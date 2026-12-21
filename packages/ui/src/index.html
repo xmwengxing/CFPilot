@@ -274,7 +274,7 @@
     .page.active { display: block; }
 
     /* --------------------------------------------------------------
-       日志区（常驻底部，可拖拽调整高度）
+       日志区（常驻底部或右侧，可拖拽调整尺寸；标题条按钮切换位置）
        *
        * **第一版**：`resize: vertical` 让用户拖高度。
        *   问题：拖出来的高度是**内联固定 px**，不跟窗口缩放，
@@ -284,26 +284,32 @@
        * **第二版**：彻底禁止拖拽，固定高度 + 媒体查询。
        *   问题解决了，但用户要求「支持拖曳调整上下宽度」。
        *
-       * **第三版（当前）**：自己做拖拽，但**用百分比而不是像素**。
+       * **第三版**：自己做拖拽，但**用百分比而不是像素**。
+       *
+       * **第四版（当前）**：增加右侧停靠，标题条按钮在底部 ↔ 右侧之间切换。
        *
        * 关键设计：
-       *   1. 拖拽时记录**比例**（0.15 ~ 0.75），存进 CSS 变量 --log-ratio，
-       *      而不是像素 —— 这样换分辨率 / 缩放窗口时比例不变，永远不越界
-       *   2. 日志区高度 = calc(var(--log-ratio) * (100vh - 110px))，永远相对窗口
-       *   3. 边界钳制在 15%~75%，保证内容区至少留 25%
+       *   1. 拖拽时记录**比例**（底部高度 0.15 ~ 0.75，右侧宽度 0.15 ~ 0.6），
+       *      存进 CSS 变量 --log-ratio / --log-w-ratio，而不是像素 ——
+       *      这样换分辨率 / 缩放窗口时比例不变，永远不越界
+       *   2. 底部高度 = calc(var(--log-ratio) * (100vh - 110px))；
+       *      右侧宽度 = calc(var(--log-w-ratio) * (100vw - 80px))，永远相对窗口
+       *   3. 边界钳制保证内容区始终保留可读空间
        *   4. 折叠时高度 auto（只剩标题条），与拖拽状态互不干扰
        *   5. 五个页面共用同一个面板（在 .body 下，不属于任何 .page），
        *      所以拖一次全部页面一致
-       *   6. 比例持久化到 localStorage，下次打开保持
+       *   6. 比例与停靠位置持久化到 localStorage，下次打开保持
        *
-       * 拖拽手柄是标题条**上边缘**的 8px 热区（比传统 resize 手柄更好点中）。
+       * 拖拽手柄在底部停靠时是标题条**上边缘**的 8px 热区，
+       * 右侧停靠时是面板**左边缘**的 8px 热区。
        *
        * ⚠️ position: relative 必须保留 —— 手柄的定位参照物就是本面板，
        *    丢了它手柄会跑到视口外点不到（2026-10-28 修过的真实故障）。
        */
     .log-panel {
-      /* 日志区占视口的比例（拖拽改这个值） */
+      /* 日志区占视口的比例（拖拽改这两个值） */
       --log-ratio: 0.28;
+      --log-w-ratio: 0.28;
       border-top: 1px solid var(--border);
       background: var(--bg-terminal);
       display: flex;
@@ -389,6 +395,13 @@
     }
     .log-panel.collapsed .log-head .arrow { transform: rotate(-90deg); }
     .log-head span { font-size: var(--text-sm); color: var(--text-secondary); line-height: 1.2; }
+    /* 日志栏操作按钮组：清空 / 切换停靠位置 */
+    .log-actions {
+      display: flex;
+      align-items: center;
+      gap: var(--space-1);
+      flex-shrink: 0;
+    }
     .log-head button {
       background: transparent; border: 1px solid var(--border); color: var(--text-secondary);
       border-radius: var(--radius-sm); padding: var(--space-1) var(--space-2); font-size: var(--text-xs); cursor: pointer;
@@ -426,6 +439,70 @@
     .log-line.ok { color: var(--ok); }
     .log-line.warn { color: var(--warn); }
     .log-line.err { color: var(--err); }
+
+    /* --------------------------------------------------------------
+       右侧停靠态（.body.log-right）
+       *
+       * 与底部停靠共用同一个 #logPanel，只把 .body 的主轴从纵向改成横向：
+       *   页面区 flex: 1 占满左侧剩余宽度，日志栏在右侧撑满高度。
+       * 宽度同样用视口比例（--log-w-ratio）而不是像素，换分辨率不越界；
+       * 比例范围与底部高度的比例分开存储，互不影响。
+       -------------------------------------------------------------- */
+    .body.log-right { flex-direction: row; }
+    .body.log-right .pages { min-width: 0; }
+    .body.log-right .log-panel {
+      border-top: none;
+      border-left: 1px solid var(--border);
+      max-height: none;
+    }
+    /* 右侧时内容区高度由 flex 撑满整列，不再用 vh 计算 */
+    .body.log-right .log {
+      width: calc(var(--log-w-ratio, 0.28) * (100vw - 80px));
+      min-width: 200px;
+      max-width: calc(100vw - 260px);
+      height: auto;
+      min-height: 0;
+      max-height: none;
+      flex: 1 1 auto;
+    }
+    /* 右侧停靠的拖拽手柄：左边缘竖向热区 */
+    .body.log-right .log-resizer {
+      top: 0;
+      bottom: 0;
+      left: -3px;
+      right: auto;
+      width: 8px;
+      height: auto;
+      cursor: ew-resize;
+    }
+    .body.log-right .log-resizer::after {
+      left: 3px;
+      top: 50%;
+      width: 3px;
+      height: 44px;
+      margin-left: 0;
+      margin-top: -22px;
+    }
+    body.resizing-log-x { cursor: ew-resize; user-select: none; }
+    /* 右侧折叠态：收成一条窄竖条，标题竖排，点一下展开 */
+    .body.log-right .log-panel.collapsed { width: 44px; }
+    .body.log-right .log-panel.collapsed .log-head {
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-start;
+      gap: var(--space-2);
+      padding: var(--space-2) var(--space-1);
+      height: auto;
+      flex: 1 1 auto;
+      border-bottom: none;
+    }
+    .body.log-right .log-panel.collapsed .log-head .title {
+      writing-mode: vertical-rl;
+      gap: var(--space-1);
+    }
+    .body.log-right .log-panel.collapsed .log-head .arrow { transform: rotate(90deg); }
+    .body.log-right .log-panel.collapsed .log-actions { flex-direction: column; }
+    .body.log-right .log-panel.collapsed .log-head button { padding: var(--space-1); }
 
     /* 链式代理的部署输出：等宽 + 可滚动，长日志不撑破卡片 */
     .chain-out {
@@ -1834,7 +1911,7 @@
       <button type="button" data-page="logs"><svg class="icon" aria-hidden="true"><use href="#icon-doc"></use></svg> 日志</button>
     </nav>
 
-    <div class="body">
+    <div class="body" id="appBody">
       <div class="pages" id="pages">
 
         <!-- ============ 凭据 ============ -->
@@ -3744,10 +3821,13 @@
       <!-- ============ 常驻日志 ============ -->
       <div class="log-panel" id="logPanel">
         <!-- 拖拽手柄：拖动改日志区高度（比例存 CSS 变量，不写像素） -->
-        <div class="log-resizer" id="logResizer" title="拖动调整日志高度"></div>
+        <div class="log-resizer" id="logResizer" title="拖动调整日志尺寸（双击恢复默认）"></div>
         <div class="log-head" id="logHead">
           <span class="title"><span class="arrow">▼</span>运行日志</span>
-          <button id="btnClearLog" type="button">清空</button>
+          <span class="log-actions">
+            <button id="btnLogDock" type="button" title="把日志栏移到页面右侧">右侧</button>
+            <button id="btnClearLog" type="button">清空</button>
+          </span>
         </div>
         <div class="log" id="logBox"></div>
       </div>

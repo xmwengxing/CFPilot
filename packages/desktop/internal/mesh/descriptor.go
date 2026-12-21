@@ -207,18 +207,113 @@ func NatLabelFromProfile(p *NatProfile) (string, bool) {
 
 // ---- 能力位（descriptor.rs CAP_*）----
 
-// 能力位布局：bit0 子网网关、bit1 出口节点（Go 子集暂不宣告）、bits 3-5 操作系统。
+// 能力位布局（descriptor.rs CAP_*）：bit0 可中继、bit1 子网网关、bit2 出口节点、
+// bits 3-5 操作系统；Phase 3 Peer Relay 元数据占 bits 6-10（旧节点安全忽略）。
 const (
-	CapSubnetGateway uint32 = 0x02
-	CapExitNode      uint32 = 0x04
-	CapOSMask        uint32 = 0x38
-	CapOSWindows     uint32 = 1 << 3
-	CapOSLinux       uint32 = 2 << 3
-	CapOSMacOS       uint32 = 3 << 3
-	CapOSAndroid     uint32 = 4 << 3
-	CapOSIOS         uint32 = 5 << 3
-	CapOSOther       uint32 = 6 << 3
+	CapRelay                uint32 = 0x01
+	CapSubnetGateway        uint32 = 0x02
+	CapExitNode             uint32 = 0x04
+	CapOSMask               uint32 = 0x38
+	CapOSWindows            uint32 = 1 << 3
+	CapOSLinux              uint32 = 2 << 3
+	CapOSMacOS              uint32 = 3 << 3
+	CapOSAndroid            uint32 = 4 << 3
+	CapOSIOS                uint32 = 5 << 3
+	CapOSOther              uint32 = 6 << 3
+	CapPeerRelayCapMask     uint32 = 0x3 << 6
+	CapPeerRelayLoadMask    uint32 = 0x3 << 8
+	CapPeerRelayConstrained uint32 = 1 << 10
 )
+
+// RelayCapacityTier / RelayLoadTier 编码 Peer Relay 容量与负载等级。
+type RelayCapacityTier uint8
+
+const (
+	RelayCapacityLow RelayCapacityTier = iota
+	RelayCapacityMedium
+	RelayCapacityHigh
+	RelayCapacityUnlimited
+)
+
+type RelayLoadTier uint8
+
+const (
+	RelayLoadIdle RelayLoadTier = iota
+	RelayLoadModerate
+	RelayLoadBusy
+	RelayLoadOverloaded
+)
+
+// PeerRelayMeta 是随签名描述符广播的脱敏 Peer Relay 元数据。
+type PeerRelayMeta struct {
+	Capacity    RelayCapacityTier `json:"capacity"`
+	Load        RelayLoadTier     `json:"load"`
+	Constrained bool              `json:"constrained"`
+}
+
+// PeerRelayMetaForMaxKbps 按配置上限推导容量等级（0=不限；>=50Mbps High；>=10Mbps Medium）。
+func PeerRelayMetaForMaxKbps(maxKbps uint64) PeerRelayMeta {
+	switch {
+	case maxKbps == 0:
+		return PeerRelayMeta{Capacity: RelayCapacityUnlimited}
+	case maxKbps >= 50_000:
+		return PeerRelayMeta{Capacity: RelayCapacityHigh}
+	case maxKbps >= 10_000:
+		return PeerRelayMeta{Capacity: RelayCapacityMedium}
+	default:
+		return PeerRelayMeta{Capacity: RelayCapacityLow}
+	}
+}
+
+// EncodePeerRelayBits 把元数据编码为能力位掩码（自动含 CAP_RELAY）。
+func EncodePeerRelayBits(meta PeerRelayMeta) uint32 {
+	bits := CapRelay | (uint32(meta.Capacity)&0x3)<<6 | (uint32(meta.Load)&0x3)<<8
+	if meta.Constrained {
+		bits |= CapPeerRelayConstrained
+	}
+	return bits
+}
+
+// WithPeerRelayMeta 幂等写入 Peer Relay 元数据位（不影响 OS/网关等其它位）。
+func WithPeerRelayMeta(capabilities uint32, meta PeerRelayMeta) uint32 {
+	mask := CapPeerRelayCapMask | CapPeerRelayLoadMask | CapPeerRelayConstrained
+	return (capabilities &^ mask) | EncodePeerRelayBits(meta)
+}
+
+// DecodePeerRelayMeta 从能力位解出 Peer Relay 元数据；未声明 CAP_RELAY 返回 nil。
+func DecodePeerRelayMeta(capabilities uint32) *PeerRelayMeta {
+	if capabilities&CapRelay == 0 {
+		return nil
+	}
+	m := &PeerRelayMeta{Constrained: capabilities&CapPeerRelayConstrained != 0}
+	switch (capabilities & CapPeerRelayCapMask) >> 6 {
+	case 1:
+		m.Capacity = RelayCapacityMedium
+	case 2:
+		m.Capacity = RelayCapacityHigh
+	case 3:
+		m.Capacity = RelayCapacityUnlimited
+	default:
+		m.Capacity = RelayCapacityLow
+	}
+	switch (capabilities & CapPeerRelayLoadMask) >> 8 {
+	case 1:
+		m.Load = RelayLoadModerate
+	case 2:
+		m.Load = RelayLoadBusy
+	case 3:
+		m.Load = RelayLoadOverloaded
+	default:
+		m.Load = RelayLoadIdle
+	}
+	return m
+}
+
+// IsPeerRelayEligible 判断节点是否适合作为自动选路的 Peer Relay 候选。
+func IsPeerRelayEligible(capabilities uint32) bool {
+	m := DecodePeerRelayMeta(capabilities)
+	return m != nil && !m.Constrained && m.Load != RelayLoadOverloaded
+}
 
 // osCapabilityBits 返回本进程的操作系统能力位（runtime.GOOS 映射）。
 func osCapabilityBits() uint32 {
@@ -557,12 +652,58 @@ func DecodeDescriptor(b []byte) (*NodeDescriptor, error) {
 	return &d, nil
 }
 
+// GossipDigest 是 32 字节 BLAKE3 LSDB 摘要。Rust serde 将 [u8;32] 编码为
+// 32 元素整数数组（不是 bin），这里手工按该形态编解码，保持与上游逐字节一致。
+type GossipDigest [32]byte
+
+func (d GossipDigest) MarshalMsgpack() ([]byte, error) {
+	out := make([]byte, 0, 4+32*2)
+	out = append(out, 0xdc, 0x00, 0x20) // array 32
+	for _, b := range d {
+		if b < 0x80 {
+			out = append(out, b)
+		} else {
+			out = append(out, 0xcc, b)
+		}
+	}
+	return out, nil
+}
+
+func (d *GossipDigest) UnmarshalMsgpack(b []byte) error {
+	var arr []int
+	if err := msgpack.Unmarshal(b, &arr); err == nil {
+		if len(arr) != 32 {
+			return fmt.Errorf("mesh: gossip digest 长度应为 32，实际 %d", len(arr))
+		}
+		for i, v := range arr {
+			if v < 0 || v > 255 {
+				return fmt.Errorf("mesh: gossip digest 字节越界 %d", v)
+			}
+			d[i] = byte(v)
+		}
+		return nil
+	}
+	var raw []byte
+	if err := msgpack.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	if len(raw) != 32 {
+		return fmt.Errorf("mesh: gossip digest 长度应为 32，实际 %d", len(raw))
+	}
+	copy(d[:], raw)
+	return nil
+}
+
 // GossipMessage 是 Gossip 帧载荷（gossip.rs）：一批描述符。
 // Fragment 是超大描述符的跨帧分片（fragment.rs）：未用分片时该键完全不出现，
 // 编码与旧版逐字节一致；旧节点解码时忽略未知键。
+// Digest / NeedSync 是 Phase 5A Digest-First 反熵可选字段；nil 时不编码，
+// 与旧版 Gossip 消息逐字节一致。
 type GossipMessage struct {
 	Descriptors []NodeDescriptor `msgpack:"descriptors"`
 	Fragment    *GossipFragment  `msgpack:"fragment,omitempty"`
+	Digest      *GossipDigest    `msgpack:"digest,omitempty"`
+	NeedSync    *bool            `msgpack:"need_sync,omitempty"`
 }
 
 func (g *GossipMessage) Encode() ([]byte, error) {
@@ -576,6 +717,17 @@ func (g *GossipMessage) Encode() ([]byte, error) {
 	return msgpack.Marshal(&c)
 }
 
+// GossipDigestOnly 构造 Digest-First 周期反熵探针（仅摘要，无描述符）。
+func GossipDigestOnly(d GossipDigest) *GossipMessage {
+	return &GossipMessage{Descriptors: []NodeDescriptor{}, Digest: &d}
+}
+
+// GossipSyncRequest 构造摘要不一致时的快照请求（need_sync=true）。
+func GossipSyncRequest(d GossipDigest) *GossipMessage {
+	yes := true
+	return &GossipMessage{Descriptors: []NodeDescriptor{}, Digest: &d, NeedSync: &yes}
+}
+
 // DecodeGossip 解码 Gossip 消息。
 //
 // ⚠️ 不能直接 `Unmarshal` 到 []NodeDescriptor：那样会丢掉每个描述符的**原始字节**，
@@ -585,11 +737,13 @@ func DecodeGossip(b []byte) (*GossipMessage, error) {
 	var raw struct {
 		Descriptors []msgpack.RawMessage `msgpack:"descriptors"`
 		Fragment    *GossipFragment      `msgpack:"fragment,omitempty"`
+		Digest      *GossipDigest        `msgpack:"digest,omitempty"`
+		NeedSync    *bool                `msgpack:"need_sync,omitempty"`
 	}
 	if err := msgpack.Unmarshal(b, &raw); err != nil {
 		return nil, err
 	}
-	msg := &GossipMessage{Descriptors: make([]NodeDescriptor, 0, len(raw.Descriptors)), Fragment: raw.Fragment}
+	msg := &GossipMessage{Descriptors: make([]NodeDescriptor, 0, len(raw.Descriptors)), Fragment: raw.Fragment, Digest: raw.Digest, NeedSync: raw.NeedSync}
 	for _, item := range raw.Descriptors {
 		var d NodeDescriptor
 		if err := msgpack.Unmarshal(item, &d); err != nil {

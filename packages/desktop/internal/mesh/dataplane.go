@@ -121,6 +121,8 @@ func Encapsulate(packet []byte, srcID, dstID NodeID, sess *Session, wireVersion 
 		Dst:     dstID,
 		Counter: counter,
 	}
+	// Phase 4：v2 Data 帧按内层 IP 特征写入 QoS 类别（v1 强制 0，保持旧端兼容）。
+	f.WithQoSClass(ClassifyIPQoS(packet))
 	aad := f.AADBytes() // counter + payload_len 均已确定
 	gotCounter, ct, err := sess.Encrypt(aad, packet)
 	if err != nil {

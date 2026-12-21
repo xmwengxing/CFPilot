@@ -65,8 +65,21 @@ func (f *Frame) EffectiveKeyMeta() byte {
 // KeySlot 返回 key_slot（v1 恒 0）。
 func (f *Frame) KeySlot() byte { return f.EffectiveKeyMeta() >> 4 }
 
-// QoSClass 返回 qos_class（当前恒 0，读取方不得据它做转发决策）。
+// QoSClass 返回 qos_class（v1 恒 0；v2 为 key_meta 低 4 位）。
 func (f *Frame) QoSClass() byte { return f.EffectiveKeyMeta() & 0x0f }
+
+// WithQoSClass 设置本帧 QoS 类别并返回自身：v2 保留高 4 位 key_slot，v1 强制 0。
+func (f *Frame) WithQoSClass(class byte) *Frame {
+	if f.WireVersion() == WireVersionV1 {
+		f.KeyMeta = 0
+		return f
+	}
+	f.KeyMeta = (f.KeyMeta & 0xf0) | (class & 0x0f)
+	return f
+}
+
+// FrameQoSClass 返回该帧在线路上的端到端 QoS 类别（类型优先，Data 读头部）。
+func (f *Frame) FrameQoSClass() byte { return QoSClassForFrame(f) }
 
 // Encode 把帧编码为字节（契约 §1.1）。
 // 调用方应保证 TTL<=64、len(Payload)<=1400；这里也做防御性校验。

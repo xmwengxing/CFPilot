@@ -131,6 +131,141 @@ const (
 	ProbeTimeoutMS   = 2000 // path.rs:124
 )
 
+// ---- Phase 4：端到端 QoS 类别 ----
+//
+// qos_class 编码在 v2 帧头的 key_meta 低 4 位（高 4 位仍是 key_slot）。
+// 旧版 v1 帧该字节必须为 0；接收方解析 QoS 时按「消息类型优先」：
+// 控制类消息一律 CONTROL，AgentRpc 为 INTERACTIVE，Data 才读取头部类别。
+const (
+	QoSClassControl     byte = 0 // 控制面：握手/探测/Gossip/打洞/中继管理
+	QoSClassInteractive byte = 1 // 交互流量：小包、ICMP、DNS、TCP 控制包、AgentRPC
+	QoSClassBulk        byte = 2 // 大流量数据面
+)
+
+// QoSClassForMsgType 返回消息类型的固定 QoS 类别（对齐 MobiHop header.rs）。
+func QoSClassForMsgType(t MsgType) byte {
+	switch t {
+	case MsgHandshake, MsgPing, MsgHolePunch, MsgGossip, MsgRelayMgmt, MsgUdpProbe:
+		return QoSClassControl
+	case MsgAgentRpc:
+		return QoSClassInteractive
+	default:
+		return QoSClassBulk
+	}
+}
+
+// QoSClassForFrame 提取线速帧的端到端 QoS 类别（无法解码时安全归 BULK）。
+func QoSClassForFrame(f *Frame) byte {
+	if f == nil {
+		return QoSClassBulk
+	}
+	switch f.Type {
+	case MsgHandshake, MsgPing, MsgHolePunch, MsgGossip, MsgRelayMgmt, MsgUdpProbe:
+		return QoSClassControl
+	case MsgAgentRpc:
+		return QoSClassInteractive
+	case MsgData:
+		if f.WireVersion() == WireVersionV2 {
+			if c := f.QoSClass(); c == QoSClassControl || c == QoSClassInteractive {
+				return QoSClassInteractive
+			}
+		}
+		return QoSClassBulk
+	default:
+		return QoSClassBulk
+	}
+}
+
+// QoSClassForWireFrame 直接从原始帧提取 QoS（解析失败归 BULK）。
+func QoSClassForWireFrame(raw []byte) byte {
+	f, err := Decode(raw)
+	if err != nil {
+		return QoSClassBulk
+	}
+	return QoSClassForFrame(f)
+}
+
+// ClassifyIPQoS 根据内层 IP 包特征归类 QoS（对齐 MobiHop classify_ip_qos）。
+func ClassifyIPQoS(packet []byte) byte {
+	if len(packet) == 0 {
+		return QoSClassBulk
+	}
+	switch packet[0] >> 4 {
+	case 4:
+		ihl := int(packet[0]&0x0f) * 4
+		if ihl < 20 || len(packet) < ihl {
+			return QoSClassBulk
+		}
+		if len(packet) <= 256 {
+			return QoSClassInteractive
+		}
+		proto := packet[9]
+		if proto == 1 { // ICMPv4
+			return QoSClassInteractive
+		}
+		if proto == 17 && len(packet) >= ihl+4 {
+			if int(packet[ihl])<<8|int(packet[ihl+1]) == 53 {
+				return QoSClassInteractive
+			}
+		}
+		if proto == 6 && len(packet) >= ihl+20 {
+			flags := packet[ihl+13]
+			totalLen := int(packet[2])<<8 | int(packet[3])
+			tcpHdrLen := (int(packet[ihl+12]) >> 4) * 4
+			payloadLen := totalLen - ihl - tcpHdrLen
+			if flags&0x07 != 0 || payloadLen <= 64 {
+				return QoSClassInteractive
+			}
+		}
+	case 6:
+		if len(packet) < 40 {
+			return QoSClassBulk
+		}
+		if len(packet) <= 256 {
+			return QoSClassInteractive
+		}
+		proto := packet[6]
+		if proto == 58 { // ICMPv6
+			return QoSClassInteractive
+		}
+		if proto == 17 && len(packet) >= 44 {
+			if int(packet[40])<<8|int(packet[41]) == 53 {
+				return QoSClassInteractive
+			}
+		}
+		if proto == 6 && len(packet) >= 60 {
+			flags := packet[53]
+			payloadLen := len(packet) - 40 - (int(packet[52])>>4)*4
+			if flags&0x07 != 0 || payloadLen <= 64 {
+				return QoSClassInteractive
+			}
+		}
+	}
+	return QoSClassBulk
+}
+
+// ---- Phase 1/2：复用 UdpProbe 的认证探针魔数与线速常量 ----
+
+const (
+	PmtuMagic       = "MPMT"
+	PmtuKindRequest = 1
+	PmtuKindReply   = 2
+	PmtuHeaderLen   = 31
+
+	PmtuMinV6  uint16 = 1184
+	PmtuBaseV6 uint16 = 1200
+	PmtuBaseV4 uint16 = 1280
+	PmtuMax    uint16 = 1384 // MaxPayload - TagLen
+
+	RebindMagic         = "MRBD"
+	RebindKindChallenge = 1
+	RebindKindResponse  = 2
+	RebindPayloadLen    = 29
+)
+
+// PmtuLadder 是 RFC 8899 探测阶梯（升序）。
+var PmtuLadder = []uint16{1184, 1200, 1240, 1280, 1320, 1360, 1384}
+
 // DefaultListenPort 是组网 UDP 默认监听端口（对齐上游 403956c：统一为
 // 专用 52018。51820 是 WireGuard 的众所周知端口，且常落在 Windows 动态
 // 端口排除段内导致绑定失败后顺延、与对端配置不一致）。

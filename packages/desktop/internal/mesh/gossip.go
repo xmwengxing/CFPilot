@@ -2,6 +2,7 @@ package mesh
 
 import (
 	"bytes"
+	"encoding/binary"
 	"log"
 	"sort"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/vmihailenco/msgpack/v5"
+	"github.com/zeebo/blake3"
 )
 
 func msgpackMarshalProfile(p *NatProfile) ([]byte, error) { return msgpack.Marshal(p) }
@@ -46,6 +48,67 @@ type Gossip struct {
 	assembler *gossipFragmentAssembler
 	// oversized 是因单帧超限被丢弃的描述符/分片计数（可观测，不静默丢弃）。
 	oversized atomic.Uint64
+	// 可选能力位（Peer Relay 元数据），rebuildLocal 时并入。
+	extraCaps uint32
+	// Phase 5A：Digest-First 反熵命中一致次数。
+	digestMatched atomic.Uint64
+}
+
+// GossipReaction 是处理一条 Gossip 控制消息后需要回复的动作。
+type GossipReaction struct {
+	// Reply 非 nil 时要发回给来源邻居的控制消息（摘要探针/快照请求）。
+	Reply *GossipMessage
+	// SendSnapshot 为 true 时向来源邻居发送本机全量快照。
+	SendSnapshot bool
+	// Matched 表示双方摘要一致，已跳过快照传输。
+	Matched bool
+}
+
+// Digest 返回 LSDB 摘要（排序 (node_id, seq) 的 BLAKE3，与 MobiHop lsdb.rs 一致）。
+func (g *Gossip) Digest() GossipDigest {
+	g.mu.RLock()
+	defer g.mu.RUnlock()
+	entries := make([]struct {
+		id  NodeID
+		seq uint64
+	}, 0, len(g.lsdb))
+	for _, d := range g.lsdb {
+		entries = append(entries, struct {
+			id  NodeID
+			seq uint64
+		}{d.NodeID, d.Seq})
+	}
+	sort.Slice(entries, func(i, j int) bool { return lessNodeID(entries[i].id, entries[j].id) })
+	h := blake3.New()
+	var seqBuf [8]byte
+	for _, e := range entries {
+		_, _ = h.Write(e.id[:])
+		binary.BigEndian.PutUint64(seqBuf[:], e.seq)
+		_, _ = h.Write(seqBuf[:])
+	}
+	var out GossipDigest
+	copy(out[:], h.Sum(nil))
+	return out
+}
+
+// DigestMatched 返回摘要一致跳过传输的累计次数。
+func (g *Gossip) DigestMatched() uint64 { return g.digestMatched.Load() }
+
+// SetExtraCapabilities 设置随本地描述符宣告的额外能力位（如 Peer Relay）。
+func (g *Gossip) SetExtraCapabilities(caps uint32) {
+	g.mu.Lock()
+	changed := g.extraCaps != caps
+	if changed {
+		g.extraCaps = caps
+	}
+	g.mu.Unlock()
+	if changed {
+		g.mu.Lock()
+		g.seq++
+		_ = g.rebuildLocal()
+		g.version++
+		g.mu.Unlock()
+	}
 }
 
 const (
@@ -92,7 +155,7 @@ func (g *Gossip) rebuildLocal() error {
 		VirtualIPv4:  optIPv4Of(g.virtualIP),
 		SubnetCIDRs:  []string{},
 		Neighbors:    append([]NeighborEntry{}, g.neighbors...),
-		Capabilities: withOSCapabilityBits(0),
+		Capabilities: withOSCapabilityBits(g.extraCaps),
 		Seq:          g.seq,
 		LeaseSecs:    DefaultLeaseSecs,
 		NatProfile:   g.natProfile,
@@ -320,9 +383,28 @@ func (g *Gossip) acceptFragment(from NodeID, f *GossipFragment, now time.Time) (
 // from 是帧来源节点（分片重组键的一部分）；分片帧集齐重组后按普通描述符摄入。
 // 返回新登记/更新的描述符（调用方据此更新虚拟 IP 表与转发表）。
 func (g *Gossip) OnGossip(from NodeID, frameBytes []byte) ([]NodeDescriptor, error) {
+	added, _, err := g.OnGossipReaction(from, frameBytes)
+	return added, err
+}
+
+// OnGossipReaction 在 OnGossip 基础上处理 Phase 5A Digest-First 反熵控制帧，
+// 返回调用方需要回复的动作（摘要一致跳过、请求本地摘要或回送全量快照）。
+func (g *Gossip) OnGossipReaction(from NodeID, frameBytes []byte) ([]NodeDescriptor, GossipReaction, error) {
 	msg, err := DecodeGossip(frameBytes)
 	if err != nil {
-		return nil, err
+		return nil, GossipReaction{}, err
+	}
+	// Phase 5A：无描述符/分片的纯摘要控制帧。
+	if len(msg.Descriptors) == 0 && msg.Fragment == nil && msg.Digest != nil {
+		local := g.Digest()
+		if *msg.Digest == local {
+			g.digestMatched.Add(1)
+			return nil, GossipReaction{Matched: true}, nil
+		}
+		if msg.NeedSync != nil && *msg.NeedSync {
+			return nil, GossipReaction{SendSnapshot: true}, nil
+		}
+		return nil, GossipReaction{Reply: GossipSyncRequest(local)}, nil
 	}
 	now := time.Now()
 	descs := msg.Descriptors
@@ -353,7 +435,7 @@ func (g *Gossip) OnGossip(from NodeID, frameBytes []byte) ([]NodeDescriptor, err
 		}
 		g.mu.Unlock()
 	}
-	return added, nil
+	return added, GossipReaction{}, nil
 }
 
 // SetNeighbors 更新本地邻居声明；内容不变时不重签、不动 seq（避免签名抖动）。

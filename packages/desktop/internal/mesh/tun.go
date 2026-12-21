@@ -124,6 +124,15 @@ type Status struct {
 	Routes int `json:"routes"`
 	// OversizedDescriptors 是因单帧超限被丢弃的 Gossip 描述符/分片计数。
 	OversizedDescriptors uint64 `json:"oversizedDescriptors,omitempty"`
+	// Phase 1：每路径 DPLPMTUD 状态（pmtuStatus 对齐上游 RPC 字段）。
+	PMTUStatus []PmtuPeerSnapshot `json:"pmtuStatus,omitempty"`
+	// Phase 2：认证重绑定计数与路径偏好/反熵诊断。
+	Rebinding           *RebindMetrics `json:"rebinding,omitempty"`
+	GossipDigestMatched uint64         `json:"gossipDigestMatched,omitempty"`
+	RouteRebuilds       uint64         `json:"routeRebuilds,omitempty"`
+	PathPreference      string         `json:"pathPreference,omitempty"`
+	PeerRelayEnabled    bool           `json:"peerRelayEnabled,omitempty"`
+	QoSDropped          uint64         `json:"qosDropped,omitempty"`
 	// Health 是所有对端里最差的一档（green/yellow/red/unknown，W3 见 health.go）。
 	Health string `json:"health,omitempty"`
 	// HubRX 是 hub 入站七类分账（W3）：total 恒等于七类之和，残差应恒为 0。

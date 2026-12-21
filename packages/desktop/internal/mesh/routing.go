@@ -1,26 +1,26 @@
 package mesh
 
-import "sort"
+import (
+	"container/heap"
+	"math"
+	"sort"
+)
 
-// 转发表（W2）：LSDB → Dijkstra → 到每个可达节点的「主/备下一跳」。
+// 转发表（W2 + Phase 5B）：LSDB → Dijkstra → 到每个可达节点的「主/备下一跳」。
 //
 // 对齐 MobiHop route.rs：
 //   - 边权 = 邻居声明的质量样本（与 PathCandidate.Score 同一公式，见 constants.go）；
 //   - 每个目的地给出 primary + backup 两组下一跳（RouteDecision）；
-//   - backup 用**水平分割**求：禁掉主路径的中间节点后再跑一次 Dijkstra（H3-1），
-//     这样主路径中断时不会沿同一条断掉的中段继续走。
+//   - backup 用**节点不相交**求法：禁掉主路径的中间节点（含主用首跳）后再跑 Dijkstra。
 //
-// 与 MobiHop 的差异（Go 子集的边界）：
-//   - 边是**有向**的：u 声明 v ⇒ u 能把帧发给 v。反向声明由 v 自己的描述符提供，
-//     这样「B 认识 C、但 C 不认识 B」不会凭空造出一条 C→B 的假边；
-//   - 没有 path override：PathManager 的激活路径只用于展示，不喂给本表（H0-2b 的纪律）。
+// Phase 5B 优化：紧凑 0..N 索引 + 代数标记复用缓冲 + 二叉堆；
+// 对共享同一主用首跳的多个目的缓存替代 SPT，碰撞时才逐目的重跑，结果与旧参考实现等价。
+
 const (
 	// UnknownNeighborRTTMS 是邻居尚未测到 RTT 时声明的占位值。
-	// 不声明 0：0ms 会把「从没测过」的边算成全图最便宜，选路整体偏航。
 	UnknownNeighborRTTMS = 100
 )
 
-// RouteDecision 是到某个目的节点的下一跳决策（route.rs 的 RouteDecision 子集）。
 type RouteDecision struct {
 	Primary    NodeID  // 主下一跳（本机直连对端）
 	Backup     NodeID  // 备用下一跳；HasBackup=false 时为零值
@@ -30,14 +30,12 @@ type RouteDecision struct {
 	HasBackup  bool
 }
 
-// RouteTable 是本机视角的全量转发表快照。
 type RouteTable struct {
 	Self    NodeID
 	Version uint64
 	Routes  map[NodeID]RouteDecision
 }
 
-// Decision 返回目的节点的决策。
 func (t *RouteTable) Decision(dst NodeID) (RouteDecision, bool) {
 	if t == nil {
 		return RouteDecision{}, false
@@ -46,8 +44,6 @@ func (t *RouteTable) Decision(dst NodeID) (RouteDecision, bool) {
 	return d, ok
 }
 
-// NextHops 返回按优先级排列的下一跳列表（主 → 备），过滤 from 与重复项。
-// from 是帧的来源链路：不把帧原路打回去。
 func (t *RouteTable) NextHops(dst, from NodeID) []NodeID {
 	d, ok := t.Decision(dst)
 	if !ok {
@@ -59,7 +55,7 @@ func (t *RouteTable) NextHops(dst, from NodeID) []NodeID {
 			continue
 		}
 		if hop == from && d.HasBackup {
-			continue // 让备用有机会被选中
+			continue
 		}
 		dup := false
 		for _, h := range out {
@@ -75,8 +71,6 @@ func (t *RouteTable) NextHops(dst, from NodeID) []NodeID {
 	return out
 }
 
-// edgeCostMS 把一条邻居声明折算成边权（毫秒当量，与 PathCandidate.Score 同式）。
-// 缺质量样本时退化为 rtt + loss*500 + 15/跳。
 func edgeCostMS(e NeighborEntry) float64 {
 	rtt := float64(e.RTTMS)
 	if rtt <= 0 {
@@ -86,7 +80,7 @@ func edgeCostMS(e NeighborEntry) float64 {
 	if e.RTTMinMS != nil {
 		rttMin = float64(*e.RTTMinMS)
 		if rttMin > rtt {
-			rttMin = rtt // 样本回退时夹紧，否则方差为负、丢包边反而变便宜
+			rttMin = rtt
 		}
 	}
 	variance := rtt - rttMin
@@ -101,7 +95,6 @@ func edgeCostMS(e NeighborEntry) float64 {
 		e.LossRate*LossWeight + RelayPenaltyMS
 }
 
-// buildGraph 把 LSDB 展开成有向邻接表。
 func buildGraph(descs map[NodeID]NodeDescriptor) map[NodeID]map[NodeID]float64 {
 	adj := make(map[NodeID]map[NodeID]float64, len(descs))
 	for id, d := range descs {
@@ -117,23 +110,418 @@ func buildGraph(descs map[NodeID]NodeDescriptor) map[NodeID]map[NodeID]float64 {
 	return adj
 }
 
+const denseNoNode = -1
+
+type denseEdge struct {
+	to int
+	w  float64
+}
+
+type denseGraph struct {
+	ids []NodeID
+	idx map[NodeID]int
+	adj [][]denseEdge
+}
+
+func buildDenseGraph(adj map[NodeID]map[NodeID]float64, self NodeID) (*denseGraph, int) {
+	set := make(map[NodeID]struct{}, len(adj)+1)
+	set[self] = struct{}{}
+	for u, nbrs := range adj {
+		set[u] = struct{}{}
+		for v := range nbrs {
+			set[v] = struct{}{}
+		}
+	}
+	ids := make([]NodeID, 0, len(set))
+	for id := range set {
+		ids = append(ids, id)
+	}
+	sort.Slice(ids, func(i, j int) bool { return lessNodeID(ids[i], ids[j]) })
+	idx := make(map[NodeID]int, len(ids))
+	for i, id := range ids {
+		idx[id] = i
+	}
+	g := &denseGraph{ids: ids, idx: idx, adj: make([][]denseEdge, len(ids))}
+	for u, nbrs := range adj {
+		ui := idx[u]
+		for v, w := range nbrs {
+			vi, ok := idx[v]
+			if !ok {
+				continue
+			}
+			g.adj[ui] = append(g.adj[ui], denseEdge{to: vi, w: w})
+		}
+		sort.Slice(g.adj[ui], func(i, j int) bool { return g.adj[ui][i].to < g.adj[ui][j].to })
+	}
+	return g, idx[self]
+}
+
+type denseHeapItem struct {
+	cost float64
+	node int
+	id   NodeID
+}
+
+type denseHeap []denseHeapItem
+
+func (h denseHeap) Len() int { return len(h) }
+func (h denseHeap) Less(i, j int) bool {
+	if h[i].cost != h[j].cost {
+		return h[i].cost < h[j].cost
+	}
+	return lessNodeID(h[i].id, h[j].id)
+}
+func (h denseHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *denseHeap) Push(x any)   { *h = append(*h, x.(denseHeapItem)) }
+func (h *denseHeap) Pop() any {
+	old := *h
+	n := len(old)
+	it := old[n-1]
+	*h = old[:n-1]
+	return it
+}
+
+type DenseDijkstra struct {
+	dist      []float64
+	distGen   []uint32
+	prev      []int
+	bannedGen []uint32
+	gen       uint32
+	bGen      uint32
+	heap      denseHeap
+}
+
+func newDenseDijkstra(n int) *DenseDijkstra {
+	d := &DenseDijkstra{
+		dist:      make([]float64, n),
+		distGen:   make([]uint32, n),
+		prev:      make([]int, n),
+		bannedGen: make([]uint32, n),
+		heap:      make(denseHeap, 0, n),
+	}
+	for i := range d.prev {
+		d.prev[i] = denseNoNode
+	}
+	return d
+}
+
+func (d *DenseDijkstra) nextBannedGen() uint32 {
+	d.bGen++
+	if d.bGen == 0 {
+		for i := range d.bannedGen {
+			d.bannedGen[i] = 0
+		}
+		d.bGen = 1
+	}
+	return d.bGen
+}
+
+func (d *DenseDijkstra) run(g *denseGraph, source int, bannedTag uint32, edgeFrom, edgeTo int, earlyTarget int) {
+	d.gen++
+	if d.gen == 0 {
+		for i := range d.distGen {
+			d.distGen[i] = 0
+		}
+		d.gen = 1
+	}
+	gen := d.gen
+	d.heap = d.heap[:0]
+	d.dist[source] = 0
+	d.distGen[source] = gen
+	d.prev[source] = denseNoNode
+	d.heap = append(d.heap, denseHeapItem{cost: 0, node: source, id: g.ids[source]})
+	for len(d.heap) > 0 {
+		it := heap.Pop(&d.heap).(denseHeapItem)
+		u := it.node
+		if d.distGen[u] == gen && it.cost > d.dist[u] {
+			continue
+		}
+		if earlyTarget >= 0 && u == earlyTarget {
+			break
+		}
+		for _, e := range g.adj[u] {
+			v := e.to
+			if bannedTag != 0 && d.bannedGen[v] == bannedTag {
+				continue
+			}
+			if edgeFrom >= 0 && u == edgeFrom && v == edgeTo {
+				continue
+			}
+			cand := it.cost + e.w
+			cur := inf()
+			if d.distGen[v] == gen {
+				cur = d.dist[v]
+			}
+			if cand < cur {
+				d.dist[v] = cand
+				d.distGen[v] = gen
+				d.prev[v] = u
+				heap.Push(&d.heap, denseHeapItem{cost: cand, node: v, id: g.ids[v]})
+			}
+		}
+	}
+}
+
+func inf() float64 {
+	return math.Inf(1)
+}
+
+func (d *DenseDijkstra) reachable(node int) bool { return d.distGen[node] == d.gen }
+func (d *DenseDijkstra) distance(node int) float64 {
+	if !d.reachable(node) {
+		return inf()
+	}
+	return d.dist[node]
+}
+
+func (d *DenseDijkstra) traceFirstHop(source, dst int) (int, bool) {
+	cur := dst
+	steps := 0
+	for {
+		steps++
+		if steps > len(d.prev)+2 || !d.reachable(cur) {
+			return denseNoNode, false
+		}
+		parent := d.prev[cur]
+		if parent == denseNoNode {
+			return denseNoNode, false
+		}
+		if parent == source {
+			return cur, true
+		}
+		cur = parent
+	}
+}
+
+func (d *DenseDijkstra) pathLength(source, dst int) int {
+	if dst == source || !d.reachable(dst) {
+		return 0
+	}
+	cur := dst
+	hops := 0
+	for cur != source {
+		parent := d.prev[cur]
+		if parent == denseNoNode {
+			return 0
+		}
+		hops++
+		cur = parent
+	}
+	return hops
+}
+
+type denseAltTree struct {
+	prev []int
+	fh   []int
+	dist []float64
+}
+
+// computeRouteTable 用 LSDB 快照算出全量转发表。
+func computeRouteTable(self NodeID, descs map[NodeID]NodeDescriptor, version uint64) *RouteTable {
+	adj := buildGraph(descs)
+	g, src := buildDenseGraph(adj, self)
+	n := len(g.ids)
+	t := &RouteTable{Self: self, Version: version, Routes: make(map[NodeID]RouteDecision)}
+
+	main := newDenseDijkstra(n)
+	main.run(g, src, 0, -1, -1, -1)
+
+	primaryOf := make([]int, n)
+	hopsOf := make([]int, n)
+	for i := range primaryOf {
+		primaryOf[i] = denseNoNode
+	}
+	hopCounts := make([]int, n)
+	for dst := 0; dst < n; dst++ {
+		if dst == src || !main.reachable(dst) {
+			continue
+		}
+		fh, ok := main.traceFirstHop(src, dst)
+		if !ok {
+			continue
+		}
+		primaryOf[dst] = fh
+		hopCounts[fh]++
+		hopsOf[dst] = main.pathLength(src, dst)
+	}
+
+	fallback := newDenseDijkstra(n)
+	altTrees := make(map[int]*denseAltTree)
+	markPathIntermediates := func(dst int, tag uint32) {
+		cur := dst
+		for {
+			parent := main.prev[cur]
+			if parent == denseNoNode || parent == src {
+				break
+			}
+			fallback.bannedGen[parent] = tag
+			cur = parent
+		}
+		// 源/目的永不禁用
+		fallback.bannedGen[src] = 0
+		fallback.bannedGen[dst] = 0
+	}
+
+	for dst := 0; dst < n; dst++ {
+		if dst == src || primaryOf[dst] == denseNoNode {
+			continue
+		}
+		primary := primaryOf[dst]
+		dec := RouteDecision{
+			Primary: g.ids[primary],
+			Cost:    main.distance(dst),
+			Hops:    hopsOf[dst],
+		}
+		if hopsOf[dst] <= 1 {
+			t.Routes[g.ids[dst]] = dec
+			continue
+		}
+
+		// 无共享首跳：单目的地早停 Dijkstra，不做整树缓存。
+		if hopCounts[primary] < 2 {
+			tag := fallback.nextBannedGen()
+			markPathIntermediates(dst, tag)
+			fallback.run(g, src, tag, src, primary, dst)
+			if hop, ok := fallback.traceFirstHop(src, dst); ok && hop != primary {
+				dec.Backup = g.ids[hop]
+				dec.BackupCost = fallback.distance(dst)
+				dec.HasBackup = true
+			}
+			t.Routes[g.ids[dst]] = dec
+			continue
+		}
+
+		tree := altTrees[primary]
+		if tree == nil {
+			fallback.run(g, src, 0, src, primary, -1)
+			tree = &denseAltTree{
+				prev: make([]int, n),
+				fh:   make([]int, n),
+				dist: make([]float64, n),
+			}
+			for i := 0; i < n; i++ {
+				tree.fh[i] = denseNoNode
+				if fallback.reachable(i) {
+					tree.prev[i] = fallback.prev[i]
+					tree.dist[i] = fallback.dist[i]
+				} else {
+					tree.prev[i] = denseNoNode
+					tree.dist[i] = inf()
+				}
+			}
+			for i := 0; i < n; i++ {
+				if i == src || tree.prev[i] == denseNoNode || tree.fh[i] != denseNoNode {
+					continue
+				}
+				cur := i
+				for {
+					if tree.fh[cur] != denseNoNode {
+						tree.fh[i] = tree.fh[cur]
+						break
+					}
+					parent := tree.prev[cur]
+					if parent == denseNoNode {
+						break
+					}
+					if parent == src {
+						tree.fh[i] = cur
+						break
+					}
+					cur = parent
+				}
+			}
+			altTrees[primary] = tree
+		}
+
+		cand := tree.fh[dst]
+		if cand == denseNoNode || cand == primary {
+			t.Routes[g.ids[dst]] = dec
+			continue
+		}
+		// 检查缓存替代路径是否与主路径内部节点相交。
+		tag := fallback.nextBannedGen()
+		markPathIntermediates(dst, tag)
+		collides := false
+		cur := dst
+		for {
+			parent := tree.prev[cur]
+			if parent == denseNoNode || parent == src {
+				break
+			}
+			if fallback.bannedGen[parent] == tag {
+				collides = true
+				break
+			}
+			cur = parent
+		}
+		if !collides {
+			dec.Backup = g.ids[cand]
+			dec.BackupCost = tree.dist[dst]
+			dec.HasBackup = true
+		} else {
+			fallback.run(g, src, tag, src, primary, dst)
+			if hop, ok := fallback.traceFirstHop(src, dst); ok && hop != primary {
+				dec.Backup = g.ids[hop]
+				dec.BackupCost = fallback.distance(dst)
+				dec.HasBackup = true
+			}
+		}
+		t.Routes[g.ids[dst]] = dec
+	}
+	return t
+}
+
+// computeRouteTableReference 是旧的逐目的地朴素实现，仅用于等价性测试。
+func computeRouteTableReference(self NodeID, descs map[NodeID]NodeDescriptor, version uint64) *RouteTable {
+	t := &RouteTable{Self: self, Version: version, Routes: make(map[NodeID]RouteDecision)}
+	adj := buildGraph(descs)
+	base := runDijkstraRef(self, adj, nil)
+	dsts := make([]NodeID, 0, len(base.dist))
+	for id := range base.dist {
+		if id != self {
+			dsts = append(dsts, id)
+		}
+	}
+	sort.Slice(dsts, func(i, j int) bool { return lessNodeID(dsts[i], dsts[j]) })
+	for _, dst := range dsts {
+		path := pathToRef(self, dst, base)
+		if len(path) == 0 {
+			continue
+		}
+		dec := RouteDecision{Primary: path[0], Cost: base.dist[dst], Hops: len(path)}
+		if len(path) > 1 {
+			banned := make(map[NodeID]struct{}, len(path)-1)
+			for _, id := range path[:len(path)-1] {
+				banned[id] = struct{}{}
+			}
+			alt := runDijkstraRef(self, adj, banned)
+			if d, ok := alt.dist[dst]; ok {
+				if hop := alt.first[dst]; hop != dec.Primary {
+					dec.Backup = hop
+					dec.BackupCost = d
+					dec.HasBackup = true
+				}
+			}
+		}
+		t.Routes[dst] = dec
+	}
+	return t
+}
+
 type dijkstraResult struct {
 	dist  map[NodeID]float64
 	prev  map[NodeID]NodeID
-	first map[NodeID]NodeID // 本机出发的第一跳
+	first map[NodeID]NodeID
 }
 
-// runDijkstra 从 self 出发求最短路；banned 中的节点不能作为中转。
-func runDijkstra(self NodeID, adj map[NodeID]map[NodeID]float64, banned map[NodeID]struct{}) dijkstraResult {
+func runDijkstraRef(self NodeID, adj map[NodeID]map[NodeID]float64, banned map[NodeID]struct{}) dijkstraResult {
 	dist := map[NodeID]float64{self: 0}
 	prev := make(map[NodeID]NodeID)
 	first := make(map[NodeID]NodeID)
 	done := make(map[NodeID]struct{})
-
 	for {
-		// O(V^2)：节点数是个位数到几十，没必要上堆。
 		u := NodeID{}
-		best := -1.0
+		best := 0.0
 		found := false
 		for id, d := range dist {
 			if _, ok := done[id]; ok {
@@ -167,8 +555,7 @@ func runDijkstra(self NodeID, adj map[NodeID]map[NodeID]float64, banned map[Node
 	return dijkstraResult{dist: dist, prev: prev, first: first}
 }
 
-// pathTo 还原 self → dst 的路径（不含 self），不可达返回 nil。
-func pathTo(self, dst NodeID, r dijkstraResult) []NodeID {
+func pathToRef(self, dst NodeID, r dijkstraResult) []NodeID {
 	if _, ok := r.dist[dst]; !ok || dst == self {
 		return nil
 	}
@@ -187,50 +574,4 @@ func pathTo(self, dst NodeID, r dijkstraResult) []NodeID {
 		out = append(out, rev[i])
 	}
 	return out
-}
-
-// computeRouteTable 用 LSDB 快照算出全量转发表。
-func computeRouteTable(self NodeID, descs map[NodeID]NodeDescriptor, version uint64) *RouteTable {
-	t := &RouteTable{Self: self, Version: version, Routes: make(map[NodeID]RouteDecision)}
-	adj := buildGraph(descs)
-	base := runDijkstra(self, adj, nil)
-
-	dsts := make([]NodeID, 0, len(base.dist))
-	for id := range base.dist {
-		if id != self {
-			dsts = append(dsts, id)
-		}
-	}
-	sort.Slice(dsts, func(i, j int) bool { return lessNodeID(dsts[i], dsts[j]) })
-
-	for _, dst := range dsts {
-		path := pathTo(self, dst, base)
-		if len(path) == 0 {
-			continue
-		}
-		dec := RouteDecision{
-			Primary: path[0],
-			Cost:    base.dist[dst],
-			Hops:    len(path),
-		}
-		// 水平分割（H3-1）：禁掉主路径上除目的外的**全部**节点（含首跳），
-		// 再求一条首跳不同的备路 —— 这样主路径断在第一跳或中段都能改道。
-		// 直连目的地（跳数=1）没有可禁的节点，也就没有路由层备跳。
-		if len(path) > 1 {
-			banned := make(map[NodeID]struct{}, len(path)-1)
-			for _, id := range path[:len(path)-1] {
-				banned[id] = struct{}{}
-			}
-			alt := runDijkstra(self, adj, banned)
-			if d, ok := alt.dist[dst]; ok {
-				if hop := alt.first[dst]; hop != dec.Primary {
-					dec.Backup = hop
-					dec.BackupCost = d
-					dec.HasBackup = true
-				}
-			}
-		}
-		t.Routes[dst] = dec
-	}
-	return t
 }

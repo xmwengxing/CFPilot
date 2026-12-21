@@ -1134,12 +1134,20 @@ func (m *meshLifecycle) beginProbe(peer NodeID, cands []Candidate, nonce uint64)
 		defer m.wg.Done()
 		ticker := time.NewTicker(punchProbeInterval)
 		defer ticker.Stop()
+		budget := m.punchBudget
 		for ctx.Err() == nil && time.Now().Before(deadline) {
+			now := nowMS()
 			for _, addr := range targets {
+				if budget != nil && !budget.Allow(peer, now) {
+					continue
+				}
 				_ = hub.SendProbeTo(ctx, addr, frame)
 			}
 			if spray {
 				for _, addr := range m.hardSymTargets(peer, usable, hardSymBatch) {
+					if budget != nil && !budget.Allow(peer, now) {
+						continue
+					}
 					_ = hub.SendProbeTo(ctx, addr, frame)
 				}
 			}

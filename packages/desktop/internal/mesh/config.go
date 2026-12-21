@@ -132,6 +132,29 @@ type Config struct {
 	// LivenessTimeoutMS 是直连链路无入站帧的摘除时限（默认 15000，
 	// 范围 3000..120000）；存在中继兜底时取 max(30000, 本值)。
 	LivenessTimeoutMS *int64 `json:"livenessTimeoutMs,omitempty"`
+
+	// ---- Phase 1-3 网络演进（对齐 MobiHop config.rs）----
+	//
+	// PMTUProbeEnabled 开启每路径 DPLPMTUD 认证探测（nil = 缺省 true）。
+	PMTUProbeEnabled *bool `json:"pmtuProbeEnabled,omitempty"`
+	// TCPMSSClamp 开启 TCP SYN/SYN-ACK MSS 钳制（nil = 缺省 true）。
+	TCPMSSClamp *bool `json:"tcpMssClamp,omitempty"`
+	// PeerRelayEnabled 是否在签名描述符宣告 Peer Relay 能力（默认 false）。
+	PeerRelayEnabled bool `json:"peerRelayEnabled,omitempty"`
+	// PeerRelayMaxKBPS 作为 Peer Relay 的容量上限（0 = 不额外限制）。
+	PeerRelayMaxKBPS uint64 `json:"peerRelayMaxKbps,omitempty"`
+	// PathPreference 选路偏好：balanced（默认）/ low_latency / high_throughput。
+	PathPreference string `json:"pathPreference,omitempty"`
+}
+
+// PMTUProbeActive 返回是否启用 PMTU 探测（缺省开启）。
+func (c *Config) PMTUProbeActive() bool {
+	return c.PMTUProbeEnabled == nil || *c.PMTUProbeEnabled
+}
+
+// TCPMSSClampActive 返回是否启用 TCP MSS 钳制（缺省开启）。
+func (c *Config) TCPMSSClampActive() bool {
+	return c.TCPMSSClamp == nil || *c.TCPMSSClamp
 }
 
 const (

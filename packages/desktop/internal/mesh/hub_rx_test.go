@@ -56,10 +56,11 @@ func TestHubRxClassifiesEveryDatagram(t *testing.T) {
 	h.observeDatagram(direct, mustFrame(t, MsgRelayMgmt, peerA, peerB))
 	// 7) 中继地址送来的帧
 	h.observeDatagram(relay, mustFrame(t, MsgData, peerC, peerB))
-	// 8) 新地址首帧 → discovered（用干净地址：RelayMgmt 已经建过 direct 的链路）
-	h.observeDatagram(fresh, mustFrame(t, MsgData, peerA, peerB))
+	// 8) 新地址首帧 → discovered（用干净地址与干净 NodeID：peerA 已有活跃直连，
+	//    Phase 2 安全纪律下其新源地址只记未认证候选，不直接新建/替换链路）
+	h.observeDatagram(fresh, mustFrame(t, MsgData, peerB, peerA))
 	// 9) 同一地址的第二帧 → direct
-	h.observeDatagram(fresh, mustFrame(t, MsgData, peerA, peerB))
+	h.observeDatagram(fresh, mustFrame(t, MsgData, peerB, peerA))
 
 	st := h.RXStats()
 	if st.Total != 9 {

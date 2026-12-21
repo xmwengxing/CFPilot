@@ -44,12 +44,20 @@ const (
 )
 
 // recvmmsgReader 用一次 SYS_RECVMMSG 取回一批数据报。
+// 显式开启 UDP_GRO 时，改走 ReadMsgUDP 并把 GRO 合并的大数据报拆回单帧入队。
 type recvmmsgReader struct {
-	rc    syscall.RawConn
-	msgs  []mmsghdr
-	iovs  []unix.Iovec
+	conn *net.UDPConn
+	rc   syscall.RawConn
+	msgs []mmsghdr
+	iovs []unix.Iovec
+	// names 存放本条数据报的源地址；lens 是已回填的长度。
 	names []unix.RawSockaddrAny
 	lens  []int
+
+	groEnabled bool
+	groBuf     []byte
+	groCbuf    []byte
+	groPending []udpGROFrame
 }
 
 // newHubPacketReader 优先返回批读实现；拿不到 RawConn 时退回单包读。
@@ -66,19 +74,62 @@ func newRecvmmsgReader(conn *net.UDPConn) (*recvmmsgReader, error) {
 		return nil, err
 	}
 	n := hubReadBatch
-	return &recvmmsgReader{
+	r := &recvmmsgReader{
+		conn:  conn,
 		rc:    rc,
 		msgs:  make([]mmsghdr, n),
 		iovs:  make([]unix.Iovec, n),
 		names: make([]unix.RawSockaddrAny, n),
 		lens:  make([]int, n),
-	}, nil
+	}
+	if enableGROIfRequested(conn) {
+		r.groEnabled = true
+		r.groBuf = make([]byte, groRecvBufBytes)
+		r.groCbuf = make([]byte, 128)
+	}
+	return r, nil
+}
+
+// drainGRO 把已拆好的 GRO 帧拷贝进调用方缓冲区；超过本批上限的留在队列里。
+func (r *recvmmsgReader) drainGRO(bufs [][]byte, remotes []*net.UDPAddr, n int) int {
+	got := 0
+	for got < n && len(r.groPending) > 0 {
+		f := r.groPending[0]
+		r.groPending = r.groPending[1:]
+		l := len(f.data)
+		if l > len(bufs[got]) {
+			l = len(bufs[got])
+		}
+		copy(bufs[got][:l], f.data[:l])
+		r.lens[got] = l
+		remotes[got] = f.addr
+		got++
+	}
+	return got
 }
 
 func (r *recvmmsgReader) readBatch(bufs [][]byte, remotes []*net.UDPAddr) (int, error) {
 	n := len(bufs)
 	if n > hubReadBatch {
 		n = hubReadBatch
+	}
+	if r.groEnabled {
+		if len(r.groPending) > 0 {
+			return r.drainGRO(bufs, remotes, n), nil
+		}
+		frames, err := recvGROBatch(r.conn, r.groBuf, r.groCbuf)
+		if err != nil {
+			// GRO 不可用或收到异常控制消息：永久降级回 recvmmsg，避免忙转。
+			r.groEnabled = false
+		} else if len(frames) > 0 {
+			r.groPending = frames
+			return r.drainGRO(bufs, remotes, n), nil
+		}
+		if !r.groEnabled {
+			// 落到下面的 recvmmsg 单批读取。
+		} else if len(r.groPending) == 0 {
+			return 0, nil
+		}
 	}
 	// 每轮重填 msghdr：内核会改写 Len / Flags / Namelen，必须复位。
 	for i := 0; i < n; i++ {

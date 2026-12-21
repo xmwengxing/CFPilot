@@ -66,7 +66,7 @@ func (f PmtuAddrFamily) baseMTU() uint16 {
 
 func (f PmtuAddrFamily) minMTU() uint16 {
 	if f == PmtuFamilyV4 {
-		return PmtuBaseV6
+		return PmtuMinV4
 	}
 	return PmtuMinV6
 }
@@ -176,9 +176,6 @@ func (m *DplpmtudMachine) nextCandidateAbove(current uint16) (uint16, bool) {
 		if v > current && v <= ceiling {
 			return v, true
 		}
-	}
-	if ceiling > current {
-		return ceiling, true
 	}
 	return 0, false
 }
@@ -310,8 +307,9 @@ func (m *DplpmtudMachine) OnProbeTimeout(now uint64) bool {
 }
 
 // OnEmsgsize 处理内核 EMSGSIZE：回退并记录上界。
-// 若失败的是升探值且回退值正是尚未验证的当前 effective_mtu，
-// 必须进入 Searching 立即验证 effective_mtu（不能直接锁定 SearchComplete）。
+// 严格 1280B 禁分片 IPv4 underlay：若升探值（如 1320）触发 EMSGSIZE 且尚未验证
+// 当前 effective_mtu（如 1280）本身能否通过，不得直接锁定 SearchComplete，
+// 而是立刻向下探测 effective_mtu；若它同样失败则继续阶梯回退至 MIN_PMTU_V4 (1200)。
 func (m *DplpmtudMachine) OnEmsgsize(failed uint16, now uint64) {
 	m.hasPending = false
 	m.pendingNonce, m.pendingMTU, m.pendingSentMS = 0, 0, 0
@@ -330,14 +328,16 @@ func (m *DplpmtudMachine) OnEmsgsize(failed uint16, now uint64) {
 	}
 	if fallback < m.effectiveMTU {
 		m.effectiveMTU = fallback
-		if fallback > minMTU {
+		// 尚未真正探测过 fallback（包括刚好落到 min_mtu 时）：先验证 fallback 可达性，
+		// 只有 min_mtu 本身也失败（failed_mtu <= min_mtu）才进入 Error 冷却。
+		if failed > minMTU {
 			m.state = PmtuStateSearching
 			m.pendingMTU = fallback
 			m.nextActionMS = now
 			return
 		}
 	}
-	if m.effectiveMTU <= minMTU {
+	if m.effectiveMTU <= minMTU && failed <= minMTU {
 		m.state = PmtuStateError
 	} else {
 		m.state = PmtuStateSearchComplete

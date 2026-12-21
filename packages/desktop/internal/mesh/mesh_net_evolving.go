@@ -257,8 +257,15 @@ func (m *meshLifecycle) stepPMTU(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		if err := t.link.Send(ctx, frame); err != nil && m.cfg.Verbose {
-			log.Printf("[mesh] PMTU 探针发送失败 peer=%x mtu=%d: %v", t.id[:4], act.ProbeMTU, err)
+		if err := t.link.Send(ctx, frame); err != nil {
+			if isEmsgsizeError(err) {
+				// 内核拒绝超限探测帧：立即按 EMSGSIZE 回退/进入下一档，不等超时。
+				m.pmtu.OnEmsgsize(t.id, act.ProbeMTU, nowMS())
+				continue
+			}
+			if m.cfg.Verbose {
+				log.Printf("[mesh] PMTU 探针发送失败 peer=%x mtu=%d: %v", t.id[:4], act.ProbeMTU, err)
+			}
 		}
 	}
 }

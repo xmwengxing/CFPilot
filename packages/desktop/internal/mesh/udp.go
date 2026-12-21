@@ -189,6 +189,9 @@ func newUdpHub(bindAddr string, dualStack bool, onIncoming func(NodeID, *net.UDP
 			return nil, fmt.Errorf("mesh udp: 绑定 %s 失败: %w", bindAddr, err)
 		}
 	}
+	// Phase 1：尝试启用 OS 级 DF（Don't Fragment），使超限探测触发真实 EMSGSIZE。
+	// 不支持的平台/内核静默降级，不阻塞节点启动（对齐上游 pmtu::set_dont_fragment）。
+	_ = setUDPDontFragment(conn)
 	local := conn.LocalAddr().(*net.UDPAddr)
 	h := &UdpHub{
 		conn:       conn,
@@ -611,6 +614,37 @@ func (h *UdpHub) SendProbeTo(ctx context.Context, addr *net.UDPAddr, frame []byt
 	return err
 }
 
+// writeFramesTo 向同一目的地址发送一批帧：Linux 显式开启 GSO 时先尝试 UDP_SEGMENT
+// 聚合，其余帧（或未开启/不支持时）退回普通逐帧 WriteToUDP。
+func (h *UdpHub) writeFramesTo(wire *net.UDPAddr, frames [][]byte) error {
+	if len(frames) == 0 {
+		return nil
+	}
+	if n, attempted, err := sendGSOBatch(h.conn, h.socketIsV6, frames, wire); attempted {
+		if err != nil {
+			return err
+		}
+		if n > len(frames) {
+			n = len(frames)
+		}
+		frames = frames[n:]
+	}
+	for _, frame := range frames {
+		if _, err := h.conn.WriteToUDP(frame, wire); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// SendFramesTo 向任意地址批量发送完整线速帧（对齐上游 send_frames_to）。
+func (h *UdpHub) SendFramesTo(ctx context.Context, addr *net.UDPAddr, frames [][]byte) error {
+	if addr == nil {
+		return fmt.Errorf("mesh udp: 目标地址为空")
+	}
+	return h.writeFramesTo(h.wireAddr(canonicalAddr(addr)), frames)
+}
+
 // Close 关闭 socket 并等待 demux 退出。
 func (h *UdpHub) Close() error {
 	h.mu.Lock()
@@ -643,6 +677,20 @@ func (l *hubLink) Send(ctx context.Context, frame []byte) error {
 	}
 	_, err := l.hub.conn.WriteToUDP(frame, l.hub.wireAddr(addr))
 	return err
+}
+
+// SendBatch 向该链路当前目的地址批量发送帧（Linux 可合并 GSO）。
+func (l *hubLink) SendBatch(ctx context.Context, frames [][]byte) error {
+	if len(frames) == 0 {
+		return nil
+	}
+	l.hub.mu.RLock()
+	addr := l.addr
+	l.hub.mu.RUnlock()
+	if addr == nil {
+		return fmt.Errorf("mesh udp: 链路地址为空")
+	}
+	return l.hub.writeFramesTo(l.hub.wireAddr(addr), frames)
 }
 
 // MigrateDirectNode 对指定 NodeID 的当前直连 hubLink 执行认证迁移。

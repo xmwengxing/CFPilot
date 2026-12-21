@@ -241,8 +241,49 @@ func TestDplpmtudLadderAckTimeoutEmsgsize(t *testing.T) {
 	if m3.EffectiveMTU() != 1240 || m3.State() != PmtuStateSearching {
 		t.Fatalf("1280 失败应退到阶梯下一档 1240，实际 mtu=%d state=%s", m3.EffectiveMTU(), m3.State())
 	}
-	if m3.EmsgsizeCount() != 2 {
-		t.Fatalf("EMSGSIZE 计数应累计 2 次，实际 %d", m3.EmsgsizeCount())
+	// 1240 继续失败 → 落到 MIN_PMTU_V4 1200 并立即探测；1200 也失败才进入 Error。
+	p1240, ok := m3.NextProbe(now + 1)
+	if !ok || p1240.ProbeMTU != 1240 {
+		t.Fatalf("应验证 1240，实际 %+v", p1240)
+	}
+	m3.OnEmsgsize(1240, now+2)
+	if m3.EffectiveMTU() != PmtuMinV4 || m3.State() != PmtuStateSearching {
+		t.Fatalf("1240 失败应退到 MIN_PMTU_V4 并 Searching，实际 mtu=%d state=%s", m3.EffectiveMTU(), m3.State())
+	}
+	p1200, ok := m3.NextProbe(now + 2)
+	if !ok || p1200.ProbeMTU != PmtuMinV4 {
+		t.Fatalf("应验证下限 1200，实际 %+v", p1200)
+	}
+	m3.OnEmsgsize(PmtuMinV4, now+3)
+	if m3.State() != PmtuStateError {
+		t.Fatalf("下限 1200 也失败应进入 Error，实际 %s", m3.State())
+	}
+	if m3.EmsgsizeCount() != 4 {
+		t.Fatalf("EMSGSIZE 计数应累计 4 次，实际 %d", m3.EmsgsizeCount())
+	}
+}
+
+// 确认不会在阶梯空档生成 1 字节递增探针：上界 1240 且当前 1200 时应停止而不是探 1239。
+func TestPmtuNextCandidateNoOneByteOscillation(t *testing.T) {
+	key := PmtuKey{Peer: testNode(2), PathKind: PmtuPathDirect, AddrFamily: PmtuFamilyV4, NetGen: 1}
+	m := NewDplpmtudMachine(key, DefaultPmtuConfig())
+	now := uint64(1000)
+	m.OnEmsgsize(1240, now) // effective 1200, upper bound 1240, Searching
+	if m.EffectiveMTU() != PmtuMinV4 || m.State() != PmtuStateSearching {
+		t.Fatalf("前置状态不符: mtu=%d state=%s", m.EffectiveMTU(), m.State())
+	}
+	act, ok := m.NextProbe(now)
+	if !ok || act.ProbeMTU != PmtuMinV4 {
+		t.Fatalf("应立即验证下限 1200，实际 %+v", act)
+	}
+	if !m.OnProbeAck(act.Nonce, act.ProbeMTU, now+10) {
+		t.Fatal("1200 ACK 应被接受")
+	}
+	if m.State() != PmtuStateSearchComplete {
+		t.Fatalf("阶梯空档不应继续升探，实际 state=%s", m.State())
+	}
+	if act, ok := m.NextProbe(now + 20); ok {
+		t.Fatalf("不应生成 1239 等 1 字节探针，实际 %+v", act)
 	}
 }
 

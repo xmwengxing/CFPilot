@@ -30,6 +30,12 @@ type PeerLink interface {
 	Close() error
 }
 
+// BatchSender 是可选批量发送能力（对齐 MobiHop PeerLink::send_batch）。
+// UDP 链路在 Linux 上可合并为 GSO 一次发出；其它链路不实现时调用方逐帧 Send。
+type BatchSender interface {
+	SendBatch(ctx context.Context, frames [][]byte) error
+}
+
 // baseLink 提供 PeerLink 的默认降级相关方法（嵌入到具体链路实现）。
 // SendProbe 由具体链路实现为等同 Send，不在此提供。
 type baseLink struct{}

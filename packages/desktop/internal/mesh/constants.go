@@ -252,6 +252,7 @@ const (
 	PmtuKindReply   = 2
 	PmtuHeaderLen   = 31
 
+	PmtuMinV4  uint16 = 1200
 	PmtuMinV6  uint16 = 1184
 	PmtuBaseV6 uint16 = 1200
 	PmtuBaseV4 uint16 = 1280

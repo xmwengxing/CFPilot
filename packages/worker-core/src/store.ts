@@ -10,6 +10,17 @@ export interface Store {
   list(prefix: string): Promise<string[]>
 }
 
+/**
+ * 存储后端类型：`kv` = 绑定了 KV（持久化），`memory` = 未绑定 KV 时的进程内降级。
+ *
+ * 数据面 `/__diag` 用它回答「数据面到底有没有读到 KV 里的配置」——
+ * 未绑定时面板保存的 socks5 等配置不会生效，但连接仍能凭环境变量里的
+ * UUID / 路径建立，表面现象只是「出站走直连」，没有任何报错。
+ */
+export function storeKind(store: Store): 'kv' | 'memory' {
+  return store instanceof KvStore ? 'kv' : 'memory'
+}
+
 export class KvStore implements Store {
   constructor(private readonly kv: KVNamespace) {}
 

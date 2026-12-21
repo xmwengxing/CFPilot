@@ -1158,7 +1158,7 @@ export async function dial(options: DialOptions): Promise<DialResult> {
   // 出口 IP 与用户预期不符，且没有任何报错（最难察觉的一类故障）。
   //
   // 语义约定（`proxyMode` 决定，详见 types.ts 的 ProxyMode）：
-  //   only（默认）→ 有代理只走代理；代理全失败 → 试反代池 → 抛错（**绝不直连**）
+  //   only（默认）→ 有代理只走代理；代理全失败 → 抛错（**绝不直连 / 不静默切反代池**）
   //   global       → 代理优先 → 直连/优选 → 反代池
   //   fallback     → 直连/优选优先 → 代理 → 反代池
   //   smart        → 目标是 CF 网段时走代理（直连必败）；否则直连优先
@@ -1442,22 +1442,15 @@ export async function dial(options: DialOptions): Promise<DialResult> {
   // only（默认）：有代理只走代理
   // ----------------------------------------------------------------
   //
-  // ⚠️ **绝不回退直连** —— 直连会暴露 Cloudflare 原生出口 IP，
-  // 与用户「配置代理是为了指定出口」的意图相悖（AGENTS.md §1.11）。
-  //
-  // 但**反代池可以试**：它同样是第三方出口（不是 CF 原生 IP），
-  // 而且是本项目默认就会用的通道 —— 代理全挂时用它兜底，
-  // 比整条请求失败要好。
+  // ⚠️ **绝不回退直连，也不回退内置反代池 / 降权候选**：
+  // 这条不是「最佳努力选一个能通的出口」，而是用户明确指定的出口约束。
+  // 早前这里在代理全失败后还会试 dialRelayFallback / dialFallback ——
+  // 结果配了 SOCKS5 却静默从内置反代池（第三方共享出口）出去，
+  // 甚至经降权直连候选暴露 Cloudflare 原生出口，而且没有任何报错，
+  // 用户完全无法区分「没配置代理」与「代理拨号失败」（2026-12-20 真机反馈）。
+  // 现在代理全失败就抛错，失败原因由 onFailure 汇总进 close reason 与 /__diag。
   if (mode === 'only') {
-    try {
-      return await dialProxyChain()
-    } catch (err) {
-      const viaRelay = await dialRelayFallback()
-      if (viaRelay) return viaRelay
-      const viaFallback = await dialFallback()
-      if (viaFallback) return viaFallback
-      throw err
-    }
+    return await dialProxyChain()
   }
 
   // ----------------------------------------------------------------

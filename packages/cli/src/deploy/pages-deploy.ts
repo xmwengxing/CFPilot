@@ -34,6 +34,7 @@ import {
   CloudflareError,
   type CloudflareZone,
   type PagesDeployment,
+  type PagesDeploymentConfig,
   type ScriptBinding,
 } from './cf-api'
 import {
@@ -1959,6 +1960,31 @@ interface DeployAttemptResult {
 }
 
 /**
+ * 合并 Pages 项目的 production 部署配置：保留用户手动添加的环境变量 / KV 绑定，
+ * 只覆盖 CFPilot 自己管理的键。
+ *
+ * Pages 的 PATCH 会以请求体替换 `deployment_configs.production` 中的对应字段，
+ * 而部署流程只写入 UUID / WS_PATH 等固定变量。若直接提交，用户为了
+ * SOCKS5 / HTTP_PROXY / PROXY_MODE 等手动加到项目上的环境变量会在下一次
+ * 重新部署时被静默抹掉 —— 表现为「配了代理，重新部署后又变回直连」。
+ */
+export function mergePagesDeploymentConfig(
+  existing: PagesDeploymentConfig | undefined,
+  managed: {
+    kv_namespaces: Record<string, { namespace_id: string }>
+    env_vars: Record<string, { value: string }>
+  }
+): PagesDeploymentConfig {
+  const merged: PagesDeploymentConfig = {
+    env_vars: { ...(existing?.env_vars ?? {}), ...managed.env_vars },
+    kv_namespaces: { ...(existing?.kv_namespaces ?? {}), ...managed.kv_namespaces },
+  }
+  if (existing?.compatibility_date) merged.compatibility_date = existing.compatibility_date
+  if (existing?.compatibility_flags) merged.compatibility_flags = existing.compatibility_flags
+  return merged
+}
+
+/**
  * 配置一个 Pages 项目的 KV 绑定与环境变量。
  *
  * 抽成独立函数的原因：命中 8000119 换名重试时，新项目也要配一遍。
@@ -2022,10 +2048,22 @@ async function configureProject(
         }
 
   try {
-    await client.updatePagesDeploymentConfig(accountId, project, {
-      kv_namespaces: kvBindings,
-      env_vars: envVars,
-    })
+    let existing: PagesDeploymentConfig | undefined
+    try {
+      const current = await client.getPagesProject(accountId, project)
+      existing = current.deployment_configs?.production
+    } catch {
+      // 项目刚创建或读取失败时按「无既有配置」处理，不影响本次写入
+    }
+    const preserved = Object.keys(existing?.env_vars ?? {}).filter((key) => !(key in envVars))
+    if (preserved.length > 0) {
+      log(`· ${label}保留既有环境变量：${preserved.join('、')}`)
+    }
+    await client.updatePagesDeploymentConfig(
+      accountId,
+      project,
+      mergePagesDeploymentConfig(existing, { kv_namespaces: kvBindings, env_vars: envVars })
+    )
     log(`✅ ${label}已配置 KV 与环境变量`)
   } catch (err) {
     warnings.push(

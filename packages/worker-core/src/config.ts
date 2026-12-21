@@ -428,6 +428,35 @@ export function mergeConfig(base: UserConfig, override: Partial<UserConfig>): Us
   return merged
 }
 
+export interface KvConfigSnapshot {
+  /** 最近一次加载时 KV 里是否存在 `CONFIG` 键 */
+  present: boolean
+  /** KV 里的 `socks5` 是否非空（仅看 KV，不含环境变量与默认值） */
+  socks5: boolean
+  httpProxy: boolean
+  proxyIp: boolean
+  /** KV 里显式保存的 `proxyMode`（空串 = 未保存，按 normalizeProxyMode 回落 only） */
+  proxyMode: string
+}
+
+/**
+ * 最近一次配置加载时从 KV 看到的内容摘要。
+ *
+ * 只记「有没有」，不保留凭据原文 —— 给 `/__diag` 用来区分
+ * 「没配」/「配了但数据面没读到 KV（未绑定或被环境变量覆盖）」/「配了且已生效」。
+ */
+let lastKvSnapshot: KvConfigSnapshot = {
+  present: false,
+  socks5: false,
+  httpProxy: false,
+  proxyIp: false,
+  proxyMode: '',
+}
+
+export function kvConfigSnapshot(): KvConfigSnapshot {
+  return lastKvSnapshot
+}
+
 /**
  * 加载完整配置。
  * 若尚无 UUID / Trojan 密码，则生成随机值并写回 KV，保证开箱即用。
@@ -442,6 +471,15 @@ export async function loadConfig(store: Store, env: Env): Promise<UserConfig> {
     } catch {
       stored = {}
     }
+  }
+  const nonEmpty = (value: unknown): boolean =>
+    typeof value === 'string' && value.trim() !== ''
+  lastKvSnapshot = {
+    present: raw !== null,
+    socks5: nonEmpty(stored.socks5),
+    httpProxy: nonEmpty(stored.httpProxy),
+    proxyIp: nonEmpty(stored.proxyIp),
+    proxyMode: typeof stored.proxyMode === 'string' ? stored.proxyMode.trim() : '',
   }
   const config = mergeConfig(fromEnv, stored)
 

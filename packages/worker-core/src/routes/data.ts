@@ -19,6 +19,8 @@ import { parseProxyPool, type ProxyEndpoint } from '../outbound/proxy-pool'
 import { VERSION_PATH, versionResponse, BUILD_VERSION } from '../version'
 import { timingSafeEqual } from '../util'
 import { loadDataPlaneConfig } from './control'
+import { kvConfigSnapshot } from '../config'
+import { createStore, storeKind } from '../store'
 
 /** 汇总出站代理池 */
 export function collectProxies(config: UserConfig): ProxyEndpoint[] {
@@ -31,6 +33,64 @@ export function collectProxies(config: UserConfig): ProxyEndpoint[] {
   // （代理服务器本身走 TLS，需 connect({secureTransport:'on'})）。
   proxies.push(...parseProxyPool(config.httpProxy, 'http'))
   return proxies
+}
+
+/**
+ * 数据面「配置是否被真正读到」的诊断摘要（供 `/__diag` 返回）。
+ *
+ * 背景：数据面只凭环境变量里的 UUID / WS 路径就能正常接入，但 socks5 等出站
+ * 配置只存在 KV 里。KV 没绑定（或绑定到别的命名空间）时，数据面会静默降级为
+ * 内存 Store，连接照常建立却始终走直连 —— 用户完全无从判断。
+ * 这里把「存储后端 / KV 是否绑定 / CONFIG 是否存在 / KV 与环境变量各配了什么 /
+ * 最终生效了什么」一次列全，并且**不包含任何凭据原文**。
+ */
+function dataPlaneConfigDiagnostics(env: Env, config: UserConfig): Record<string, unknown> {
+  const store = createStore(env)
+  const kind = storeKind(store)
+  const kv = kvConfigSnapshot()
+  const proxies = collectProxies(config).map((p) => ({
+    kind: p.kind,
+    host: p.host,
+    port: p.port,
+  }))
+  const hasEnv = (value: unknown): boolean =>
+    value !== undefined && value !== null && String(value).trim() !== ''
+  const warnings: string[] = []
+  if (kind !== 'kv') {
+    warnings.push(
+      'KV 未绑定：数据面只能读取环境变量，面板写入 KV 的 socks5 / httpProxy / proxyIp 等配置不会生效'
+    )
+  } else if (!kv.present) {
+    warnings.push(
+      'KV 已绑定但最近一次读取没有拿到 CONFIG 键（部署后的 KV 传播窗口内属正常；持续缺失请检查数据面项目的 KV 绑定）'
+    )
+  }
+  return {
+    store: kind,
+    kvBound: Boolean(env.KV),
+    configKeyPresent: kv.present,
+    effective: {
+      proxyMode: config.proxyMode,
+      socks5: config.socks5.trim() !== '',
+      httpProxy: config.httpProxy.trim() !== '',
+      proxyIp: config.proxyIp.trim() !== '',
+    },
+    kv: {
+      socks5: kv.socks5,
+      httpProxy: kv.httpProxy,
+      proxyIp: kv.proxyIp,
+      proxyMode: kv.proxyMode,
+    },
+    env: {
+      socks5: hasEnv(env.SOCKS5),
+      httpProxy: hasEnv(env.HTTP_PROXY),
+      proxyIp: hasEnv(env.PROXYIP),
+      proxyMode: hasEnv(env.PROXY_MODE) ? String(env.PROXY_MODE).trim() : '',
+    },
+    // 最终参与选路的出站代理（不含用户名 / 密码）
+    proxies,
+    warnings,
+  }
 }
 
 /**
@@ -225,6 +285,8 @@ export async function routeDataPlane(
           impl: 'self',
           // 版本号：排查「线上跑的到底是哪一版」时最直接的依据
           build: BUILD_VERSION,
+          // 数据面实际读到的配置摘要：区分「没配」/「KV 没读到」/「配了但拨号失败」
+          config: dataPlaneConfigDiagnostics(env, config),
           recent: recentDiagnostics(),
           xhttp: recentXhttpDiagnostics(),
           // 纯内存计数：recent 只记录异常路径，正常连接的重拨/让步/超时靠这里看

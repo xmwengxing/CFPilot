@@ -1348,8 +1348,25 @@ var OFF = {
   dst: 16,
   counter: 24
 };
-var MESSAGE_TYPES = [1, 2, 3, 4, 5, 6, 7, 8];
+var MESSAGE_TYPES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+var MSG_TYPE_HANDSHAKE = 1;
+var MSG_TYPE_GOSSIP = 2;
+var MSG_TYPE_PING = 3;
+var MSG_TYPE_HOLE_PUNCH = 5;
 var MSG_TYPE_UDP_PROBE = 8;
+var MSG_TYPE_DEVICE_CREDENTIAL = 9;
+var MSG_TYPE_REVOCATION = 10;
+var SIGNALING_MESSAGE_TYPES = [
+  MSG_TYPE_HANDSHAKE,
+  MSG_TYPE_GOSSIP,
+  MSG_TYPE_PING,
+  MSG_TYPE_HOLE_PUNCH,
+  MSG_TYPE_DEVICE_CREDENTIAL,
+  MSG_TYPE_REVOCATION
+];
+function isSignalingMessageType(msgType) {
+  return SIGNALING_MESSAGE_TYPES.includes(msgType);
+}
 var FLAG_RELAYED = 2;
 function nodeIdHex(bytes, offset) {
   let out = "";
@@ -1412,7 +1429,7 @@ function parseFrame(input) {
     }
   };
 }
-function decideForward(parsed, senderPeerId, peerIds) {
+function decideForward(parsed, senderPeerId, peerIds, options = {}) {
   if (parsed.ttl <= 1) {
     return { kind: "drop", reason: "ttl_exhausted" };
   }
@@ -1421,6 +1438,9 @@ function decideForward(parsed, senderPeerId, peerIds) {
   }
   if (parsed.msgType === MSG_TYPE_UDP_PROBE) {
     return { kind: "drop", reason: "udp_probe_not_relayed" };
+  }
+  if (options.signalingOnly && !isSignalingMessageType(parsed.msgType)) {
+    return { kind: "drop", reason: "signaling_only" };
   }
   const list = Array.isArray(peerIds) ? peerIds : null;
   const set = list ? null : peerIds;
@@ -1563,7 +1583,25 @@ var DEFAULT_LIMITS = {
   maxBytes: 4 * 1024 * 1024,
   maxPackets: 8e3
 };
+var OFFICIAL_DEFAULT_LIMITS = {
+  windowMs: 1e3,
+  maxBytes: 512 * 1024,
+  maxPackets: 1e3
+};
+var DEFAULT_ROOM_LIMITS = {
+  windowMs: 1e3,
+  maxBytes: 8 * 1024 * 1024,
+  maxPackets: 16e3
+};
+var OFFICIAL_DEFAULT_ROOM_LIMITS = {
+  windowMs: 1e3,
+  maxBytes: 1024 * 1024,
+  maxPackets: 2e3
+};
+var DEFAULT_BROADCAST_MAX_PACKETS = 40;
+var OFFICIAL_DEFAULT_BROADCAST_MAX_PACKETS = 20;
 var DEFAULT_MAX_PEERS = 512;
+var OFFICIAL_DEFAULT_MAX_PEERS = 64;
 var MAX_PEERS_HARD_CAP = 4096;
 var EDGE_VERSION = "2026.12.3";
 var SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1e3;
@@ -1576,6 +1614,7 @@ var MAX_SAMPLE_ROWS = 288;
 var SAMPLE_RETENTION_DAYS = 7;
 var OFFLINE_DEVICE_RETENTION_DAYS = 90;
 var SESSION_RETENTION_MS = 8 * 24 * 60 * 60 * 1e3;
+var SESSION_EXPIRED_GRACE_MS = SESSION_RETENTION_MS - SESSION_TTL_MS;
 function envInt(raw, fallback, min, max) {
   const value = Number(raw);
   if (!Number.isFinite(value) || value < min) {
@@ -1583,12 +1622,54 @@ function envInt(raw, fallback, min, max) {
   }
   return Math.min(Math.floor(value), max);
 }
+function isOfficialOnly(env) {
+  const raw = (env.OFFICIAL_RELAY_ONLY ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true";
+}
+function isSignalingOnly(env) {
+  const raw = (env.SIGNALING_ONLY ?? "").trim().toLowerCase();
+  return raw === "1" || raw === "true";
+}
+function usesTightLimits(env) {
+  return isOfficialOnly(env) || isSignalingOnly(env);
+}
+function signalingOnlyEnabled(env) {
+  return isOfficialOnly(env) || isSignalingOnly(env);
+}
 function limitsFromEnv(env) {
+  const base = usesTightLimits(env) ? OFFICIAL_DEFAULT_LIMITS : DEFAULT_LIMITS;
   return {
-    windowMs: envInt(env.WINDOW_MS, DEFAULT_LIMITS.windowMs, 1, 6e4),
-    maxBytes: envInt(env.MAX_BYTES_PER_WINDOW, DEFAULT_LIMITS.maxBytes, 32, 1 << 30),
-    maxPackets: envInt(env.MAX_PACKETS_PER_WINDOW, DEFAULT_LIMITS.maxPackets, 1, 1e6)
+    windowMs: envInt(env.WINDOW_MS, base.windowMs, 1, 6e4),
+    maxBytes: envInt(env.MAX_BYTES_PER_WINDOW, base.maxBytes, 32, 1 << 30),
+    maxPackets: envInt(env.MAX_PACKETS_PER_WINDOW, base.maxPackets, 1, 1e6)
   };
+}
+function roomLimitsFromEnv(env) {
+  const base = usesTightLimits(env) ? OFFICIAL_DEFAULT_ROOM_LIMITS : DEFAULT_ROOM_LIMITS;
+  return {
+    windowMs: envInt(env.WINDOW_MS, base.windowMs, 1, 6e4),
+    maxBytes: envInt(env.ROOM_MAX_BYTES_PER_WINDOW, base.maxBytes, 32, 1 << 30),
+    maxPackets: envInt(env.ROOM_MAX_PACKETS_PER_WINDOW, base.maxPackets, 1, 1e6)
+  };
+}
+function broadcastLimitsFromEnv(env) {
+  const base = usesTightLimits(env) ? OFFICIAL_DEFAULT_ROOM_LIMITS : DEFAULT_ROOM_LIMITS;
+  const maxPackets = envInt(
+    env.BROADCAST_MAX_PACKETS_PER_WINDOW,
+    usesTightLimits(env) ? OFFICIAL_DEFAULT_BROADCAST_MAX_PACKETS : DEFAULT_BROADCAST_MAX_PACKETS,
+    1,
+    1e5
+  );
+  return {
+    windowMs: envInt(env.WINDOW_MS, base.windowMs, 1, 6e4),
+    // 广播帧只按包数限速；字节上限设得足够高，仅用于满足 SlidingWindow 的双限结构。
+    maxBytes: 1 << 30,
+    maxPackets
+  };
+}
+function maxPeersFromEnv(env) {
+  const fallback = usesTightLimits(env) ? OFFICIAL_DEFAULT_MAX_PEERS : DEFAULT_MAX_PEERS;
+  return envInt(env.MAX_PEERS_PER_ROOM, fallback, 1, MAX_PEERS_HARD_CAP);
 }
 function isWebSocketUpgrade(request) {
   return request.headers.get("Upgrade")?.toLowerCase() === "websocket";
@@ -2105,7 +2186,7 @@ async function handleHeartbeat(request, env) {
     nextHeartbeatMs: 3e4,
     staleAfterMs: STALE_MS,
     limits: {
-      maxPeers: envInt(env.MAX_PEERS_PER_ROOM, DEFAULT_MAX_PEERS, 1, MAX_PEERS_HARD_CAP),
+      maxPeers: maxPeersFromEnv(env),
       windowMs: limitsFromEnv(env).windowMs
     }
   });
@@ -2236,7 +2317,7 @@ async function handleOverview(request, env) {
     paths,
     versions,
     relay: {
-      maxPeers: envInt(env.MAX_PEERS_PER_ROOM, DEFAULT_MAX_PEERS, 1, MAX_PEERS_HARD_CAP),
+      maxPeers: maxPeersFromEnv(env),
       limits: limitsFromEnv(env),
       staleAfterMs: STALE_MS
     }
@@ -2340,15 +2421,51 @@ async function handleDeviceDetail(request, env, nodeId) {
   return json({ device: publicDevice(row, Date.now()) });
 }
 function handleHealth(env) {
+  const official = isOfficialOnly(env);
+  if (official) {
+    const perConnection = limitsFromEnv(env);
+    const room = roomLimitsFromEnv(env);
+    const broadcast = broadcastLimitsFromEnv(env);
+    return json({
+      ok: true,
+      service: "mobihop-edge-relay",
+      mode: "official",
+      version: env.EDGE_VERSION || EDGE_VERSION,
+      apiVersion: 1,
+      timeMs: Date.now(),
+      features: {
+        dashboard: false,
+        cookieAuth: false,
+        csrf: false,
+        deviceSamples: false,
+        retention: false,
+        signalingOnly: true
+      },
+      limits: {
+        maxPeers: maxPeersFromEnv(env),
+        ...perConnection,
+        roomMaxBytes: room.maxBytes,
+        roomMaxPackets: room.maxPackets,
+        broadcastMaxPackets: broadcast.maxPackets
+      }
+    });
+  }
   return json({
     ok: true,
     service: "mobihop-edge-relay",
     version: env.EDGE_VERSION || EDGE_VERSION,
     apiVersion: 1,
     timeMs: Date.now(),
-    features: { dashboard: true, cookieAuth: true, csrf: true, deviceSamples: true, retention: true },
+    features: {
+      dashboard: true,
+      cookieAuth: true,
+      csrf: true,
+      deviceSamples: true,
+      retention: true,
+      signalingOnly: isSignalingOnly(env)
+    },
     limits: {
-      maxPeers: envInt(env.MAX_PEERS_PER_ROOM, DEFAULT_MAX_PEERS, 1, MAX_PEERS_HARD_CAP),
+      maxPeers: maxPeersFromEnv(env),
       ...limitsFromEnv(env),
       staleAfterMs: STALE_MS
     },
@@ -2359,9 +2476,31 @@ function handleHealth(env) {
     }
   });
 }
+async function handleOfficialManifest(env) {
+  const kv = env.OFFICIAL_MANIFEST;
+  if (!kv) {
+    return json({ code: "not_found", message: "official manifest not configured" }, 404);
+  }
+  try {
+    const text = await kv.get("official-edge-ips.json", "text");
+    if (typeof text !== "string" || text.trim() === "") {
+      return json({ code: "not_found", message: "official manifest not published" }, 404);
+    }
+    return new Response(text, {
+      status: 200,
+      headers: {
+        ...SECURITY_HEADERS,
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "public, max-age=300"
+      }
+    });
+  } catch {
+    return json({ code: "internal", message: "official manifest unavailable" }, 503);
+  }
+}
 async function runRetention(env, now = Date.now()) {
   const deleted = { sessions: 0, samples: 0, devices: 0, authAttempts: 0 };
-  const sessionCutoff = now - SESSION_RETENTION_MS;
+  const sessionCutoff = now - SESSION_EXPIRED_GRACE_MS;
   try {
     const res = await env.DB.prepare("DELETE FROM sessions WHERE expires_at_ms < ?1").bind(sessionCutoff).run();
     deleted.sessions = Number(res?.meta?.changes ?? 0);
@@ -2390,12 +2529,42 @@ async function runRetention(env, now = Date.now()) {
   }
   return deleted;
 }
+async function handleMeshFetch(request, env) {
+  const target = validatedTarget(request);
+  if (!target || !validateNetworkHash(target.hash)) {
+    return new Response("MobiHop edge relay: invalid /mesh/<network_hash> or peer_id", { status: 400 });
+  }
+  if (!allowRate(`mesh-connect:${clientIp(request)}`, 120, 6e4)) {
+    return new Response("too many connection attempts", {
+      status: 429,
+      headers: { "Retry-After": "60", "Cache-Control": "no-store" }
+    });
+  }
+  const stub = env.MESH_ROOM.get(env.MESH_ROOM.idFromName(target.hash));
+  return stub.fetch(request);
+}
 var index_default = {
   async fetch(request, env) {
     const url = new URL(request.url);
     const path = url.pathname;
     const method = request.method.toUpperCase();
+    const official = isOfficialOnly(env);
     try {
+      if (official) {
+        if (path === "/health" && method === "GET") {
+          return handleHealth(env);
+        }
+        if (path === "/official-edge-ips.json" && method === "GET") {
+          return await handleOfficialManifest(env);
+        }
+        if (path.startsWith("/mesh/") && method === "GET" && isWebSocketUpgrade(request)) {
+          return await handleMeshFetch(request, env);
+        }
+        return new Response("Not Found", {
+          status: 404,
+          headers: { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8" }
+        });
+      }
       if (method === "OPTIONS") {
         return new Response(null, {
           status: 204,
@@ -2404,6 +2573,9 @@ var index_default = {
       }
       if (path === "/health" && method === "GET") {
         return handleHealth(env);
+      }
+      if (path === "/official-edge-ips.json" && method === "GET") {
+        return await handleOfficialManifest(env);
       }
       if (path === "/" && method === "GET" && !isWebSocketUpgrade(request)) {
         const nonce = randomHex(16);
@@ -2432,18 +2604,7 @@ var index_default = {
       if (!path.startsWith("/mesh/") || method !== "GET" || !isWebSocketUpgrade(request)) {
         return new Response("MobiHop edge relay: WebSocket upgrade required", { status: 426 });
       }
-      const target = validatedTarget(request);
-      if (!target || !validateNetworkHash(target.hash)) {
-        return new Response("MobiHop edge relay: invalid /mesh/<network_hash> or peer_id", { status: 400 });
-      }
-      if (!allowRate(`mesh-connect:${clientIp(request)}`, 120, 6e4)) {
-        return new Response("too many connection attempts", {
-          status: 429,
-          headers: { "Retry-After": "60", "Cache-Control": "no-store" }
-        });
-      }
-      const stub = env.MESH_ROOM.get(env.MESH_ROOM.idFromName(target.hash));
-      return stub.fetch(request);
+      return await handleMeshFetch(request, env);
     } catch (error) {
       const requestId = randomHex(6);
       console.error(
@@ -2459,6 +2620,7 @@ var index_default = {
    * 清理失败只记日志，绝不影响 Worker 其他请求。
    */
   async scheduled(_event, env, ctx) {
+    if (isOfficialOnly(env)) return;
     ctx.waitUntil(
       (async () => {
         try {
@@ -2479,6 +2641,14 @@ var MeshRoom = class {
   state;
   limits;
   maxPeers;
+  /** 官方盲中继纯信令模式：丢弃 Data / AgentRpcStream / RelayMgmt。 */
+  signalingOnly;
+  /** 官方模式关闭高频常规日志，仅保留汇总异常。 */
+  quiet;
+  /** 房间级聚合滑动窗口（所有发送方共享）。 */
+  roomWindow;
+  /** 广播帧独立限速（房间级）。 */
+  broadcastWindow;
   /** peer_id → 滑动窗口（Hibernation 后重置）。 */
   windows = /* @__PURE__ */ new Map();
   /** 内存索引：peer_id → 唯一活跃 socket（Hibernation 唤醒后按 tags 重建）。 */
@@ -2490,6 +2660,8 @@ var MeshRoom = class {
   forwarded = 0;
   dropped = 0;
   rateLimited = 0;
+  roomRateLimited = 0;
+  broadcastRateLimited = 0;
   invalid = 0;
   oversize = 0;
   kicked = 0;
@@ -2498,7 +2670,11 @@ var MeshRoom = class {
   constructor(state, env) {
     this.state = state;
     this.limits = limitsFromEnv(env);
-    this.maxPeers = envInt(env.MAX_PEERS_PER_ROOM, DEFAULT_MAX_PEERS, 1, MAX_PEERS_HARD_CAP);
+    this.maxPeers = maxPeersFromEnv(env);
+    this.signalingOnly = signalingOnlyEnabled(env);
+    this.quiet = this.signalingOnly;
+    this.roomWindow = new SlidingWindow(roomLimitsFromEnv(env));
+    this.broadcastWindow = new SlidingWindow(broadcastLimitsFromEnv(env));
   }
   async fetch(request) {
     if (!isWebSocketUpgrade(request)) {
@@ -2560,7 +2736,12 @@ var MeshRoom = class {
       this.invalid += 1;
       return;
     }
-    if (!this.sockets.has(sender)) {
+    const currentSocket = this.sockets.get(sender);
+    if (currentSocket && currentSocket !== ws) {
+      this.invalid += 1;
+      return;
+    }
+    if (!currentSocket) {
       this.sockets.set(sender, ws);
       this.socketPeers.set(ws, sender);
       this.peers.add(sender);
@@ -2576,9 +2757,10 @@ var MeshRoom = class {
       return;
     }
     const byteLen = bytes.byteLength;
+    const nowMs = Date.now();
     const window = this.windows.get(sender) ?? new SlidingWindow(this.limits);
     this.windows.set(sender, window);
-    const rate = window.allow(Date.now(), byteLen);
+    const rate = window.allow(nowMs, byteLen);
     if (!rate.allowed) {
       this.rateLimited += 1;
       this.log(`rate_limited_${rate.reason}`, sender, byteLen);
@@ -2594,13 +2776,21 @@ var MeshRoom = class {
       this.log(`drop_${parsed.reason}`, sender, byteLen);
       return;
     }
-    const decision = decideForward(parsed.frame, sender, this.peers);
+    const decision = decideForward(parsed.frame, sender, this.peers, {
+      signalingOnly: this.signalingOnly
+    });
     switch (decision.kind) {
       case "drop":
         this.dropped += 1;
         this.log(`drop_${decision.reason}`, sender, byteLen);
         return;
       case "unicast": {
+        const roomRate = this.roomWindow.allow(nowMs, byteLen);
+        if (!roomRate.allowed) {
+          this.roomRateLimited += 1;
+          this.log(`rate_limited_room_${roomRate.reason}`, sender, byteLen);
+          return;
+        }
         const out = prepareForwardFrame(parsed.frame);
         if (this.deliver(decision.target, out)) {
           this.forwarded += 1;
@@ -2612,6 +2802,18 @@ var MeshRoom = class {
         return;
       }
       case "broadcast": {
+        const broadcastRate = this.broadcastWindow.allow(nowMs, byteLen);
+        if (!broadcastRate.allowed) {
+          this.broadcastRateLimited += 1;
+          this.log(`rate_limited_broadcast_${broadcastRate.reason}`, sender, byteLen);
+          return;
+        }
+        const roomRate = this.roomWindow.allow(nowMs, byteLen);
+        if (!roomRate.allowed) {
+          this.roomRateLimited += 1;
+          this.log(`rate_limited_room_${roomRate.reason}`, sender, byteLen);
+          return;
+        }
         const out = prepareForwardFrame(parsed.frame);
         let sent = 0;
         for (const [target, targetWs] of this.sockets) {
@@ -2687,6 +2889,7 @@ var MeshRoom = class {
   }
   /** 日志只允许 room 前 4 字符 + peer_id + 包长（绝不打印载荷 / 完整 hash）。 */
   log(event, peerId, byteLen) {
+    if (this.quiet) return;
     const now = Date.now();
     if (event.startsWith("drop_") || event.startsWith("rate_limited")) {
       if (now - this.lastDropLogAt < 1e3) {
@@ -2701,6 +2904,15 @@ var MeshRoom = class {
   /** 每 500 个转发包输出一次计数（避免逐包日志造成费用与噪音）。 */
   maybeLogStats(peerId, byteLen) {
     const now = Date.now();
+    if (this.quiet) {
+      const anomalies = this.dropped + this.rateLimited + this.roomRateLimited + this.broadcastRateLimited + this.invalid + this.oversize;
+      if (anomalies === 0 || now - this.lastLogAt < 3e4) return;
+      this.lastLogAt = now;
+      console.warn(
+        `[mh-edge] summary room=${roomLogPrefix(this.roomHash)} forwarded=${this.forwarded} dropped=${this.dropped} rate_limited=${this.rateLimited} room_limited=${this.roomRateLimited} broadcast_limited=${this.broadcastRateLimited} invalid=${this.invalid} oversize=${this.oversize} kicked=${this.kicked}`
+      );
+      return;
+    }
     if (this.forwarded % 500 !== 0 || now - this.lastLogAt < 1e3) {
       return;
     }
@@ -2725,6 +2937,8 @@ export {
   MeshRoom,
   WIRE_FRAME_LIMIT,
   index_default as default,
+  isOfficialOnly,
+  isSignalingOnly,
   resetRateLimits,
   runRetention
 };

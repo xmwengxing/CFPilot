@@ -320,7 +320,7 @@ describe('collectNodes 一致性（C-1：订阅与预览同一口径）', () => 
       protocol: 'vless',
       transport: 'ws',
     })
-    expect(out.match(/^\s+server: 1\.1\.1\.1$/gm)).toHaveLength(1)
+    expect(out.match(/^\s+server: "1\.1\.1\.1"$/gm)).toHaveLength(1)
     expect(out.match(/^\s+server: 2\.2\.2\.2$/gm)).toHaveLength(1)
   })
 
@@ -472,7 +472,7 @@ describe('订阅输出', () => {
     const yaml = renderClash({ ...ctx, config: { ...ctx.config, subVariants: 'vless-ws,trojan' } })
     expect(yaml).toContain('type: vless')
     expect(yaml).toContain('type: trojan')
-    expect(yaml).toContain('server: 1.2.3.4')
+    expect(yaml).toContain('server: "1.2.3.4"')
     expect(yaml).toContain('servername: cfpilot.example.com')
     expect(yaml).toContain('path: "/vless"')
     expect(yaml).toContain('Host: cfpilot.example.com')
@@ -560,7 +560,7 @@ describe('订阅输出', () => {
 
     // 2) Clash YAML：裸地址，且**不能**出现方括号形式
     const yaml = renderClash(ctx)
-    expect(yaml).toContain(`server: ${v6}`)
+    expect(yaml).toContain(`server: "${v6}"`) // 加引号防 YAML 冒号歧义，仍不带方括号
     expect(yaml).not.toContain(`server: [${v6}]`)
 
     // 3) sing-box：裸地址

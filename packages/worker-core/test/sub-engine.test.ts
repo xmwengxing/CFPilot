@@ -321,7 +321,7 @@ describe('collectNodes 一致性（C-1：订阅与预览同一口径）', () => 
       transport: 'ws',
     })
     expect(out.match(/^\s+server: "1\.1\.1\.1"$/gm)).toHaveLength(1)
-    expect(out.match(/^\s+server: 2\.2\.2\.2$/gm)).toHaveLength(1)
+    expect(out.match(/^\s+server: "2\.2\.2\.2"$/gm)).toHaveLength(1)
   })
 
   it('maxNodes=1 时订阅 proxy 数 == 1（不再是全部）', async () => {
